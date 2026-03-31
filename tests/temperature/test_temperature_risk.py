@@ -1,0 +1,305 @@
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+from pm_path_arb.temperature.config import (
+    TemperatureExecutionConfig,
+    TemperatureForecastConfig,
+    TemperatureRiskConfig,
+)
+from pm_path_arb.temperature.models.common import ResolutionSource
+from pm_path_arb.temperature.models.decisions import TradeCandidate
+from pm_path_arb.temperature.models.forecasts import ForecastSnapshot
+from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
+from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
+from pm_path_arb.temperature.risk import (
+    TemperatureCandidateSelector,
+    TemperatureExposureSnapshot,
+    TemperatureKillSwitchState,
+    TemperatureRiskPolicyService,
+)
+from pm_path_arb.temperature.risk.limits import CandidateEnvelope
+from pm_path_arb.temperature.types import (
+    CandidateRiskStatus,
+    CandidateState,
+    TemperatureBucketShape,
+    TemperatureMarketState,
+    TemperatureMetric,
+)
+
+
+def _bucket(token_id: str, label: str, lower: str | None, upper: str | None, shape: TemperatureBucketShape):
+    return TemperatureBucketMarket(
+        bucket_market_id=f"bucket-{token_id}",
+        token_id=token_id,
+        condition_id=f"condition-{token_id}",
+        raw_label=label,
+        bucket_label=label,
+        bucket_shape=shape,
+        lower_bound_c=Decimal(lower) if lower is not None else None,
+        upper_bound_c=Decimal(upper) if upper is not None else None,
+        best_bid=Decimal("0.20"),
+        best_ask=Decimal("0.22"),
+        tick_size=Decimal("0.01"),
+        min_order_size=Decimal("1"),
+    )
+
+
+def _fair_value(token_id: str, probability: str, ev_net: str, entry_price: str) -> BucketFairValue:
+    return BucketFairValue(
+        pricing_id=f"pricing-{token_id}",
+        token_id=token_id,
+        bucket_probability=Decimal(probability),
+        fair_value=Decimal(probability),
+        entry_price_target=Decimal(entry_price),
+        exit_price_target=Decimal("0.40"),
+        ev_net_entry=Decimal(ev_net),
+        ev_net_exit=Decimal("-0.01"),
+        explanation=PricingExplanation(
+            provider_ids=["open_meteo", "noaa_gfs", "icon"],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0.01"),
+            stale_penalty=Decimal("0"),
+            entry_price_assumption=Decimal(entry_price),
+            exit_price_assumption=Decimal("0.25"),
+        ),
+    )
+
+
+def _event(state: TemperatureMarketState = TemperatureMarketState.ELIGIBLE) -> TemperatureMarketEvent:
+    return TemperatureMarketEvent(
+        market_event_id="event-1",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 1),
+        event_id="evt-1",
+        event_slug="evt-1",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=state,
+        buckets=[
+            _bucket("token-1", "20C", "20", "20", TemperatureBucketShape.EXACT),
+            _bucket("token-2", "21C", "21", "21", TemperatureBucketShape.EXACT),
+            _bucket("token-3", "22C or higher", "22", None, TemperatureBucketShape.OPEN_HIGH),
+        ],
+    )
+
+
+def _snapshot(disagreement: str = "1.0", freshness_ok: bool = True) -> ForecastSnapshot:
+    return ForecastSnapshot(
+        forecast_snapshot_id="forecast-1",
+        city_key="london",
+        target_date=date(2026, 4, 1),
+        built_at=datetime.now(UTC),
+        freshness_ok=freshness_ok,
+        provider_disagreement_score=Decimal(disagreement),
+    )
+
+
+def test_temperature_candidate_selector_prefers_highest_ev_and_adjacent_neighbor() -> None:
+    event = _event()
+    selector = TemperatureCandidateSelector()
+
+    candidates = selector.build_candidates(
+        event=event,
+        fair_values=[
+            _fair_value("token-1", "0.35", "0.06", "0.25"),
+            _fair_value("token-2", "0.40", "0.08", "0.27"),
+            _fair_value("token-3", "0.38", "0.07", "0.26"),
+        ],
+        forecast_snapshot=_snapshot(),
+    )
+
+    assert [candidate.candidate.token_id for candidate in candidates] == ["token-2", "token-3"]
+
+
+def test_temperature_risk_policy_approves_candidate_with_remaining_capacity() -> None:
+    event = _event()
+    bucket = event.buckets[1]
+    fair_value = _fair_value("token-2", "0.40", "0.08", "0.27")
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-1",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=fair_value.fair_value,
+            market_price=Decimal("0.27"),
+            edge=Decimal("0.13"),
+            ev_net=Decimal("0.08"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=1,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.27"),
+    )
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert len(result.approved) == 1
+    assert result.approved[0].decision.proposed_size == Decimal("74.074074")
+
+
+def test_temperature_risk_policy_rejects_on_disagreement_and_kill_switch() -> None:
+    event = _event()
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-1",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=Decimal("0.35"),
+            market_price=Decimal("0.25"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "0.35", "0.06", "0.25"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.25"),
+    )
+    disagreement_reject = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(
+            providers=["open_meteo", "noaa_gfs", "icon"],
+            max_disagreement_c=Decimal("2.5"),
+        ),
+        forecast_snapshot=_snapshot(disagreement="3.1"),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+    kill_switch_reject = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(manual_stop=True),
+        now=datetime.now(UTC),
+    )
+
+    assert disagreement_reject.approved == []
+    assert disagreement_reject.rejected[0].reason == "forecast_disagreement"
+    assert kill_switch_reject.rejected[0].reason == "kill_switch_active"
+
+
+def test_temperature_risk_policy_rejects_when_capacity_or_duplicates_are_exhausted() -> None:
+    event = _event(state=TemperatureMarketState.LOCKED)
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-dup",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=Decimal("0.35"),
+            market_price=Decimal("0.25"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "0.35", "0.06", "0.25"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.25"),
+    )
+
+    locked_result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(open_position_token_ids={"token-1"}),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+    cap_result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[
+            envelope.model_copy(
+                update={
+                    "event": _event(),
+                    "candidate": envelope.candidate.model_copy(update={"candidate_id": "cand-cap"}),
+                }
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(global_notional_usd=Decimal("120")),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert locked_result.rejected[0].reason == "event_locked"
+    assert cap_result.rejected[0].reason == "cap_exhausted"
+
+
+def test_temperature_risk_policy_rejects_on_event_churn_limit() -> None:
+    event = _event()
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-churn",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=Decimal("0.35"),
+            market_price=Decimal("0.25"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "0.35", "0.06", "0.25"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.25"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(unfilled_churn_by_event={event.market_event_id: 8}),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(max_unfilled_churn_per_event=8),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert result.approved == []
+    assert result.rejected[0].reason == "event_churn_limit"

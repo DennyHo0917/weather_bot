@@ -1,0 +1,446 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import timedelta
+from decimal import Decimal
+from typing import Any
+
+from pm_path_arb.common.time import utc_now
+from pm_path_arb.common.types import RedemptionTaskStatus, SettlementActionType
+from pm_path_arb.domain.entities.live_portfolio import LivePortfolioSnapshot, LivePositionSnapshot
+from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
+
+_ZERO = Decimal("0")
+
+
+def _normalize_open_orders(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        data = payload.get("data")
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+    return []
+
+
+def _string_or_none(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _task_sort_key(task: RedemptionTask) -> tuple[int, str, str]:
+    action_rank = 0 if task.action_type == SettlementActionType.REDEEM else 1
+    return (action_rank, task.condition_id, task.task_key)
+
+
+def _neg_risk_redeem_amounts(*, position: LivePositionSnapshot, amount_raw: int) -> list[int] | None:
+    if amount_raw <= 0:
+        return None
+    outcome_index = position.outcome_index
+    if outcome_index == 0:
+        return [amount_raw, 0]
+    if outcome_index == 1:
+        return [0, amount_raw]
+
+    outcome = _string_or_none(position.outcome)
+    if outcome is None:
+        return None
+    if outcome.casefold() == "yes":
+        return [amount_raw, 0]
+    if outcome.casefold() == "no":
+        return [0, amount_raw]
+    return None
+
+
+class SettlementWatcherService:
+    def __init__(
+        self,
+        *,
+        portfolio_service,
+        trading_client,
+        relayer_client,
+        task_store,
+        poll_interval_seconds: int,
+        max_retries: int,
+        backoff_seconds: int,
+        portfolio_limit: int = 100,
+        portfolio_offset: int = 0,
+    ) -> None:
+        self._portfolio_service = portfolio_service
+        self._trading_client = trading_client
+        self._relayer_client = relayer_client
+        self._task_store = task_store
+        self._poll_interval_seconds = max(poll_interval_seconds, 0)
+        self._max_retries = max(max_retries, 0)
+        self._backoff_seconds = max(backoff_seconds, 0)
+        self._portfolio_limit = portfolio_limit
+        self._portfolio_offset = portfolio_offset
+        self._last_run_at = None
+
+    def run_cycle(self) -> SettlementReport:
+        now = utc_now()
+        if self._last_run_at is not None and self._poll_interval_seconds > 0:
+            elapsed = (now - self._last_run_at).total_seconds()
+            if elapsed < self._poll_interval_seconds:
+                return SettlementReport(
+                    created_at=now,
+                    relayer_available=self._relayer_client.is_available(),
+                    candidate_count=0,
+                    submitted_count=0,
+                    confirmed_count=0,
+                    succeeded_count=0,
+                    retryable_count=0,
+                    skipped_duplicate_count=0,
+                    failed_count=0,
+                    canceled_open_order_count=0,
+                    warnings=["settlement_poll_not_due"],
+                    tasks=sorted(self._task_store.load_all().values(), key=_task_sort_key),
+                )
+
+        self._last_run_at = now
+        tasks = self._task_store.load_all()
+        warnings: list[str] = []
+        submitted_count = 0
+        confirmed_count = 0
+        succeeded_count = 0
+        retryable_count = 0
+        skipped_duplicate_count = 0
+        failed_count = 0
+        canceled_open_order_count = 0
+
+        snapshot = self._portfolio_service.snapshot(
+            include_activity=False,
+            limit=min(self._portfolio_limit, 100),
+            offset=self._portfolio_offset,
+        )
+        candidates = self._discover_candidates(snapshot=snapshot, now=now)
+        candidate_keys = set(candidates.keys())
+
+        for task_key, existing in list(tasks.items()):
+            if existing.status not in {
+                RedemptionTaskStatus.SUBMITTED,
+                RedemptionTaskStatus.CONFIRMED,
+                RedemptionTaskStatus.RETRYABLE,
+            }:
+                continue
+
+            if existing.status == RedemptionTaskStatus.RETRYABLE:
+                if existing.next_retry_at is not None and existing.next_retry_at > now:
+                    continue
+            elif existing.last_transaction_id:
+                refreshed = self._refresh_task(existing, candidate_keys=candidate_keys, now=now)
+                tasks[task_key] = refreshed
+                if refreshed.status == RedemptionTaskStatus.CONFIRMED:
+                    confirmed_count += 1
+                elif refreshed.status == RedemptionTaskStatus.SUCCEEDED:
+                    succeeded_count += 1
+                elif refreshed.status == RedemptionTaskStatus.RETRYABLE:
+                    retryable_count += 1
+                elif refreshed.status == RedemptionTaskStatus.FAILED:
+                    failed_count += 1
+
+        if not self._relayer_client.is_available():
+            if candidates:
+                warnings.append("relayer_unavailable")
+            self._task_store.save_all(tasks)
+            return SettlementReport(
+                created_at=now,
+                relayer_available=False,
+                candidate_count=len(candidates),
+                submitted_count=submitted_count,
+                confirmed_count=confirmed_count,
+                succeeded_count=succeeded_count,
+                retryable_count=retryable_count,
+                skipped_duplicate_count=skipped_duplicate_count,
+                failed_count=failed_count,
+                canceled_open_order_count=canceled_open_order_count,
+                warnings=warnings,
+                tasks=sorted(tasks.values(), key=_task_sort_key),
+            )
+
+        for candidate in sorted(candidates.values(), key=_task_sort_key):
+            existing = tasks.get(candidate.task_key)
+            legacy_neg_risk_task = (
+                existing is not None
+                and candidate.negative_risk
+                and not existing.negative_risk
+            )
+            if existing is not None and existing.status in {
+                RedemptionTaskStatus.SUBMITTED,
+                RedemptionTaskStatus.CONFIRMED,
+                RedemptionTaskStatus.SUCCEEDED,
+                RedemptionTaskStatus.FAILED,
+            } and not legacy_neg_risk_task:
+                skipped_duplicate_count += 1
+                continue
+            if (
+                existing is not None
+                and existing.status == RedemptionTaskStatus.RETRYABLE
+                and existing.next_retry_at is not None
+                and existing.next_retry_at > now
+                and not legacy_neg_risk_task
+            ):
+                skipped_duplicate_count += 1
+                continue
+
+            base_attempts = existing.attempt_count if existing is not None else 0
+            try:
+                canceled_open_order_count += self._cancel_open_orders(candidate.condition_id)
+                submission = self._submit_candidate(candidate)
+                transaction_id = _string_or_none(submission.get("transaction_id"))
+                if transaction_id is None:
+                    raise RuntimeError("relayer submission missing transaction_id")
+                tasks[candidate.task_key] = candidate.model_copy(
+                    update={
+                        "attempt_count": base_attempts + 1,
+                        "status": RedemptionTaskStatus.SUBMITTED,
+                        "last_transaction_id": transaction_id,
+                        "last_transaction_hash": _string_or_none(submission.get("transaction_hash")),
+                        "last_error": None,
+                        "next_retry_at": None,
+                        "updated_at": now,
+                    }
+                )
+                submitted_count += 1
+            except Exception as exc:  # pragma: no cover - covered via fake relayer failures
+                failed_task = candidate.model_copy(
+                    update={
+                        "attempt_count": base_attempts + 1,
+                        "status": (
+                            RedemptionTaskStatus.RETRYABLE
+                            if base_attempts + 1 < self._max_retries
+                            else RedemptionTaskStatus.FAILED
+                        ),
+                        "last_error": str(exc),
+                        "next_retry_at": (
+                            now + timedelta(seconds=self._backoff_seconds)
+                            if base_attempts + 1 < self._max_retries
+                            else None
+                        ),
+                        "updated_at": now,
+                    }
+                )
+                tasks[candidate.task_key] = failed_task
+                warnings.append(f"settlement_submit_failed:{candidate.task_key}:{type(exc).__name__}")
+                if failed_task.status == RedemptionTaskStatus.RETRYABLE:
+                    retryable_count += 1
+                else:
+                    failed_count += 1
+
+        self._task_store.save_all(tasks)
+        return SettlementReport(
+            created_at=now,
+            relayer_available=True,
+            candidate_count=len(candidates),
+            submitted_count=submitted_count,
+            confirmed_count=confirmed_count,
+            succeeded_count=succeeded_count,
+            retryable_count=retryable_count,
+            skipped_duplicate_count=skipped_duplicate_count,
+            failed_count=failed_count,
+            canceled_open_order_count=canceled_open_order_count,
+            warnings=warnings,
+            tasks=sorted(tasks.values(), key=_task_sort_key),
+        )
+
+    def _refresh_task(
+        self,
+        task: RedemptionTask,
+        *,
+        candidate_keys: set[str],
+        now,
+    ) -> RedemptionTask:
+        if task.last_transaction_id is None:
+            return task
+        transactions = self._relayer_client.get_transaction(task.last_transaction_id)
+        transaction = transactions[0] if transactions else {}
+        state = _string_or_none(transaction.get("state"))
+        if state in {"STATE_MINED", "STATE_CONFIRMED"}:
+            if task.task_key not in candidate_keys:
+                return task.model_copy(
+                    update={
+                        "status": RedemptionTaskStatus.SUCCEEDED,
+                        "last_transaction_state": state,
+                        "updated_at": now,
+                        "completed_at": now,
+                    }
+                )
+            return task.model_copy(
+                update={
+                    "status": RedemptionTaskStatus.CONFIRMED,
+                    "last_transaction_state": state,
+                    "updated_at": now,
+                }
+            )
+        if state in {"STATE_FAILED", "STATE_INVALID"}:
+            attempts = task.attempt_count
+            return task.model_copy(
+                update={
+                    "status": (
+                        RedemptionTaskStatus.RETRYABLE
+                        if attempts < self._max_retries
+                        else RedemptionTaskStatus.FAILED
+                    ),
+                    "last_transaction_state": state,
+                    "next_retry_at": (
+                        now + timedelta(seconds=self._backoff_seconds)
+                        if attempts < self._max_retries
+                        else None
+                    ),
+                    "updated_at": now,
+                }
+            )
+        return task
+
+    def _submit_candidate(self, task: RedemptionTask) -> dict[str, str | None]:
+        if task.action_type == SettlementActionType.REDEEM:
+            if task.negative_risk:
+                amounts = task.redeem_amounts
+                if amounts is None:
+                    raise RuntimeError("negative risk redeem task missing redeem_amounts")
+                return self._relayer_client.execute_neg_risk_redeem_positions(
+                    condition_id=task.condition_id,
+                    amounts=amounts,
+                    metadata=task.task_key,
+                )
+            return self._relayer_client.execute_redeem_positions(
+                condition_id=task.condition_id,
+                index_sets=task.index_sets,
+                metadata=task.task_key,
+            )
+        if task.negative_risk:
+            return self._relayer_client.execute_neg_risk_merge_positions(
+                condition_id=task.condition_id,
+                amount_raw=task.amount_raw or 0,
+                metadata=task.task_key,
+            )
+        return self._relayer_client.execute_merge_positions(
+            condition_id=task.condition_id,
+            partition=task.partition or [1, 2],
+            amount_raw=task.amount_raw or 0,
+            metadata=task.task_key,
+        )
+
+    def _cancel_open_orders(self, condition_id: str) -> int:
+        canceled = 0
+        open_orders = _normalize_open_orders(
+            self._trading_client.get_open_orders(market_id=condition_id)
+        )
+        for order in open_orders:
+            order_id = _string_or_none(order.get("id")) or _string_or_none(order.get("orderID"))
+            if order_id is None:
+                continue
+            payload = self._trading_client.cancel_order(order_id)
+            canceled_items = payload.get("canceled") if isinstance(payload, dict) else None
+            if isinstance(canceled_items, list) and order_id in {str(item) for item in canceled_items}:
+                canceled += 1
+        return canceled
+
+    def _discover_candidates(
+        self,
+        *,
+        snapshot: LivePortfolioSnapshot,
+        now,
+    ) -> dict[str, RedemptionTask]:
+        candidates: dict[str, RedemptionTask] = {}
+        merge_groups: dict[tuple[str, str], dict[str, Any]] = defaultdict(dict)
+
+        for position in snapshot.current_positions:
+            amount_raw = self._position_amount_raw(position)
+            if amount_raw <= 0 or position.condition_id is None:
+                continue
+
+            if position.redeemable:
+                redeem_amounts = (
+                    _neg_risk_redeem_amounts(position=position, amount_raw=amount_raw)
+                    if position.negative_risk
+                    else None
+                )
+                if position.negative_risk and redeem_amounts is None:
+                    continue
+                task = RedemptionTask(
+                    task_key=self._redeem_task_key(snapshot.funder_address, position, amount_raw),
+                    action_type=SettlementActionType.REDEEM,
+                    funder_address=snapshot.funder_address,
+                    condition_id=position.condition_id,
+                    asset=position.asset,
+                    opposite_asset=position.opposite_asset,
+                    outcome=position.outcome,
+                    event_slug=position.event_slug or position.slug,
+                    size_tokens=self._raw_to_tokens(amount_raw),
+                    amount_raw=amount_raw,
+                    index_sets=[1, 2],
+                    redeem_amounts=redeem_amounts,
+                    negative_risk=position.negative_risk,
+                    status=RedemptionTaskStatus.PENDING,
+                    created_at=now,
+                    updated_at=now,
+                )
+                candidates[task.task_key] = task
+
+            if position.mergeable:
+                pair_key = self._merge_pair_key(position)
+                group_key = (position.condition_id, pair_key)
+                existing = merge_groups.get(group_key)
+                if not existing or amount_raw < existing["amount_raw"]:
+                    merge_groups[group_key] = {
+                        "position": position,
+                        "amount_raw": amount_raw,
+                    }
+
+        for (condition_id, pair_key), item in merge_groups.items():
+            position: LivePositionSnapshot = item["position"]
+            amount_raw = item["amount_raw"]
+            task = RedemptionTask(
+                task_key=f"{snapshot.funder_address}:merge:{condition_id}:{pair_key}:{amount_raw}",
+                action_type=SettlementActionType.MERGE,
+                funder_address=snapshot.funder_address,
+                condition_id=condition_id,
+                asset=position.asset,
+                opposite_asset=position.opposite_asset,
+                outcome=position.outcome,
+                event_slug=position.event_slug or position.slug,
+                size_tokens=self._raw_to_tokens(amount_raw),
+                amount_raw=amount_raw,
+                index_sets=[1, 2],
+                partition=[1, 2],
+                negative_risk=position.negative_risk,
+                status=RedemptionTaskStatus.PENDING,
+                created_at=now,
+                updated_at=now,
+            )
+            candidates[task.task_key] = task
+
+        return candidates
+
+    @staticmethod
+    def _position_amount_raw(position: LivePositionSnapshot) -> int:
+        size = abs(position.size)
+        return int((size * Decimal("1000000")).to_integral_value())
+
+    @staticmethod
+    def _raw_to_tokens(amount_raw: int) -> Decimal:
+        return Decimal(amount_raw) / Decimal("1000000")
+
+    @staticmethod
+    def _merge_pair_key(position: LivePositionSnapshot) -> str:
+        assets = sorted(
+            item
+            for item in {
+                _string_or_none(position.asset),
+                _string_or_none(position.opposite_asset),
+            }
+            if item is not None
+        )
+        return "|".join(assets) if assets else "unknown"
+
+    @staticmethod
+    def _redeem_task_key(funder_address: str, position: LivePositionSnapshot, amount_raw: int) -> str:
+        asset_key = (
+            _string_or_none(position.asset)
+            or _string_or_none(position.outcome)
+            or str(position.outcome_index or "unknown")
+        )
+        return f"{funder_address}:redeem:{position.condition_id}:{asset_key}:{amount_raw}"

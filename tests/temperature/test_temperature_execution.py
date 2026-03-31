@@ -1,0 +1,226 @@
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+from pm_path_arb.common.types import Side
+from pm_path_arb.temperature.config import TemperatureExecutionConfig
+from pm_path_arb.temperature.execution import TemperatureExecutionPlanner
+from pm_path_arb.temperature.models.common import ResolutionSource
+from pm_path_arb.temperature.models.decisions import TradeCandidate
+from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
+from pm_path_arb.temperature.models.orders import TemperatureOrder
+from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
+from pm_path_arb.temperature.risk.limits import CandidateEnvelope, RiskApprovedCandidate, RiskDecision
+from pm_path_arb.temperature.types import (
+    CandidateRiskStatus,
+    CandidateState,
+    ExecutionIntentAction,
+    TemperatureBucketShape,
+    TemperatureMarketState,
+    TemperatureMetric,
+    TemperatureOrderState,
+)
+
+
+def _bucket(
+    *,
+    best_bid: str | None = "0.20",
+    best_ask: str | None = "0.24",
+) -> TemperatureBucketMarket:
+    return TemperatureBucketMarket(
+        bucket_market_id="bucket-1",
+        token_id="token-1",
+        condition_id="condition-1",
+        raw_label="21C",
+        bucket_label="21C",
+        bucket_shape=TemperatureBucketShape.EXACT,
+        lower_bound_c=Decimal("21"),
+        upper_bound_c=Decimal("21"),
+        best_bid=Decimal(best_bid) if best_bid is not None else None,
+        best_ask=Decimal(best_ask) if best_ask is not None else None,
+        tick_size=Decimal("0.01"),
+        min_order_size=Decimal("1"),
+    )
+
+
+def _event(bucket: TemperatureBucketMarket) -> TemperatureMarketEvent:
+    return TemperatureMarketEvent(
+        market_event_id="event-1",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 1),
+        event_id="evt-1",
+        event_slug="evt-1",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[bucket],
+    )
+
+
+def _fair_value(
+    *,
+    entry_target: str = "0.23",
+    ev_net_entry: str = "0.08",
+) -> BucketFairValue:
+    return BucketFairValue(
+        pricing_id="pricing-1",
+        token_id="token-1",
+        bucket_probability=Decimal("0.40"),
+        fair_value=Decimal("0.40"),
+        entry_price_target=Decimal(entry_target),
+        exit_price_target=Decimal("0.45"),
+        ev_net_entry=Decimal(ev_net_entry),
+        ev_net_exit=Decimal("-0.01"),
+        explanation=PricingExplanation(
+            provider_ids=["open_meteo", "noaa_gfs", "icon"],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0.01"),
+            stale_penalty=Decimal("0"),
+            entry_price_assumption=Decimal("0.21"),
+            exit_price_assumption=Decimal("0.23"),
+        ),
+    )
+
+
+def _approved_candidate(bucket: TemperatureBucketMarket, fair_value: BucketFairValue) -> RiskApprovedCandidate:
+    event = _event(bucket)
+    candidate = TradeCandidate(
+        candidate_id="cand-1",
+        city_key=event.city_key,
+        target_date=event.target_date,
+        token_id=bucket.token_id,
+        fair_value=fair_value.fair_value,
+        market_price=Decimal("0.21"),
+        edge=Decimal("0.19"),
+        ev_net=fair_value.ev_net_entry,
+        forecast_snapshot_id="forecast-1",
+        risk_status=CandidateRiskStatus.APPROVED,
+        state=CandidateState.RISK_APPROVED,
+        decision_reason="positive_ev",
+    )
+    envelope = CandidateEnvelope(
+        candidate=candidate,
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.21"),
+    )
+    decision = RiskDecision(
+        candidate_id=candidate.candidate_id,
+        token_id=candidate.token_id,
+        approved=True,
+        reason="risk_approved",
+        proposed_price=Decimal("0.21"),
+        proposed_size=Decimal("50"),
+        reserved_notional_usd=Decimal("10.50"),
+        decided_at=datetime.now(UTC),
+    )
+    return RiskApprovedCandidate(envelope=envelope, decision=decision)
+
+
+def _resting_order(*, created_at: datetime, price: str = "0.21", repricing_count: int = 0) -> TemperatureOrder:
+    return TemperatureOrder(
+        order_id="order-1",
+        token_id="token-1",
+        side=Side.BUY,
+        status=TemperatureOrderState.RESTING,
+        candidate_id="cand-1",
+        price=Decimal(price),
+        original_size=Decimal("50"),
+        open_size=Decimal("50"),
+        repricing_count=repricing_count,
+        created_at=created_at,
+        updated_at=created_at,
+    )
+
+
+def test_build_entry_intent_creates_passive_quote() -> None:
+    planner = TemperatureExecutionPlanner()
+    approved = _approved_candidate(_bucket(), _fair_value(entry_target="0.23"))
+
+    intent = planner.build_entry_intent(
+        approved=approved,
+        execution=TemperatureExecutionConfig(),
+        now=datetime.now(UTC),
+    )
+
+    assert intent.action is ExecutionIntentAction.CREATE
+    assert intent.price == Decimal("0.21")
+    assert intent.size == Decimal("50")
+    assert intent.side is Side.BUY
+    assert intent.candidate_id == "cand-1"
+
+
+def test_build_entry_intent_holds_when_event_is_locked_or_book_invalid() -> None:
+    planner = TemperatureExecutionPlanner()
+    approved = _approved_candidate(_bucket(best_ask=None), _fair_value(entry_target="0.23"))
+
+    locked_intent = planner.build_entry_intent(
+        approved=approved,
+        execution=TemperatureExecutionConfig(min_lifecycle_t1_cycles=3),
+        now=datetime.now(UTC),
+        remaining_t1_cycles=2,
+    )
+    invalid_book_intent = planner.build_entry_intent(
+        approved=approved,
+        execution=TemperatureExecutionConfig(),
+        now=datetime.now(UTC),
+    )
+
+    assert locked_intent.action is ExecutionIntentAction.HOLD
+    assert locked_intent.reason == "event_locked"
+    assert invalid_book_intent.action is ExecutionIntentAction.HOLD
+    assert invalid_book_intent.reason == "invalid_book"
+
+
+def test_review_resting_entry_replaces_quote_on_t1() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+    order = _resting_order(created_at=now - timedelta(seconds=181), price="0.21", repricing_count=0)
+
+    intent = planner.review_resting_entry(
+        order=order,
+        bucket=_bucket(best_bid="0.20", best_ask="0.30"),
+        fair_value=_fair_value(entry_target="0.28"),
+        execution=TemperatureExecutionConfig(),
+        now=now,
+    )
+
+    assert intent.action is ExecutionIntentAction.REPLACE
+    assert intent.price == Decimal("0.22")
+    assert intent.size == Decimal("50")
+    assert intent.order_id == "order-1"
+
+
+def test_review_resting_entry_holds_or_cancels_on_boundary_conditions() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+    young_order = _resting_order(created_at=now - timedelta(seconds=30))
+    stale_order = _resting_order(created_at=now - timedelta(seconds=901), price="0.24")
+
+    hold_intent = planner.review_resting_entry(
+        order=young_order,
+        bucket=_bucket(best_bid="0.20", best_ask="0.30"),
+        fair_value=_fair_value(entry_target="0.28"),
+        execution=TemperatureExecutionConfig(),
+        now=now,
+    )
+    cancel_intent = planner.review_resting_entry(
+        order=stale_order,
+        bucket=_bucket(best_bid="0.20", best_ask="0.30"),
+        fair_value=_fair_value(entry_target="0.23", ev_net_entry="-0.01"),
+        execution=TemperatureExecutionConfig(),
+        now=now,
+    )
+
+    assert hold_intent.action is ExecutionIntentAction.HOLD
+    assert hold_intent.reason == "min_quote_lifetime_not_reached"
+    assert cancel_intent.action is ExecutionIntentAction.CANCEL
+    assert cancel_intent.reason == "quote_age_exceeded"

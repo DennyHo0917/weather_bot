@@ -1,0 +1,344 @@
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal, ROUND_FLOOR
+
+from pm_path_arb.temperature.config import (
+    TemperatureExecutionConfig,
+    TemperatureForecastConfig,
+    TemperatureRiskConfig,
+)
+from pm_path_arb.temperature.models.decisions import TradeCandidate
+from pm_path_arb.temperature.models.forecasts import ForecastSnapshot
+from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
+from pm_path_arb.temperature.models.pricing import BucketFairValue
+from pm_path_arb.temperature.risk.caps import TemperatureExposureSnapshot
+from pm_path_arb.temperature.risk.kill_switch import TemperatureKillSwitchState
+from pm_path_arb.temperature.risk.limits import (
+    CandidateEnvelope,
+    RiskApprovedCandidate,
+    RiskDecision,
+    RiskEvaluationBatch,
+)
+from pm_path_arb.temperature.types import CandidateRiskStatus, CandidateState, TemperatureBucketShape, TemperatureMarketState
+
+_OPEN_BUCKET_PENALTY_WIDTH = 10_000
+
+
+def _bucket_width(bucket: TemperatureBucketMarket) -> int:
+    if bucket.bucket_shape is TemperatureBucketShape.EXACT:
+        return 1
+    if bucket.bucket_shape is TemperatureBucketShape.BOUNDED:
+        return int((bucket.upper_bound_c or Decimal("0")) - (bucket.lower_bound_c or Decimal("0"))) + 1
+    return _OPEN_BUCKET_PENALTY_WIDTH
+
+
+def _expected_entry_price(fair_value: BucketFairValue) -> Decimal:
+    return fair_value.explanation.entry_price_assumption or fair_value.entry_price_target
+
+
+class TemperatureCandidateSelector:
+    def build_candidates(
+        self,
+        *,
+        event: TemperatureMarketEvent,
+        fair_values: list[BucketFairValue],
+        forecast_snapshot: ForecastSnapshot,
+    ) -> list[CandidateEnvelope]:
+        fair_values_by_token = {fair_value.token_id: fair_value for fair_value in fair_values}
+        ranked: list[tuple[CandidateEnvelope, tuple[Decimal, Decimal, int, str]]] = []
+        for bucket_index, bucket in enumerate(event.buckets):
+            fair_value = fair_values_by_token.get(bucket.token_id)
+            if fair_value is None or fair_value.ev_net_entry <= 0:
+                continue
+            expected_entry_price = _expected_entry_price(fair_value)
+            bucket_width = _bucket_width(bucket)
+            candidate = TradeCandidate(
+                candidate_id=f"{event.market_event_id}:{bucket.token_id}",
+                city_key=event.city_key,
+                target_date=event.target_date,
+                token_id=bucket.token_id,
+                fair_value=fair_value.fair_value,
+                market_price=expected_entry_price,
+                edge=fair_value.fair_value - expected_entry_price,
+                ev_net=fair_value.ev_net_entry,
+                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                risk_status=CandidateRiskStatus.PENDING,
+                state=CandidateState.PRICED,
+                decision_reason="positive_ev",
+            )
+            envelope = CandidateEnvelope(
+                candidate=candidate,
+                event=event,
+                bucket=bucket,
+                fair_value=fair_value,
+                bucket_index=bucket_index,
+                bucket_width_c=bucket_width,
+                expected_entry_price=expected_entry_price,
+            )
+            ranked.append(
+                (
+                    envelope,
+                    (
+                        -fair_value.ev_net_entry,
+                        -fair_value.bucket_probability,
+                        bucket_width,
+                        bucket.token_id,
+                    ),
+                )
+            )
+
+        if not ranked:
+            return []
+
+        ranked.sort(key=lambda item: item[1])
+        selected = [ranked[0][0]]
+        if event.state is TemperatureMarketState.LOCKED:
+            return selected
+        primary = ranked[0][0]
+        for envelope, _rank in ranked[1:]:
+            if not self._is_adjacent(primary, envelope):
+                continue
+            if self._disallowed_open_pair(primary, envelope):
+                continue
+            selected.append(envelope)
+            break
+        return selected
+
+    @staticmethod
+    def _is_adjacent(left: CandidateEnvelope, right: CandidateEnvelope) -> bool:
+        return abs(left.bucket_index - right.bucket_index) == 1
+
+    @staticmethod
+    def _disallowed_open_pair(left: CandidateEnvelope, right: CandidateEnvelope) -> bool:
+        return (
+            left.bucket.bucket_shape in {TemperatureBucketShape.OPEN_LOW, TemperatureBucketShape.OPEN_HIGH}
+            and left.bucket.bucket_shape == right.bucket.bucket_shape
+        )
+
+
+class TemperatureRiskPolicyService:
+    def evaluate_candidates(
+        self,
+        *,
+        candidates: list[CandidateEnvelope],
+        exposure: TemperatureExposureSnapshot,
+        risk: TemperatureRiskConfig,
+        execution: TemperatureExecutionConfig,
+        forecast: TemperatureForecastConfig,
+        forecast_snapshot: ForecastSnapshot,
+        kill_switch: TemperatureKillSwitchState,
+        now: datetime,
+    ) -> RiskEvaluationBatch:
+        batch = RiskEvaluationBatch()
+        if kill_switch.active:
+            for envelope in candidates:
+                batch.rejected.append(
+                    RiskDecision(
+                        candidate_id=envelope.candidate.candidate_id,
+                        token_id=envelope.candidate.token_id,
+                        approved=False,
+                        reason="kill_switch_active",
+                        details="global kill switch blocks new entries",
+                        decided_at=now,
+                    )
+                )
+            return batch
+
+        if not forecast_snapshot.freshness_ok:
+            for envelope in candidates:
+                batch.rejected.append(
+                    RiskDecision(
+                        candidate_id=envelope.candidate.candidate_id,
+                        token_id=envelope.candidate.token_id,
+                        approved=False,
+                        reason="forecast_not_fresh",
+                        details="forecast snapshot freshness is not acceptable",
+                        decided_at=now,
+                    )
+                )
+            return batch
+
+        if forecast_snapshot.provider_disagreement_score > forecast.max_disagreement_c:
+            for envelope in candidates:
+                batch.rejected.append(
+                    RiskDecision(
+                        candidate_id=envelope.candidate.candidate_id,
+                        token_id=envelope.candidate.token_id,
+                        approved=False,
+                        reason="forecast_disagreement",
+                        details=(
+                            f"provider disagreement {forecast_snapshot.provider_disagreement_score} "
+                            f"exceeds {forecast.max_disagreement_c}"
+                        ),
+                        decided_at=now,
+                    )
+                )
+            return batch
+
+        for envelope in candidates:
+            decision = self._evaluate_one(
+                envelope=envelope,
+                exposure=exposure,
+                risk=risk,
+                execution=execution,
+                now=now,
+            )
+            if decision.approved:
+                approved_candidate = envelope.candidate.model_copy(
+                    update={
+                        "risk_status": CandidateRiskStatus.APPROVED,
+                        "state": CandidateState.RISK_APPROVED,
+                    }
+                )
+                batch.approved.append(
+                    RiskApprovedCandidate(
+                        envelope=envelope.model_copy(update={"candidate": approved_candidate}),
+                        decision=decision,
+                    )
+                )
+                self._reserve_exposure(exposure, envelope, decision)
+            else:
+                batch.rejected.append(decision)
+        return batch
+
+    def _evaluate_one(
+        self,
+        *,
+        envelope: CandidateEnvelope,
+        exposure: TemperatureExposureSnapshot,
+        risk: TemperatureRiskConfig,
+        execution: TemperatureExecutionConfig,
+        now: datetime,
+    ) -> RiskDecision:
+        candidate = envelope.candidate
+        bucket = envelope.bucket
+        event = envelope.event
+
+        if candidate.ev_net <= 0:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="non_positive_ev",
+                details="candidate EV must be strictly positive",
+                decided_at=now,
+            )
+        if event.state is TemperatureMarketState.LOCKED:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="event_locked",
+                details="new entries are blocked once an event is locked",
+                decided_at=now,
+            )
+        if candidate.token_id in exposure.open_position_token_ids or candidate.token_id in exposure.open_order_token_ids:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="duplicate_inventory",
+                details="token already has open inventory or resting order",
+                decided_at=now,
+            )
+        if exposure.event_bucket_count(event.market_event_id) >= risk.max_buckets_per_event:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="max_buckets_per_event",
+                details="event already has the maximum allowed active buckets",
+                decided_at=now,
+            )
+        if exposure.event_churn(event.market_event_id) >= execution.max_unfilled_churn_per_event:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="event_churn_limit",
+                details=(
+                    "event churn exceeds the configured threshold "
+                    f"({execution.max_unfilled_churn_per_event})"
+                ),
+                decided_at=now,
+            )
+
+        expected_price = envelope.expected_entry_price
+        if expected_price <= 0 or expected_price >= 1:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="invalid_entry_price",
+                details="expected maker entry price is not tradable",
+                decided_at=now,
+            )
+
+        bucket_remaining = risk.max_bucket_notional_usd - exposure.bucket_notional(candidate.token_id)
+        event_remaining = risk.max_event_notional_usd - exposure.event_notional(event.market_event_id)
+        city_remaining = risk.max_city_day_notional_usd - exposure.city_day_notional(
+            event.city_key,
+            event.target_date,
+        )
+        global_remaining = risk.max_global_notional_usd - exposure.global_notional_usd
+        allowed_notional = min(
+            risk.max_order_notional_usd,
+            bucket_remaining,
+            event_remaining,
+            city_remaining,
+            global_remaining,
+        )
+        if allowed_notional <= 0:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="cap_exhausted",
+                details="no remaining notional capacity for candidate",
+                decided_at=now,
+            )
+
+        size = (allowed_notional / expected_price).quantize(Decimal("1.000000"), rounding=ROUND_FLOOR)
+        reserved_notional = size * expected_price
+        if size < bucket.min_order_size or reserved_notional <= 0:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="below_min_order_size",
+                details="remaining capacity produces an order smaller than venue minimum size",
+                decided_at=now,
+            )
+
+        return RiskDecision(
+            candidate_id=candidate.candidate_id,
+            token_id=candidate.token_id,
+            approved=True,
+            reason="risk_approved",
+            proposed_price=expected_price,
+            proposed_size=size,
+            reserved_notional_usd=reserved_notional,
+            decided_at=now,
+        )
+
+    @staticmethod
+    def _reserve_exposure(
+        exposure: TemperatureExposureSnapshot,
+        envelope: CandidateEnvelope,
+        decision: RiskDecision,
+    ) -> None:
+        reserved_notional = decision.reserved_notional_usd or Decimal("0")
+        event_id = envelope.event.market_event_id
+        city_day_key = exposure.city_day_key(envelope.event.city_key, envelope.event.target_date)
+        token_id = envelope.candidate.token_id
+
+        exposure.bucket_notionals[token_id] = exposure.bucket_notional(token_id) + reserved_notional
+        exposure.event_notionals[event_id] = exposure.event_notional(event_id) + reserved_notional
+        exposure.city_day_notionals[city_day_key] = (
+            exposure.city_day_notionals.get(city_day_key, Decimal("0")) + reserved_notional
+        )
+        exposure.global_notional_usd += reserved_notional
+        exposure.open_order_reserved_collateral_usd += reserved_notional
+        exposure.open_order_token_ids.add(token_id)
+        exposure.active_bucket_count_by_event[event_id] = exposure.event_bucket_count(event_id) + 1

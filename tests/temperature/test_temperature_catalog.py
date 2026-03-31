@@ -1,0 +1,123 @@
+from datetime import date
+from decimal import Decimal
+
+from pm_path_arb.temperature.catalog import (
+    CatalogCityContext,
+    MarketRejectionReason,
+    TemperatureBucketLabelParser,
+    TemperatureMarketCatalogService,
+    TemperatureMarketEligibilityService,
+)
+from pm_path_arb.temperature.models.common import ResolutionSource
+from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
+from pm_path_arb.temperature.types import TemperatureBucketShape, TemperatureMarketState, TemperatureMetric
+
+
+def test_temperature_bucket_label_parser_supports_celsius_and_fahrenheit() -> None:
+    parser = TemperatureBucketLabelParser()
+
+    exact = parser.parse("30C")
+    bounded = parser.parse("68F to 70F")
+    open_high = parser.parse("28C or higher")
+    open_low = parser.parse("below 10C")
+
+    assert exact.bucket_shape is TemperatureBucketShape.EXACT
+    assert exact.lower_bound_c == Decimal("30")
+    assert bounded.bucket_shape is TemperatureBucketShape.BOUNDED
+    assert bounded.lower_bound_c == Decimal("20")
+    assert bounded.upper_bound_c == Decimal("21")
+    assert open_high.bucket_shape is TemperatureBucketShape.OPEN_HIGH
+    assert open_low.bucket_shape is TemperatureBucketShape.OPEN_LOW
+
+
+def test_temperature_market_eligibility_requires_multiple_visible_buckets() -> None:
+    event = TemperatureMarketEvent(
+        market_event_id="market-1",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 1),
+        event_id="evt-1",
+        event_slug="evt-1",
+        metric=TemperatureMetric.DAILY_HIGH,
+        state=TemperatureMarketState.NORMALIZED,
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-1",
+                token_id="token-1",
+                condition_id="condition-1",
+                raw_label="20C",
+                bucket_label="20C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("20"),
+                upper_bound_c=Decimal("20"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+
+    decision = TemperatureMarketEligibilityService().evaluate(event)
+
+    assert decision.eligible is False
+    assert decision.reason is MarketRejectionReason.TOO_FEW_BUCKETS
+
+
+def test_temperature_market_catalog_service_normalizes_gamma_event_payload() -> None:
+    service = TemperatureMarketCatalogService()
+    city = CatalogCityContext(
+        city_key="shanghai",
+        display_name="Shanghai",
+        timezone="Asia/Shanghai",
+        search_terms=("Shanghai",),
+    )
+    snapshot = service.discover_from_event_payloads(
+        city,
+        [
+            {
+                "id": "event-1",
+                "slug": "shanghai-high-apr-1",
+                "title": "Highest temperature in Shanghai on April 1, 2026",
+                "resolutionSource": "https://example.com/station",
+                "endDate": "2026-04-01T12:00:00Z",
+                "markets": [
+                    {
+                        "id": "market-1",
+                        "conditionId": "condition-1",
+                        "question": "20C to 21C",
+                        "clobTokenIds": '["yes-token-1","no-token-1"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.21",
+                        "bestAsk": "0.23",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                    {
+                        "id": "market-2",
+                        "conditionId": "condition-2",
+                        "question": "22C or higher",
+                        "clobTokenIds": '["yes-token-2","no-token-2"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.18",
+                        "bestAsk": "0.20",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                ],
+            }
+        ],
+    )
+
+    assert len(snapshot.eligible_events) == 1
+    event = snapshot.eligible_events[0]
+    assert event.city_key == "shanghai"
+    assert event.state is TemperatureMarketState.ELIGIBLE
+    assert [bucket.token_id for bucket in event.buckets] == ["yes-token-1", "yes-token-2"]
+    assert snapshot.rejected_events == []

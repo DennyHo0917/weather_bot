@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Self
+
+from pydantic import Field, model_validator
+
+from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, TemperatureBaseModel
+from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
+
+
+class ProviderForecast(TemperatureBaseModel):
+    provider_forecast_id: str
+    provider_id: str
+    provider_kind: ProviderKind
+    provider_name: str
+    status: ProviderStatus = ProviderStatus.SUCCESS
+    lifecycle_state: ForecastLifecycleState = ForecastLifecycleState.NORMALIZED
+    provider_timestamp: datetime | None = None
+    fetched_at: datetime
+    high_c: Decimal | None = None
+    hourly_points: list[HourlyTemperaturePoint] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ForecastSnapshot(TemperatureBaseModel):
+    forecast_snapshot_id: str
+    city_key: str
+    target_date: date
+    providers: list[ProviderForecast] = Field(default_factory=list)
+    built_at: datetime
+    freshness_ok: bool
+    provider_disagreement_score: Decimal
+    lifecycle_state: ForecastLifecycleState = ForecastLifecycleState.ENSEMBLED
+
+
+class TemperatureDistribution(TemperatureBaseModel):
+    distribution_id: str
+    city_key: str
+    target_date: date
+    probabilities_by_temp_c: dict[int, Decimal]
+    support_min_c: int
+    support_max_c: int
+    generated_at: datetime
+
+    @model_validator(mode="after")
+    def validate_distribution(self) -> Self:
+        if self.support_min_c > self.support_max_c:
+            raise ValueError("support_min_c must be <= support_max_c")
+        invalid_keys = [
+            key
+            for key in self.probabilities_by_temp_c
+            if key < self.support_min_c or key > self.support_max_c
+        ]
+        if invalid_keys:
+            raise ValueError("distribution keys must stay within support bounds")
+        probability_sum = sum(self.probabilities_by_temp_c.values(), start=Decimal("0"))
+        if abs(probability_sum - Decimal("1")) > Decimal("0.000001"):
+            raise ValueError("distribution probabilities must sum to 1 within tolerance")
+        if any(value < 0 for value in self.probabilities_by_temp_c.values()):
+            raise ValueError("distribution probabilities must be non-negative")
+        return self
+

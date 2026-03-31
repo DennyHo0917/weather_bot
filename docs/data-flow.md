@@ -1,0 +1,317 @@
+# Data Flow
+
+## Purpose
+
+This document describes the end-to-end runtime path for one city/day trading cycle. It is the quickest way for an engineer to understand how information moves through the system.
+
+## One-Cycle Overview
+
+```text
+.env/config
+  -> city/day schedule
+  -> market discovery
+  -> market normalization
+  -> forecast ingestion
+  -> forecast normalization
+  -> ensemble distribution
+  -> bucket fair value
+  -> candidate scoring
+  -> risk approval
+  -> execution intent
+  -> order lifecycle
+  -> position lifecycle
+  -> reconciliation and logs
+```
+
+## Stage 0: Bootstrap
+
+Inputs:
+
+- `.env`
+- optional YAML config
+- static city metadata
+- runtime mode selection
+
+Outputs:
+
+- `RunContext`
+- enabled city list
+- provider registry
+- risk and execution parameters
+
+Rules:
+
+- missing required credentials fail closed in `live`,
+- invalid strategy config fails before any market call,
+- the resolved config is logged once per run.
+
+## Stage 1: Market Discovery
+
+Inputs:
+
+- enabled city list,
+- Polymarket Gamma market/event payloads.
+
+Outputs:
+
+- `TemperatureMarketEvent[]`
+- `TemperatureBucketMarket[]`
+
+Rules:
+
+- raw market payloads are parsed only inside adapters,
+- only same-city, same-date, multi-outcome temperature events survive,
+- each bucket is normalized into Celsius bounds.
+
+Persistence:
+
+- discovered market snapshot,
+- rejection reasons for ineligible events.
+
+## Stage 2: Order Book Snapshot
+
+Inputs:
+
+- token ids from eligible buckets,
+- CLOB public book payloads.
+
+Outputs:
+
+- normalized best bid / best ask / depth view per token.
+
+Rules:
+
+- missing or malformed books produce `no-trade`,
+- no domain logic consumes raw book payloads.
+
+Persistence:
+
+- order book snapshot keyed by token id and timestamp.
+
+## Stage 3: Forecast Ingestion
+
+Inputs:
+
+- city key,
+- target date,
+- provider registry.
+
+Outputs:
+
+- `ProviderForecast[]`
+
+Rules:
+
+- provider adapters emit one normalized schema,
+- fetch timestamp and provider timestamp are both preserved,
+- failed providers are recorded explicitly, not ignored silently.
+
+Persistence:
+
+- raw payload trace,
+- normalized provider forecast records,
+- provider health summary.
+
+## Stage 4: Ensemble Construction
+
+Inputs:
+
+- `ProviderForecast[]`
+
+Outputs:
+
+- `ForecastSnapshot`
+- `TemperatureDistribution`
+
+Rules:
+
+- at least the configured provider quorum must succeed,
+- disagreement and staleness are calculated here,
+- the output is a probability distribution over integer Celsius values, not a single point estimate.
+
+Persistence:
+
+- ensemble audit record,
+- disagreement metrics,
+- distribution snapshot.
+
+## Stage 5: Bucket Pricing
+
+Inputs:
+
+- `TemperatureDistribution`
+- normalized market buckets,
+- current books,
+- fee schedule.
+
+Outputs:
+
+- `BucketFairValue[]`
+
+Rules:
+
+- each market bucket receives an internally computed probability,
+- fair value is independent from the market's current ranking,
+- net EV includes fees and fill penalties.
+
+Persistence:
+
+- fair value snapshot per token,
+- pricing explanation payload.
+
+## Stage 6: Candidate Generation
+
+Inputs:
+
+- `BucketFairValue[]`
+- market books,
+- existing inventory.
+
+Outputs:
+
+- `TradeCandidate[]`
+
+Rules:
+
+- only positive-EV candidates continue,
+- adjacency rules are applied here for same-event multi-bucket positions,
+- existing inventory can suppress duplicate or contradictory entries.
+
+Persistence:
+
+- candidate list,
+- filtered candidate reasons.
+
+## Stage 7: Risk Gate
+
+Inputs:
+
+- `TradeCandidate[]`
+- portfolio exposure,
+- open orders,
+- configured caps and kill switches.
+
+Outputs:
+
+- risk-approved candidates,
+- risk-rejected candidates with explicit reasons.
+
+Rules:
+
+- fixed caps are checked at order, bucket, event, city-day, and global levels,
+- stale data or excessive disagreement blocks new entries,
+- risk can force exit behavior for old positions.
+
+Persistence:
+
+- risk decision record,
+- updated exposure snapshot.
+
+## Stage 8: Execution Planning
+
+Inputs:
+
+- risk-approved candidates,
+- live order book,
+- current active orders,
+- execution policy.
+
+Outputs:
+
+- `ExecutionIntent[]`
+
+Rules:
+
+- maker-only prices are chosen here,
+- repricing occurs only on `t1` boundaries,
+- quotes are canceled if EV or maker constraints fail.
+
+Persistence:
+
+- planned actions,
+- no-trade reasons when a candidate cannot be quoted safely.
+
+## Stage 9: Order Lifecycle
+
+Inputs:
+
+- execution intents,
+- authenticated Polymarket trading adapter,
+- order and fill updates.
+
+Outputs:
+
+- resting orders,
+- fills,
+- cancellations,
+- reprices,
+- rejects.
+
+Rules:
+
+- order ownership must be reconciled after every external action,
+- idempotent retries are required for ambiguous failures,
+- partial fills keep the position and remaining quote state consistent.
+
+Persistence:
+
+- order journal,
+- fill journal,
+- external request/response trace ids.
+
+## Stage 10: Position Management
+
+Inputs:
+
+- fills,
+- latest fair value,
+- current time to resolution,
+- risk policy.
+
+Outputs:
+
+- updated `PositionThesis`,
+- exit candidates,
+- hold decisions.
+
+Rules:
+
+- entry and exit reuse the same pricing engine,
+- every open position is reevaluated at each `t1`,
+- inventory state must remain reconstructable from logs alone.
+
+Persistence:
+
+- position thesis history,
+- exit decision records.
+
+## Stage 11: Reconciliation And Settlement
+
+Inputs:
+
+- Data API positions,
+- activity stream,
+- relayer / settlement state.
+
+Outputs:
+
+- reconciled portfolio state,
+- redeemed payouts,
+- final resolved-event records.
+
+Rules:
+
+- live portfolio must match internal state or trading pauses,
+- resolved events transition to archive after reconciliation.
+
+Persistence:
+
+- portfolio snapshot,
+- settlement ledger,
+- archived event outcome record.
+
+## Shared Path Across Modes
+
+`backtest`, `replay`, `paper`, and `live` must share Stages 3 through 10.
+
+Only the data source and execution sink change by mode. Pricing, risk, and state transitions must not fork by runtime mode.

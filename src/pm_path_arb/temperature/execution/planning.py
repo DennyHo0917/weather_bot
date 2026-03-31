@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+
+from pm_path_arb.common.types import Side
+from pm_path_arb.temperature.config import TemperatureExecutionConfig
+from pm_path_arb.temperature.models.decisions import ExecutionIntent
+from pm_path_arb.temperature.models.markets import TemperatureBucketMarket
+from pm_path_arb.temperature.models.orders import TemperatureOrder
+from pm_path_arb.temperature.models.pricing import BucketFairValue
+from pm_path_arb.temperature.risk.limits import RiskApprovedCandidate
+from pm_path_arb.temperature.types import ExecutionIntentAction, TemperatureOrderState
+
+
+def _floor_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
+    ticks = (value / tick_size).quantize(Decimal("1"), rounding=ROUND_FLOOR)
+    return ticks * tick_size
+
+
+def _ceil_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
+    ticks = (value / tick_size).quantize(Decimal("1"), rounding=ROUND_CEILING)
+    return ticks * tick_size
+
+
+def _book_is_invalid(bucket: TemperatureBucketMarket) -> bool:
+    if bucket.best_ask is None:
+        return True
+    if bucket.best_bid is not None and bucket.best_bid >= bucket.best_ask:
+        return True
+    if bucket.tick_size <= 0 or bucket.min_order_size <= 0:
+        return True
+    return False
+
+
+class TemperatureExecutionPlanner:
+    def build_entry_intent(
+        self,
+        *,
+        approved: RiskApprovedCandidate,
+        execution: TemperatureExecutionConfig,
+        now: datetime,
+        remaining_t1_cycles: int | None = None,
+    ) -> ExecutionIntent:
+        envelope = approved.envelope
+        candidate = envelope.candidate
+        bucket = envelope.bucket
+        fair_value = envelope.fair_value
+
+        if remaining_t1_cycles is not None and remaining_t1_cycles < execution.min_lifecycle_t1_cycles:
+            return ExecutionIntent(
+                intent_id=f"{candidate.candidate_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=candidate.token_id,
+                candidate_id=candidate.candidate_id,
+                reason="event_locked",
+                created_at=now,
+            )
+        if _book_is_invalid(bucket):
+            return ExecutionIntent(
+                intent_id=f"{candidate.candidate_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=candidate.token_id,
+                candidate_id=candidate.candidate_id,
+                reason="invalid_book",
+                created_at=now,
+            )
+
+        economic_ceiling = _floor_to_tick(
+            fair_value.entry_price_target
+            - (Decimal(execution.entry_buffer_ticks) * bucket.tick_size),
+            bucket.tick_size,
+        )
+        passive_improvement = (
+            bucket.tick_size
+            if bucket.best_bid is None
+            else bucket.best_bid + (Decimal(execution.maker_tick_improvement) * bucket.tick_size)
+        )
+        entry_quote = min(economic_ceiling, passive_improvement)
+        size = approved.decision.proposed_size or Decimal("0")
+
+        if entry_quote <= 0:
+            return ExecutionIntent(
+                intent_id=f"{candidate.candidate_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=candidate.token_id,
+                candidate_id=candidate.candidate_id,
+                reason="non_tradable_entry_price",
+                created_at=now,
+            )
+        if entry_quote >= bucket.best_ask:
+            return ExecutionIntent(
+                intent_id=f"{candidate.candidate_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=candidate.token_id,
+                candidate_id=candidate.candidate_id,
+                reason="entry_would_cross_spread",
+                created_at=now,
+            )
+        if size < bucket.min_order_size:
+            return ExecutionIntent(
+                intent_id=f"{candidate.candidate_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=candidate.token_id,
+                candidate_id=candidate.candidate_id,
+                reason="below_min_order_size",
+                created_at=now,
+            )
+
+        return ExecutionIntent(
+            intent_id=f"{candidate.candidate_id}:create",
+            action=ExecutionIntentAction.CREATE,
+            token_id=candidate.token_id,
+            side=Side.BUY,
+            candidate_id=candidate.candidate_id,
+            price=entry_quote,
+            size=size,
+            reason="risk_approved_entry",
+            created_at=now,
+        )
+
+    def review_resting_entry(
+        self,
+        *,
+        order: TemperatureOrder,
+        bucket: TemperatureBucketMarket,
+        fair_value: BucketFairValue,
+        execution: TemperatureExecutionConfig,
+        now: datetime,
+        remaining_t1_cycles: int | None = None,
+    ) -> ExecutionIntent:
+        if order.status not in {TemperatureOrderState.RESTING, TemperatureOrderState.PARTIAL_FILL}:
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="order_not_repriceable",
+                created_at=now,
+            )
+
+        if remaining_t1_cycles is not None and remaining_t1_cycles < execution.min_lifecycle_t1_cycles:
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:cancel",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="event_locked",
+                created_at=now,
+            )
+        if _book_is_invalid(bucket):
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:cancel",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="invalid_book",
+                created_at=now,
+            )
+
+        order_age = now - order.created_at
+        if order_age > timedelta(seconds=execution.max_quote_age_seconds):
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:cancel",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="quote_age_exceeded",
+                created_at=now,
+            )
+
+        economic_ceiling_now = _floor_to_tick(
+            fair_value.entry_price_target
+            - (Decimal(execution.entry_buffer_ticks) * bucket.tick_size),
+            bucket.tick_size,
+        )
+        if fair_value.ev_net_entry <= 0 or economic_ceiling_now <= 0 or order.price > economic_ceiling_now:
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:cancel",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="thesis_broken",
+                created_at=now,
+            )
+
+        if order.open_size < bucket.min_order_size:
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:cancel",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="residual_below_min_order_size",
+                created_at=now,
+            )
+
+        if order.repricing_count >= execution.max_reprices_per_order:
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="max_reprices_reached",
+                created_at=now,
+            )
+
+        if order_age < timedelta(seconds=execution.min_quote_lifetime_seconds):
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="min_quote_lifetime_not_reached",
+                created_at=now,
+            )
+
+        next_passive_improvement = _ceil_to_tick(
+            order.price + (Decimal(execution.reprice_step_ticks) * bucket.tick_size),
+            bucket.tick_size,
+        )
+        next_quote = min(economic_ceiling_now, next_passive_improvement)
+
+        if next_quote <= order.price:
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="no_better_passive_quote",
+                created_at=now,
+            )
+        if bucket.best_ask is not None and next_quote >= bucket.best_ask:
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="replacement_would_cross_spread",
+                created_at=now,
+            )
+
+        return ExecutionIntent(
+            intent_id=f"{order.order_id}:replace",
+            action=ExecutionIntentAction.REPLACE,
+            token_id=order.token_id,
+            side=order.side,
+            order_id=order.order_id,
+            candidate_id=order.candidate_id,
+            position_id=order.position_id,
+            price=next_quote,
+            size=order.open_size,
+            reason="t1_reprice",
+            created_at=now,
+        )

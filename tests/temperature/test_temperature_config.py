@@ -1,0 +1,46 @@
+from datetime import time
+from decimal import Decimal
+
+import pytest
+
+from pm_path_arb.common.errors import ConfigurationError
+from pm_path_arb.config.settings import EnvSettings
+from pm_path_arb.temperature.config import load_temperature_strategy_config
+from pm_path_arb.temperature.types import TemperatureRuntimeMode
+
+
+def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
+    settings = EnvSettings(polymarket_temperature_target_cities="Shanghai, London, Shanghai")
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.universe.target_cities == ["Shanghai", "London"]
+    assert config.universe.local_start_time == time(hour=7)
+    assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]
+    assert config.forecast.min_quorum == 3
+    assert config.pricing.entry_ev_threshold == Decimal("0.04")
+    assert config.execution.t1_seconds == 180
+    assert config.risk.max_global_notional_usd == Decimal("120")
+    assert config.runtime.mode is TemperatureRuntimeMode.PAPER
+
+
+def test_load_temperature_strategy_config_validates_quorum() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai",
+        polymarket_temperature_forecast_providers="open_meteo,icon",
+        polymarket_temperature_forecast_min_quorum=3,
+    )
+
+    with pytest.raises(ConfigurationError):
+        load_temperature_strategy_config(env_settings=settings)
+
+
+def test_load_temperature_strategy_config_validates_risk_cap_order() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai",
+        polymarket_temperature_max_order_notional_usd=Decimal("50"),
+        polymarket_temperature_max_bucket_notional_usd=Decimal("40"),
+    )
+
+    with pytest.raises(ConfigurationError):
+        load_temperature_strategy_config(env_settings=settings)

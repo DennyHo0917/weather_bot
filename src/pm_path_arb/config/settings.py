@@ -1,0 +1,232 @@
+from __future__ import annotations
+
+import re
+from datetime import time
+from decimal import Decimal
+from pathlib import Path
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from pm_path_arb.common.errors import ConfigurationError
+from pm_path_arb.common.types import SignatureType
+
+_ORDER_TIME_PATTERN = re.compile(r"^\s*(\d{1,2})(?::(\d{2}))?\s*$")
+
+
+def _parse_csv_values(raw: str | None) -> list[str]:
+    seen: set[str] = set()
+    values: list[str] = []
+    for item in (raw or "").split(","):
+        value = item.strip()
+        if not value:
+            continue
+        key = value.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        values.append(value)
+    return values
+
+
+class EnvSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+    )
+
+    app_env: str = "dev"
+    app_log_level: str = "INFO"
+    app_log_stdout: bool = True
+    app_log_file: str | None = "logs/pm_path_arb.log"
+    app_error_log_file: str | None = "logs/pm_path_arb.error.log"
+    app_log_max_bytes: int = 10_485_760
+    app_log_backup_count: int = 10
+
+    polymarket_chain_id: int = 137
+    polymarket_gamma_host: str = "https://gamma-api.polymarket.com"
+    polymarket_clob_host: str = "https://clob.polymarket.com"
+    polymarket_data_api_host: str = "https://data-api.polymarket.com"
+    polymarket_signature_type: SignatureType = SignatureType.PROXY_WALLET
+
+    polymarket_signer_private_key: SecretStr | None = None
+    polymarket_signer_address: str | None = None
+    polymarket_funder_address: str | None = None
+
+    polymarket_api_key: str | None = None
+    polymarket_api_secret: SecretStr | None = None
+    polymarket_api_passphrase: SecretStr | None = None
+    polymarket_api_credentials_json: str | None = None
+
+    polymarket_target_cities: str | None = None
+    polymarket_local_order_time: str = "02:00"
+    polymarket_shares_per_bucket: str = "10"
+    polymarket_order_check_interval_minutes: int = 10
+    polymarket_redeem_check_interval_minutes: int = 30
+
+    polymarket_live_kill_switch: bool = False
+    polymarket_live_kill_switch_file: str | None = None
+    polymarket_live_action: str = "preflight"
+    polymarket_live_output_json: str | None = None
+    polymarket_live_nonce: int | None = None
+    polymarket_live_order_id: str | None = None
+    polymarket_live_market_id: str | None = None
+    polymarket_live_asset_id: str | None = None
+    polymarket_live_trade_id: str | None = None
+    polymarket_live_maker_address: str | None = None
+    polymarket_live_include_closed_positions: bool = False
+    polymarket_live_include_activity: bool = False
+    polymarket_live_activity_type: str | None = None
+    polymarket_live_portfolio_limit: int = 100
+    polymarket_live_portfolio_offset: int = 0
+    polymarket_live_conditional_allowance_token_ids: str | None = None
+    polymarket_live_update_conditional_allowance_token_ids: str | None = None
+    polymarket_live_order_json: str | None = None
+    polymarket_live_cancel_order_id: str | None = None
+    polymarket_live_condition_id: str | None = None
+    polymarket_live_index_sets: str | None = None
+    polymarket_live_partition: str | None = None
+    polymarket_live_amount_raw: int | None = None
+    polymarket_live_outcome: str | None = None
+    polymarket_live_market_query_limit: int = 100
+
+    polymarket_automation_enabled: bool = False
+    polymarket_automation_mode: str = "dry_run"
+    polymarket_automation_cycle_jitter_seconds: int = 5
+    polymarket_automation_max_cycles: int | None = None
+    polymarket_automation_report_json: str | None = None
+    polymarket_automation_heartbeat_json: str | None = None
+    polymarket_automation_failure_backoff_seconds: int = 30
+    polymarket_automation_failure_backoff_max_seconds: int = 300
+    polymarket_automation_max_consecutive_failures: int = 5
+    polymarket_automation_auto_redeem_enabled: bool = True
+    polymarket_automation_redeem_max_retries: int = 10
+    polymarket_automation_redeem_backoff_seconds: int = 60
+    polymarket_automation_redemption_ledger_json: str = ".runtime/redemption_ledger.json"
+
+    polymarket_market_page_size: int = 200
+    polymarket_market_max_pages: int = 5
+    polymarket_max_reprices_per_run: int = 3
+    polymarket_reprice_drift_ticks: int = 3
+    polymarket_tick_improvement: int = 1
+    polymarket_order_type: str = "GTC"
+    polymarket_use_available_balance: bool = True
+    polymarket_min_available_balance_to_scan_usd: str = "20"
+    polymarket_min_cash_buffer_usd: str = "25"
+    polymarket_portfolio_limit: int = 100
+    polymarket_portfolio_offset: int = 0
+    polymarket_daemon_poll_interval_seconds: int = 60
+    polymarket_city_resolution_cache_json: str = ".runtime/city_resolution_cache.json"
+    polymarket_city_schedule_state_json: str = ".runtime/city_schedule_state.json"
+
+    polymarket_relayer_host: str = "https://relayer-v2.polymarket.com"
+    polymarket_builder_api_key: str | None = None
+    polymarket_builder_secret: SecretStr | None = None
+    polymarket_builder_passphrase: SecretStr | None = None
+
+    polymarket_temperature_target_cities: str | None = None
+    polymarket_temperature_event_metric: str = "daily_high"
+    polymarket_temperature_local_start_time: str = "07:00"
+    polymarket_temperature_t1_seconds: int = 180
+    polymarket_temperature_max_quote_age_seconds: int = 900
+    polymarket_temperature_forecast_providers: str = "open_meteo,noaa_gfs,icon"
+    polymarket_temperature_forecast_min_quorum: int = 3
+    polymarket_temperature_forecast_soft_staleness_minutes: int = 90
+    polymarket_temperature_forecast_max_staleness_minutes: int = 180
+    polymarket_temperature_forecast_max_disagreement_c: Decimal = Decimal("2.5")
+    polymarket_temperature_entry_ev_threshold: Decimal = Decimal("0.04")
+    polymarket_temperature_exit_ev_threshold: Decimal = Decimal("0.02")
+    polymarket_temperature_fill_penalty: Decimal = Decimal("0.01")
+    polymarket_temperature_stale_data_penalty: Decimal = Decimal("0.02")
+    polymarket_temperature_maker_tick_improvement: int = 1
+    polymarket_temperature_entry_buffer_ticks: int = 0
+    polymarket_temperature_exit_buffer_ticks: int = 1
+    polymarket_temperature_max_reprices_per_order: int = 3
+    polymarket_temperature_reprice_step_ticks: int = 1
+    polymarket_temperature_min_quote_lifetime_seconds: int = 90
+    polymarket_temperature_min_lifecycle_t1_cycles: int = 3
+    polymarket_temperature_max_unfilled_churn_per_event: int = 8
+    polymarket_temperature_max_order_notional_usd: Decimal = Decimal("20")
+    polymarket_temperature_max_bucket_notional_usd: Decimal = Decimal("40")
+    polymarket_temperature_max_event_notional_usd: Decimal = Decimal("60")
+    polymarket_temperature_max_city_day_notional_usd: Decimal = Decimal("60")
+    polymarket_temperature_max_global_notional_usd: Decimal = Decimal("120")
+    polymarket_temperature_max_buckets_per_event: int = 2
+    polymarket_temperature_daily_loss_limit_usd: Decimal = Decimal("30")
+    polymarket_temperature_max_position_age_t1_cycles: int = 8
+    polymarket_temperature_max_consecutive_execution_failures: int = 3
+    polymarket_temperature_mode: str = "paper"
+    polymarket_temperature_decision_log_jsonl: str | None = None
+    polymarket_temperature_snapshot_dir: str | None = None
+    polymarket_temperature_replay_dataset_dir: str | None = None
+    polymarket_temperature_kill_switch_file: str | None = None
+
+    @property
+    def polymarket_live_kill_switch_path(self) -> Path | None:
+        if not self.polymarket_live_kill_switch_file:
+            return None
+        return Path(self.polymarket_live_kill_switch_file)
+
+    @property
+    def polymarket_target_city_names(self) -> list[str]:
+        return _parse_csv_values(self.polymarket_target_cities)
+
+    @property
+    def polymarket_local_order_time_value(self) -> time:
+        match = _ORDER_TIME_PATTERN.match(self.polymarket_local_order_time)
+        if match is None:
+            raise ConfigurationError("POLYMARKET_LOCAL_ORDER_TIME must use HH or HH:MM format")
+        hour = int(match.group(1))
+        minute = int(match.group(2) or 0)
+        if hour > 23 or minute > 59:
+            raise ConfigurationError("POLYMARKET_LOCAL_ORDER_TIME must be a valid local time")
+        return time(hour=hour, minute=minute)
+
+    @property
+    def polymarket_temperature_target_city_names(self) -> list[str]:
+        return _parse_csv_values(self.polymarket_temperature_target_cities)
+
+    @property
+    def polymarket_temperature_local_start_time_value(self) -> time:
+        match = _ORDER_TIME_PATTERN.match(self.polymarket_temperature_local_start_time)
+        if match is None:
+            raise ConfigurationError(
+                "POLYMARKET_TEMPERATURE_LOCAL_START_TIME must use HH or HH:MM format"
+            )
+        hour = int(match.group(1))
+        minute = int(match.group(2) or 0)
+        if hour > 23 or minute > 59:
+            raise ConfigurationError(
+                "POLYMARKET_TEMPERATURE_LOCAL_START_TIME must be a valid local time"
+            )
+        return time(hour=hour, minute=minute)
+
+    @property
+    def polymarket_temperature_forecast_provider_ids(self) -> list[str]:
+        return _parse_csv_values(self.polymarket_temperature_forecast_providers)
+
+    @property
+    def polymarket_temperature_decision_log_path(self) -> Path | None:
+        if not self.polymarket_temperature_decision_log_jsonl:
+            return None
+        return Path(self.polymarket_temperature_decision_log_jsonl)
+
+    @property
+    def polymarket_temperature_snapshot_path(self) -> Path | None:
+        if not self.polymarket_temperature_snapshot_dir:
+            return None
+        return Path(self.polymarket_temperature_snapshot_dir)
+
+    @property
+    def polymarket_temperature_replay_dataset_path(self) -> Path | None:
+        if not self.polymarket_temperature_replay_dataset_dir:
+            return None
+        return Path(self.polymarket_temperature_replay_dataset_dir)
+
+    @property
+    def polymarket_temperature_kill_switch_path(self) -> Path | None:
+        if not self.polymarket_temperature_kill_switch_file:
+            return None
+        return Path(self.polymarket_temperature_kill_switch_file)
