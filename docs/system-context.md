@@ -10,6 +10,8 @@ Build a temperature-only trading system that turns multi-model weather informati
   - discovers and normalizes market events and buckets.
 - `forecast`
   - fetches provider data and builds a city/day temperature distribution.
+- `alpha`
+  - extracts pre-resolution features, applies residual and uncertainty corrections, and ranks opportunities above baseline EV.
 - `pricing`
   - maps the distribution into bucket fair values and net EV.
 - `risk`
@@ -84,10 +86,11 @@ An operator should think of the system as six linked loops:
 
 1. discover the right market,
 2. price the event better than the market,
-3. check whether the edge survives costs,
-4. quote passively,
-5. reevaluate on `t1`,
-6. reconcile and archive.
+3. optionally improve the baseline estimate with alpha correction,
+4. check whether the edge survives costs,
+5. quote passively,
+6. reevaluate on `t1`,
+7. reconcile and archive.
 
 ## Engineer Read Order
 

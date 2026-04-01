@@ -220,6 +220,30 @@ These remain the canonical source for shared infrastructure:
 - `POLYMARKET_TEMPERATURE_KILL_SWITCH_FILE`
   - optional path
 
+## 3. Future Alpha Settings
+
+These are not implemented yet, but they are the intended config contract for the next modeling layer.
+
+- `POLYMARKET_TEMPERATURE_ALPHA_ENABLED`
+  - boolean
+  - enables the alpha correction layer above the deterministic baseline
+
+- `POLYMARKET_TEMPERATURE_ALPHA_MANIFEST_JSON`
+  - path
+  - points to `model_manifest.json` under the alpha artifact root
+
+- `POLYMARKET_TEMPERATURE_ALPHA_MIN_FEATURE_COVERAGE`
+  - probability
+  - if runtime feature coverage drops below this threshold, alpha falls back to baseline-only
+
+- `POLYMARKET_TEMPERATURE_ALPHA_MIN_CONFIDENCE_SCORE`
+  - probability
+  - if confidence drops below this threshold, alpha ranking should be suppressed or degraded
+
+- `POLYMARKET_TEMPERATURE_ALPHA_FORCE_BASELINE_ONLY`
+  - boolean
+  - operator override that disables alpha while keeping artifact loading and audits visible
+
 ## Validation Rules
 
 - invalid config fails fast before any trading loop begins,
@@ -229,6 +253,7 @@ These remain the canonical source for shared infrastructure:
 - `POLYMARKET_TEMPERATURE_FORECAST_MIN_QUORUM` must be less than or equal to the enabled primary provider count, not merely the raw provider count,
 - `live` mode requires explicit paths for decision logs and snapshot storage,
 - credential-gated providers may be configured without keys, but they will emit explicit `disabled` provider records until credentials are supplied.
+- future alpha config must fail closed to baseline-only, never to unvalidated alpha behavior.
 
 ## Compatibility Plan
 

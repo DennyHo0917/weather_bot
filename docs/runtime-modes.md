@@ -93,6 +93,7 @@ Required behavior:
 ## Shared Invariants
 
 - `forecast -> pricing -> risk -> execution policy` must be identical across all modes.
+- when alpha is enabled, `forecast -> alpha feature extraction -> alpha correction -> pricing -> risk -> execution policy` must also be identical across all modes.
 - State transitions must be identical across all modes.
 - Replay must be able to ingest live-produced decision logs and snapshots without adapter-specific hacks.
 
@@ -104,6 +105,7 @@ The following may vary by mode:
 - fill simulator assumptions,
 - data source latency,
 - persistence destination.
+- whether alpha artifacts are promoted for that mode, as long as baseline-only fallback is always available.
 
 The following may not vary by mode:
 

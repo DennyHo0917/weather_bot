@@ -171,6 +171,183 @@ Invariants:
 - the probability sum must equal `1.0 +/- 1e-6`,
 - no keys may exist outside `[support_min_c, support_max_c]`.
 
+## `TemperatureFeatureVector`
+
+- `feature_vector_id`
+  - `string`
+- `city_key`
+  - `string`
+- `target_date`
+  - `date_local`
+- `market_event_id`
+  - `string`
+- `generated_at`
+  - `timestamp_utc`
+- `mu_base`
+  - `temperature_c`
+- `sigma_base`
+  - positive decimal Celsius
+- `provider_disagreement_c`
+  - `temperature_c`
+- `provider_count`
+  - integer
+- `provider_family_count`
+  - integer
+- `forecast_age_minutes`
+  - integer
+- `time_to_resolution_minutes`
+  - integer
+- `forecast_drift_c`
+  - `temperature_c | null`
+- `hourly_implied_high_c`
+  - `temperature_c | null`
+- `wind_max`
+  - decimal weather-unit value or `null`
+- `wind_avg`
+  - decimal weather-unit value or `null`
+- `wind_gust_max`
+  - decimal weather-unit value or `null`
+- `humidity_avg`
+  - decimal percent or `null`
+- `humidity_max`
+  - decimal percent or `null`
+- `dew_point_avg`
+  - `temperature_c | null`
+- `cloud_cover_avg`
+  - decimal percent or `null`
+- `precip_probability_max`
+  - `probability | null`
+- `precip_amount_sum`
+  - decimal precipitation amount or `null`
+- `pressure_avg`
+  - decimal pressure value or `null`
+- `diurnal_range_c`
+  - `temperature_c | null`
+- `hour_of_peak_temp`
+  - integer `0..23` or `null`
+- `feature_coverage_ratio`
+  - `probability`
+- `feature_flags`
+  - `string[]`
+
+Invariants:
+
+- `sigma_base > 0`
+- `provider_count >= 1`
+- `provider_family_count >= 1`
+- `feature_coverage_ratio` must be in `[0, 1]`
+- features must be derived only from pre-resolution information
+
+## `ResidualCorrectionOutput`
+
+- `correction_id`
+  - `string`
+- `market_event_id`
+  - `string`
+- `feature_vector_id`
+  - `string`
+- `model_version`
+  - `string`
+- `delta_mu`
+  - `temperature_c`
+- `reason_codes`
+  - `string[]`
+- `generated_at`
+  - `timestamp_utc`
+
+## `UncertaintyAdjustmentOutput`
+
+- `adjustment_id`
+  - `string`
+- `market_event_id`
+  - `string`
+- `feature_vector_id`
+  - `string`
+- `model_version`
+  - `string`
+- `sigma_multiplier`
+  - positive decimal
+- `confidence_score`
+  - `probability`
+- `coverage_penalty`
+  - `probability`
+- `disagreement_penalty`
+  - `probability`
+- `generated_at`
+  - `timestamp_utc`
+
+Invariants:
+
+- `sigma_multiplier > 0`
+- `confidence_score`, `coverage_penalty`, and `disagreement_penalty` must be in `[0, 1]`
+
+## `CorrectedTemperatureEstimate`
+
+- `estimate_id`
+  - `string`
+- `market_event_id`
+  - `string`
+- `city_key`
+  - `string`
+- `target_date`
+  - `date_local`
+- `feature_vector_id`
+  - `string`
+- `correction_id`
+  - `string`
+- `adjustment_id`
+  - `string`
+- `mu_base`
+  - `temperature_c`
+- `sigma_base`
+  - positive decimal Celsius
+- `delta_mu`
+  - `temperature_c`
+- `sigma_multiplier`
+  - positive decimal
+- `mu_corrected`
+  - `temperature_c`
+- `sigma_corrected`
+  - positive decimal Celsius
+- `confidence_score`
+  - `probability`
+- `generated_at`
+  - `timestamp_utc`
+
+Invariants:
+
+- `mu_corrected = mu_base + delta_mu`
+- `sigma_corrected = sigma_base * sigma_multiplier`
+- `sigma_corrected > 0`
+
+## `CorrectedTemperatureDistribution`
+
+- `distribution_id`
+  - `string`
+- `market_event_id`
+  - `string`
+- `city_key`
+  - `string`
+- `target_date`
+  - `date_local`
+- `estimate_id`
+  - `string`
+- `baseline_distribution_id`
+  - `string`
+- `probabilities_by_temp_c`
+  - map of `int -> probability`
+- `support_min_c`
+  - integer Celsius
+- `support_max_c`
+  - integer Celsius
+- `generated_at`
+  - `timestamp_utc`
+
+Invariants:
+
+- same invariants as `TemperatureDistribution`
+- `baseline_distribution_id` must reference the baseline distribution used before alpha correction
+
 ## `TemperatureRun`
 
 - `run_id`
@@ -213,6 +390,47 @@ Invariants:
     - `fill_penalty`
     - `stale_penalty`
     - `formula_version`
+
+## `ScoredTemperatureOpportunity`
+
+- `score_id`
+  - `string`
+- `market_event_id`
+  - `string`
+- `city_key`
+  - `string`
+- `target_date`
+  - `date_local`
+- `token_id`
+  - `string`
+- `estimate_id`
+  - `string`
+- `pricing_id`
+  - `string`
+- `bucket_probability`
+  - `probability`
+- `entry_ev_net`
+  - `money_usd`
+- `confidence_score`
+  - `probability`
+- `execution_score`
+  - `probability`
+- `final_score`
+  - decimal
+- `rank_within_event`
+  - integer `>= 1`
+- `global_rank`
+  - integer `>= 1 | null`
+- `suppression_reasons`
+  - `string[]`
+- `created_at`
+  - `timestamp_utc`
+
+Invariants:
+
+- `confidence_score` and `execution_score` must be in `[0, 1]`
+- `final_score` must be deterministic for identical inputs
+- `global_rank` may be `null` before cross-event ranking is complete
 
 ## `TradeCandidate`
 
@@ -472,6 +690,36 @@ Invariants:
 - `created_at`
   - `timestamp_utc`
 
+## `AlphaAuditRecord`
+
+- `audit_id`
+  - `string`
+- `run_id`
+  - `string`
+- `market_event_id`
+  - `string`
+- `city_key`
+  - `string`
+- `target_date`
+  - `date_local`
+- `baseline_distribution_id`
+  - `string`
+- `corrected_distribution_id`
+  - `string | null`
+- `feature_vector_id`
+  - `string | null`
+- `estimate_id`
+  - `string | null`
+- `alpha_status`
+  - `enum`
+  - `disabled`, `baseline_only`, `alpha_active`, `alpha_degraded`
+- `fallback_reason`
+  - `string | null`
+- `model_versions`
+  - object
+- `created_at`
+  - `timestamp_utc`
+
 ## `CycleSummaryRecord`
 
 - `summary_id`
@@ -503,6 +751,14 @@ Invariants:
   - `string[]`
 - `expired_candidate_ids`
   - `string[]`
+- `alpha_status`
+  - `string | null`
+- `baseline_distribution_id`
+  - `string | null`
+- `corrected_distribution_id`
+  - `string | null`
+- `top_scored_token_ids`
+  - `string[]`
 - `created_at`
   - `timestamp_utc`
 
@@ -512,7 +768,7 @@ Invariants:
   - `string`
 - `entity_type`
   - `enum`
-  - `market`, `forecast`, `pricing`, `candidate`, `order`, `position`, `reconciliation`
+  - `market`, `forecast`, `pricing`, `candidate`, `order`, `position`, `reconciliation`, `alpha_feature`, `alpha_estimate`, `alpha_score`
 - `entity_id`
   - `string`
 - `city_key`

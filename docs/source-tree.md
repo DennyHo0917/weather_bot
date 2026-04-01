@@ -60,6 +60,13 @@ src/pm_path_arb/
         windy.py
         climate_reanalyzer.py
         noaa_cdo.py
+    alpha/
+      models.py
+      features.py
+      residuals.py
+      uncertainty.py
+      scoring.py
+      service.py
     pricing/
       distribution.py
       bucket_mapping.py

@@ -48,6 +48,25 @@ The ensemble builder must produce:
 - final probability distribution over integer Celsius outcomes
 - audit metadata describing how the distribution was produced
 
+## Alpha Artifact Contract
+
+When the alpha layer is enabled, runtime must also consume:
+
+- feature schema version,
+- model manifest,
+- residual model artifact,
+- uncertainty model artifact,
+- optional calibration table.
+
+These artifacts are local runtime dependencies, not remote services in phase-1.
+
+The alpha artifact contract is defined in:
+
+- `temperature-alpha-feature-schema.md`
+- `temperature-alpha-artifacts.md`
+
+Runtime must reject artifacts on schema mismatch and degrade to baseline-only.
+
 ## Market Normalization Contract
 
 Each discovered market bucket must include at minimum:
@@ -83,4 +102,3 @@ The execution layer returns:
 - all provider responses must be freshness checked;
 - external payload parsing must be explicit and typed;
 - failures must degrade safely to no-trade, not best-effort trading.
-

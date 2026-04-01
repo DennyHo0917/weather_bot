@@ -17,6 +17,9 @@ Suggested directory layout:
     books.jsonl
     forecasts.jsonl
     distributions.jsonl
+    feature_vectors.jsonl
+    alpha_estimates.jsonl
+    alpha_scores.jsonl
     pricing.jsonl
     candidates.jsonl
     risk.jsonl
@@ -59,6 +62,29 @@ Recommended analysis entrypoint:
 - final ensemble outputs,
 - audit metadata,
 - disagreement metrics.
+
+### `feature_vectors.jsonl`
+
+- alpha feature vectors derived from pre-resolution normalized inputs,
+- feature schema version,
+- feature coverage metrics,
+- missing-feature flags.
+
+### `alpha_estimates.jsonl`
+
+- residual correction outputs,
+- uncertainty adjustment outputs,
+- corrected estimate summaries,
+- fallback reasons when alpha degrades to baseline-only.
+
+### `alpha_scores.jsonl`
+
+- event-local opportunity ranks,
+- global opportunity ranks,
+- confidence score,
+- execution score,
+- final score,
+- suppression reasons.
 
 ### `pricing.jsonl`
 
@@ -123,6 +149,7 @@ Recommended analysis entrypoint:
 - record ordering must be stable and timestamped,
 - order, fill, and position records must be sufficient to rebuild exposure strictly before each replayed cycle timestamp,
 - same dataset and same config must produce the same decisions,
+- alpha-disabled replay must reproduce baseline-only decisions exactly,
 - missing files are a dataset failure, not a warning.
 
 ## Versioning

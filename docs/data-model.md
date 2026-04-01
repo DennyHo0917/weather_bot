@@ -70,6 +70,90 @@ See also:
 - `support_max_c`
 - `generated_at`
 
+## `TemperatureFeatureVector`
+
+- `feature_vector_id`
+- `city_key`
+- `target_date`
+- `market_event_id`
+- `generated_at`
+- `mu_base`
+- `sigma_base`
+- `provider_disagreement_c`
+- `provider_count`
+- `provider_family_count`
+- `forecast_age_minutes`
+- `time_to_resolution_minutes`
+- `forecast_drift_c`
+- `hourly_implied_high_c`
+- `wind_max`
+- `wind_avg`
+- `wind_gust_max`
+- `humidity_avg`
+- `humidity_max`
+- `dew_point_avg`
+- `cloud_cover_avg`
+- `precip_probability_max`
+- `precip_amount_sum`
+- `pressure_avg`
+- `diurnal_range_c`
+- `hour_of_peak_temp`
+- `feature_coverage_ratio`
+- `feature_flags`
+
+## `ResidualCorrectionOutput`
+
+- `correction_id`
+- `market_event_id`
+- `feature_vector_id`
+- `model_version`
+- `delta_mu`
+- `reason_codes`
+- `generated_at`
+
+## `UncertaintyAdjustmentOutput`
+
+- `adjustment_id`
+- `market_event_id`
+- `feature_vector_id`
+- `model_version`
+- `sigma_multiplier`
+- `confidence_score`
+- `coverage_penalty`
+- `disagreement_penalty`
+- `generated_at`
+
+## `CorrectedTemperatureEstimate`
+
+- `estimate_id`
+- `market_event_id`
+- `city_key`
+- `target_date`
+- `feature_vector_id`
+- `correction_id`
+- `adjustment_id`
+- `mu_base`
+- `sigma_base`
+- `delta_mu`
+- `sigma_multiplier`
+- `mu_corrected`
+- `sigma_corrected`
+- `confidence_score`
+- `generated_at`
+
+## `CorrectedTemperatureDistribution`
+
+- `distribution_id`
+- `market_event_id`
+- `city_key`
+- `target_date`
+- `estimate_id`
+- `baseline_distribution_id`
+- `probabilities_by_temp_c`
+- `support_min_c`
+- `support_max_c`
+- `generated_at`
+
 ## `TemperatureRun`
 
 - `run_id`
@@ -90,6 +174,25 @@ See also:
 - `ev_net_entry`
 - `ev_net_exit`
 - `explanation`
+
+## `ScoredTemperatureOpportunity`
+
+- `score_id`
+- `market_event_id`
+- `city_key`
+- `target_date`
+- `token_id`
+- `estimate_id`
+- `pricing_id`
+- `bucket_probability`
+- `entry_ev_net`
+- `confidence_score`
+- `execution_score`
+- `final_score`
+- `rank_within_event`
+- `global_rank`
+- `suppression_reasons`
+- `created_at`
 
 ## `TradeCandidate`
 
@@ -222,6 +325,22 @@ See also:
 - `fair_values`
 - `created_at`
 
+## `AlphaAuditRecord`
+
+- `audit_id`
+- `run_id`
+- `market_event_id`
+- `city_key`
+- `target_date`
+- `baseline_distribution_id`
+- `corrected_distribution_id`
+- `feature_vector_id`
+- `estimate_id`
+- `alpha_status`
+- `fallback_reason`
+- `model_versions`
+- `created_at`
+
 ## `CycleSummaryRecord`
 
 - `summary_id`
@@ -238,6 +357,10 @@ See also:
 - `intent_count`
 - `planned_candidate_ids`
 - `expired_candidate_ids`
+- `alpha_status`
+- `baseline_distribution_id`
+- `corrected_distribution_id`
+- `top_scored_token_ids`
 - `created_at`
 
 ## `TemperatureBacktestStep`
@@ -258,6 +381,19 @@ See also:
 - `settlement_value_usd`
 - `net_pnl_usd`
 
+## `TemperatureTuningEvaluation`
+
+- `label`
+- `applied_overrides`
+- `aggregate_report`
+- `per_dataset_reports`
+- `skipped_run_ids`
+
+## `TemperatureCalibrationSuggestion`
+
+- `document`
+- `sample_count`
+
 ## `DecisionLogRecord`
 
 - `run_id`
@@ -270,6 +406,12 @@ See also:
 - `inputs_hash`
 - `decision_payload`
 - `created_at`
+
+`entity_type` should be allowed to include alpha-layer records such as:
+
+- `alpha_feature`
+- `alpha_estimate`
+- `alpha_score`
 
 ## Data Modeling Rules
 

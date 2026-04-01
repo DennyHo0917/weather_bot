@@ -14,7 +14,12 @@ This document describes the end-to-end runtime path for one city/day trading cyc
   -> forecast ingestion
   -> forecast normalization
   -> ensemble distribution
+  -> alpha feature extraction
+  -> alpha residual correction
+  -> alpha uncertainty adjustment
+  -> corrected distribution
   -> bucket fair value
+  -> alpha opportunity scoring
   -> candidate scoring
   -> risk approval
   -> execution intent
@@ -135,11 +140,64 @@ Persistence:
 - disagreement metrics,
 - distribution snapshot.
 
-## Stage 5: Bucket Pricing
+## Stage 5: Alpha Feature Extraction
 
 Inputs:
 
-- `TemperatureDistribution`
+- `ForecastSnapshot`
+- baseline `TemperatureDistribution`
+- weighted provider metadata,
+- normalized event metadata,
+- current time.
+
+Outputs:
+
+- `TemperatureFeatureVector`
+
+Rules:
+
+- features must only use information available before resolution,
+- missing feature groups degrade coverage rather than fabricating values,
+- baseline ensemble outputs remain unchanged in this stage.
+
+Persistence:
+
+- feature vector record,
+- feature coverage summary,
+- missing-feature reasons.
+
+## Stage 6: Alpha Estimation
+
+Inputs:
+
+- `TemperatureFeatureVector`
+- optional model artifacts,
+- optional calibration table.
+
+Outputs:
+
+- `ResidualCorrectionOutput`
+- `UncertaintyAdjustmentOutput`
+- `CorrectedTemperatureEstimate`
+- corrected `TemperatureDistribution`
+
+Rules:
+
+- alpha is optional and must degrade cleanly to baseline,
+- fallback to baseline occurs on artifact/version/coverage failures,
+- corrected distribution must remain deterministic and normalized.
+
+Persistence:
+
+- alpha estimate audit,
+- fallback reason if baseline-only mode is used,
+- corrected distribution snapshot.
+
+## Stage 7: Bucket Pricing
+
+Inputs:
+
+- corrected `TemperatureDistribution`
 - normalized market buckets,
 - current books,
 - fee schedule.
@@ -159,11 +217,36 @@ Persistence:
 - fair value snapshot per token,
 - pricing explanation payload.
 
-## Stage 6: Candidate Generation
+## Stage 8: Alpha Opportunity Scoring
 
 Inputs:
 
 - `BucketFairValue[]`
+- corrected distribution metadata,
+- confidence score,
+- book quality metrics.
+
+Outputs:
+
+- `ScoredTemperatureOpportunity[]`
+
+Rules:
+
+- event-level ranking occurs before global ranking,
+- confidence and execution quality may suppress apparent EV,
+- scoring does not replace risk policy or execution state transitions.
+
+Persistence:
+
+- scored-opportunity list,
+- event-local and global rank outputs,
+- suppression reasons.
+
+## Stage 9: Candidate Generation
+
+Inputs:
+
+- `ScoredTemperatureOpportunity[]`
 - market books,
 - existing inventory.
 
@@ -182,7 +265,7 @@ Persistence:
 - candidate list,
 - filtered candidate reasons.
 
-## Stage 7: Risk Gate
+## Stage 10: Risk Gate
 
 Inputs:
 
@@ -207,7 +290,7 @@ Persistence:
 - risk decision record,
 - updated exposure snapshot.
 
-## Stage 8: Execution Planning
+## Stage 11: Execution Planning
 
 Inputs:
 
@@ -231,7 +314,7 @@ Persistence:
 - planned actions,
 - no-trade reasons when a candidate cannot be quoted safely.
 
-## Stage 9: Order Lifecycle
+## Stage 12: Order Lifecycle
 
 Inputs:
 

@@ -22,6 +22,10 @@ The system must emit structured events for:
 - forecast fetch success,
 - forecast fetch failure,
 - ensemble built,
+- alpha feature vector built,
+- alpha estimate produced,
+- alpha fallback triggered,
+- alpha score assigned,
 - candidate priced,
 - candidate risk approved,
 - candidate risk rejected,
@@ -51,6 +55,10 @@ Every structured event should include, when applicable:
 - `order_id`
 - `forecast_snapshot_id`
 - `distribution_id`
+- `feature_vector_id`
+- `estimate_id`
+- `score_id`
+- `alpha_status`
 - `decision_reason`
 - `created_at`
 
@@ -61,6 +69,11 @@ The system must expose at least:
 - provider success rate by source,
 - provider freshness lag,
 - provider disagreement score,
+- alpha feature coverage ratio,
+- alpha fallback count,
+- alpha active count,
+- alpha confidence score,
+- alpha-vs-baseline score delta,
 - eligible market count,
 - priced candidate count,
 - risk-approved candidate count,
@@ -89,6 +102,7 @@ The following files are required for live and paper runs:
 
 - decision log JSONL,
 - forecast snapshot store,
+- alpha audit store,
 - order journal,
 - fill journal,
 - reconciliation snapshot,
@@ -99,6 +113,9 @@ The following files are required for live and paper runs:
 At minimum, alert when:
 
 - provider quorum fails,
+- alpha feature coverage collapses,
+- alpha artifact version is incompatible,
+- alpha fallback rate spikes above normal baseline,
 - freshness breaches block trading,
 - parser drift appears,
 - reconciliation mismatch appears,

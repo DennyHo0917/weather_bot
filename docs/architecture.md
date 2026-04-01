@@ -24,6 +24,8 @@ The old implementation under `src/pm_path_arb/weather/` is frozen and treated as
   - market discovery and market normalization
 - `temperature/forecast`
   - provider adapters, normalization, ensemble building
+- `temperature/alpha`
+  - residual correction, uncertainty adjustment, and opportunity scoring above the deterministic ensemble
 - `temperature/pricing`
   - probability distributions, fair value, EV calculations
 - `temperature/risk`
@@ -44,6 +46,7 @@ Detailed directory targets are defined in `source-tree.md`.
 ## Dependency Rules
 
 - `catalog`, `forecast`, `pricing`, and `risk` must not depend on live execution adapters.
+- `alpha` may depend on normalized forecast outputs and market metadata, but must not depend directly on live execution adapters.
 - `execution` may depend on pricing outputs and Polymarket adapters.
 - `orchestration` may compose all modules but must contain minimal business logic.
 - `backtest` must reuse the same pricing and risk logic as live mode.

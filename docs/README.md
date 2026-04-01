@@ -30,33 +30,41 @@ An engineer joining the project should read the documents in this order:
 3. `profit-engine.md`
 4. `probability-engine.md`
 5. `temperature-alpha-design.md`
-6. `market-eligibility.md`
-7. `forecast-sources.md`
-8. `strategy-spec.md`
-9. `execution-policy.md`
-10. `risk-policy.md`
-11. `data-model.md`
-12. `schema-contract.md`
-13. `data-flow.md`
-14. `state-machines.md`
-15. `system-context.md`
-16. `architecture.md`
-17. `source-tree.md`
-18. `external-contracts.md`
-19. `config-contract.md`
-20. `runtime-modes.md`
-21. `observability-spec.md`
-22. `replay-dataset-spec.md`
-23. `test-plan.md`
-24. `ops-runbook.md`
-25. `migration-plan.md`
-26. `adr/0001-rewrite-inside-current-repo.md`
+6. `temperature-alpha-feature-schema.md`
+7. `temperature-alpha-artifacts.md`
+8. `temperature-alpha-implementation.md`
+9. `temperature-alpha-training.md`
+10. `market-eligibility.md`
+11. `forecast-sources.md`
+12. `strategy-spec.md`
+13. `execution-policy.md`
+14. `risk-policy.md`
+15. `data-model.md`
+16. `schema-contract.md`
+17. `data-flow.md`
+18. `state-machines.md`
+19. `system-context.md`
+20. `architecture.md`
+21. `source-tree.md`
+22. `external-contracts.md`
+23. `config-contract.md`
+24. `runtime-modes.md`
+25. `observability-spec.md`
+26. `replay-dataset-spec.md`
+27. `test-plan.md`
+28. `ops-runbook.md`
+29. `migration-plan.md`
+30. `adr/0001-rewrite-inside-current-repo.md`
 
 ## Quick Orientation
 
 - `profit-engine.md` explains where the expected value comes from and what does not count as edge.
 - `probability-engine.md` freezes the deterministic ensemble, bucket mapping, and candidate-selection math.
 - `temperature-alpha-design.md` defines the next modeling layer: residual correction, uncertainty adjustment, and EV-driven opportunity ranking.
+- `temperature-alpha-feature-schema.md` freezes the phase-1 feature names, units, and coverage rules.
+- `temperature-alpha-artifacts.md` freezes the model-manifest and artifact compatibility contract.
+- `temperature-alpha-implementation.md` turns that strategy into package boundaries, runtime insertion points, and fallback rules.
+- `temperature-alpha-training.md` defines the offline label, feature, evaluation, and artifact lifecycle.
 - `data-flow.md` explains the full end-to-end runtime path from config to settlement.
 - `state-machines.md` defines lifecycle rules so the implementation does not collapse into ad hoc branching.
 - `source-tree.md` defines the target repository layout for the rewrite.
