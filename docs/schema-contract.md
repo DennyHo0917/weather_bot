@@ -175,56 +175,111 @@ Invariants:
 
 - `feature_vector_id`
   - `string`
+- `schema_version`
+  - `string`
 - `city_key`
   - `string`
 - `target_date`
   - `date_local`
 - `market_event_id`
   - `string`
+- `metric`
+  - `enum`
+  - phase-1 expected: `daily_high`
+- `timezone`
+  - IANA timezone string
 - `generated_at`
   - `timestamp_utc`
-- `mu_base`
+- `source_distribution_id`
+  - `string`
+- `source_forecast_snapshot_id`
+  - `string`
+- `mu_base_c`
   - `temperature_c`
-- `sigma_base`
+- `sigma_base_c`
   - positive decimal Celsius
+- `support_min_c`
+  - integer Celsius
+- `support_max_c`
+  - integer Celsius
 - `provider_disagreement_c`
   - `temperature_c`
 - `provider_count`
   - integer
 - `provider_family_count`
   - integer
+- `freshness_ok`
+  - `0 | 1`
+- `degraded_freshness`
+  - `0 | 1`
 - `forecast_age_minutes`
   - integer
 - `time_to_resolution_minutes`
   - integer
-- `forecast_drift_c`
+- `refresh_count_6h`
+  - integer
+- `forecast_drift_1h_c`
+  - `temperature_c | null`
+- `forecast_drift_3h_c`
+  - `temperature_c | null`
+- `forecast_drift_abs_3h_c`
   - `temperature_c | null`
 - `hourly_implied_high_c`
   - `temperature_c | null`
-- `wind_max`
+- `daily_hourly_gap_c`
+  - `temperature_c | null`
+- `wind_speed_avg`
   - decimal weather-unit value or `null`
-- `wind_avg`
+- `wind_speed_max`
   - decimal weather-unit value or `null`
 - `wind_gust_max`
+  - decimal weather-unit value or `null`
+- `wind_speed_morning_avg`
+  - decimal weather-unit value or `null`
+- `wind_speed_afternoon_avg`
   - decimal weather-unit value or `null`
 - `humidity_avg`
   - decimal percent or `null`
 - `humidity_max`
   - decimal percent or `null`
-- `dew_point_avg`
+- `humidity_morning_avg`
+  - decimal percent or `null`
+- `humidity_afternoon_avg`
+  - decimal percent or `null`
+- `dew_point_avg_c`
+  - `temperature_c | null`
+- `dew_point_max_c`
   - `temperature_c | null`
 - `cloud_cover_avg`
   - decimal percent or `null`
+- `cloud_cover_max`
+  - decimal percent or `null`
+- `cloud_cover_afternoon_avg`
+  - decimal percent or `null`
 - `precip_probability_max`
+  - `probability | null`
+- `precip_probability_afternoon_max`
   - `probability | null`
 - `precip_amount_sum`
   - decimal precipitation amount or `null`
 - `pressure_avg`
   - decimal pressure value or `null`
+- `pressure_trend_3h`
+  - decimal pressure delta or `null`
 - `diurnal_range_c`
   - `temperature_c | null`
 - `hour_of_peak_temp`
   - integer `0..23` or `null`
+- `sunrise_local_hour`
+  - decimal local hour or `null`
+- `sunset_local_hour`
+  - decimal local hour or `null`
+- `daylight_minutes`
+  - integer minutes or `null`
+- `sunrise_to_peak_minutes`
+  - integer minutes or `null`
+- `peak_to_sunset_minutes`
+  - integer minutes or `null`
 - `feature_coverage_ratio`
   - `probability`
 - `feature_flags`
@@ -232,7 +287,8 @@ Invariants:
 
 Invariants:
 
-- `sigma_base > 0`
+- `schema_version` must equal the runtime feature schema id declared by the active alpha artifact
+- `sigma_base_c > 0`
 - `provider_count >= 1`
 - `provider_family_count >= 1`
 - `feature_coverage_ratio` must be in `[0, 1]`
@@ -297,17 +353,17 @@ Invariants:
   - `string`
 - `adjustment_id`
   - `string`
-- `mu_base`
+- `mu_base_c`
   - `temperature_c`
-- `sigma_base`
+- `sigma_base_c`
   - positive decimal Celsius
 - `delta_mu`
   - `temperature_c`
 - `sigma_multiplier`
   - positive decimal
-- `mu_corrected`
+- `mu_corrected_c`
   - `temperature_c`
-- `sigma_corrected`
+- `sigma_corrected_c`
   - positive decimal Celsius
 - `confidence_score`
   - `probability`
@@ -316,9 +372,9 @@ Invariants:
 
 Invariants:
 
-- `mu_corrected = mu_base + delta_mu`
-- `sigma_corrected = sigma_base * sigma_multiplier`
-- `sigma_corrected > 0`
+- `mu_corrected_c = mu_base_c + delta_mu`
+- `sigma_corrected_c = sigma_base_c * sigma_multiplier`
+- `sigma_corrected_c > 0`
 
 ## `CorrectedTemperatureDistribution`
 

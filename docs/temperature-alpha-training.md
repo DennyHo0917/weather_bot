@@ -92,6 +92,7 @@ Feature construction must use only information available before resolution.
 - weighted baseline ensemble metadata
 - book and market metadata available at decision time
 - city/month static metadata
+- city coordinates and astronomical calendar derived from the target date
 
 ### Forbidden feature sources
 
@@ -103,12 +104,12 @@ Feature construction must use only information available before resolution.
 
 ### Baseline state
 
-- `mu_base`
-- `sigma_base`
+- `mu_base_c`
+- `sigma_base_c`
 - `provider_disagreement_c`
 - `provider_count`
-- `family_count`
-- `freshness_degraded`
+- `provider_family_count`
+- `degraded_freshness`
 - `forecast_age_minutes`
 
 ### Temporal context
@@ -117,23 +118,60 @@ Feature construction must use only information available before resolution.
 - `target_month`
 - `target_week_of_year`
 - `local_start_hour`
-- `forecast_refresh_count`
-- `forecast_drift_c`
+- `refresh_count_6h`
+- `forecast_drift_3h_c`
+- `sunrise_local_hour`
+- `sunset_local_hour`
+- `daylight_minutes`
+- `sunrise_to_peak_minutes`
+- `peak_to_sunset_minutes`
 
 ### Meteorological context
 
-- `wind_max`
-- `wind_avg`
+- `wind_speed_max`
+- `wind_speed_avg`
 - `wind_gust_max`
+- `wind_speed_morning_avg`
+- `wind_speed_afternoon_avg`
 - `humidity_avg`
 - `humidity_max`
-- `dew_point_avg`
+- `humidity_morning_avg`
+- `humidity_afternoon_avg`
+- `dew_point_avg_c`
+- `dew_point_max_c`
 - `cloud_cover_avg`
+- `cloud_cover_max`
+- `cloud_cover_afternoon_avg`
 - `precip_probability_max`
+- `precip_probability_afternoon_max`
 - `precip_amount_sum`
 - `pressure_avg`
+- `pressure_trend_3h`
 - `diurnal_range_c`
 - `hour_of_peak_temp`
+
+## Phase-1 Aggregation Rules
+
+Feature extraction must use deterministic local-time windows:
+
+- whole-day aggregates
+  - local `00:00-23:59`
+- morning aggregates
+  - local `06:00-11:59`
+- afternoon aggregates
+  - local `12:00-17:59`
+- daylight-derived features
+  - astronomical sunrise/sunset for the city and target date
+
+Phase-1 recommendations:
+
+- keep `wind_speed_max`, `humidity_avg`, `dew_point_avg_c`, `cloud_cover_avg`, and `precip_probability_max` as whole-day features,
+- keep `wind_speed_morning_avg`, `humidity_morning_avg` as optional stability features,
+- keep `wind_speed_afternoon_avg`, `humidity_afternoon_avg`, `cloud_cover_afternoon_avg`, and `precip_probability_afternoon_max` as optional afternoon-heating features,
+- always derive `sunset_local_hour` and `daylight_minutes`,
+- derive `sunrise_to_peak_minutes` and `peak_to_sunset_minutes` whenever hourly forecast coverage is available.
+
+These solar features are valuable because daily-high temperature often depends on how much effective heating window remains before the city reaches sunset.
 
 ### Market context
 

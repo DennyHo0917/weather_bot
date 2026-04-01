@@ -18,6 +18,7 @@ Target:
 - forecast normalization
 - probability distribution construction
 - alpha feature extraction
+- solar/daylight feature extraction
 - residual correction output validation
 - uncertainty adjustment validation
 - opportunity scoring determinism
@@ -36,6 +37,7 @@ Target:
 - Data API parsing
 - forecast provider response normalization
 - alpha model artifact loading and schema compatibility
+- manifest/runtime threshold precedence
 
 These tests verify payload contracts independently from strategy logic.
 
@@ -46,6 +48,7 @@ Target:
 - deterministic re-simulation from recorded forecast and market snapshots
 - baseline-vs-alpha distribution comparison
 - alpha fallback reproducibility
+- alpha status precedence reproducibility
 - strategy decision reproducibility
 - entry/reprice/exit behavior over time
 
@@ -80,6 +83,7 @@ Must pass before production:
 - no parser drift
 - deterministic decision logging
 - alpha artifact version check
+- alpha status decision-table check
 - alpha fallback safety check
 - baseline-only fallback parity on demand
 - kill switch validation

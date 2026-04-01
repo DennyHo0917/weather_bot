@@ -59,6 +59,12 @@ Every structured event should include, when applicable:
 - `estimate_id`
 - `score_id`
 - `alpha_status`
+- `fallback_reason`
+- `feature_coverage_ratio`
+- `artifact_set_version`
+- `feature_schema_version`
+- `residual_model_version`
+- `uncertainty_model_version`
 - `decision_reason`
 - `created_at`
 
@@ -73,6 +79,7 @@ The system must expose at least:
 - alpha fallback count,
 - alpha active count,
 - alpha confidence score,
+- alpha confidence score by status,
 - alpha-vs-baseline score delta,
 - eligible market count,
 - priced candidate count,
@@ -115,6 +122,7 @@ At minimum, alert when:
 - provider quorum fails,
 - alpha feature coverage collapses,
 - alpha artifact version is incompatible,
+- config/manifest alpha threshold mismatch appears,
 - alpha fallback rate spikes above normal baseline,
 - freshness breaches block trading,
 - parser drift appears,

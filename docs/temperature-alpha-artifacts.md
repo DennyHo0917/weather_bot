@@ -109,6 +109,10 @@ Minimum manifest payload:
   "feature_schema_version": "temperature_alpha_features_v1",
   "metric_scope": ["daily_high"],
   "city_scope": ["*"],
+  "supported_runtime_modes": ["paper", "replay"],
+  "promotion_level": "paper_enabled",
+  "min_feature_coverage": "0.80",
+  "min_confidence_score": "0.35",
   "training_start_date": "2025-01-01",
   "training_end_date": "2026-03-15",
   "generated_at": "2026-04-01T00:00:00Z",
@@ -139,6 +143,10 @@ Minimum manifest payload:
 - `feature_schema_version`
 - `metric_scope`
 - `city_scope`
+- `supported_runtime_modes`
+- `promotion_level`
+- `min_feature_coverage`
+- `min_confidence_score`
 - `training_start_date`
 - `training_end_date`
 - `generated_at`
@@ -196,9 +204,28 @@ The runtime must validate all of the following before activating alpha:
 - `feature_schema_version` matches the runtime extractor,
 - `metric_scope` includes the current metric,
 - city is in scope or `*` is allowed,
+- current runtime mode is in `supported_runtime_modes`,
 - residual and uncertainty artifacts exist when required,
 - artifact file versions match the manifest,
 - all numeric fields parse cleanly.
+
+## Effective Activation Policy
+
+The runtime should activate alpha only when all of the following are true:
+
+- `POLYMARKET_TEMPERATURE_ALPHA_ENABLED=true`
+- `POLYMARKET_TEMPERATURE_ALPHA_FORCE_BASELINE_ONLY=false`
+- manifest `alpha_enabled=true`
+- current runtime mode is allowed by the manifest
+- current city and metric are in scope
+- required artifacts validate cleanly
+
+Effective thresholds should be the stricter of config and manifest:
+
+- `effective_min_feature_coverage = max(config_min_feature_coverage, manifest_min_feature_coverage)`
+- `effective_min_confidence_score = max(config_min_confidence_score, manifest_min_confidence_score)`
+
+This prevents a loose artifact manifest from silently weakening operator safety overrides.
 
 ## Fallback Rules
 
@@ -246,6 +273,7 @@ Artifacts are compatible only when all of the following match:
 
 - `feature_schema_version`
 - `metric_scope`
+- `supported_runtime_modes`
 - supported runtime mode expectations
 - unit conventions
 
@@ -258,6 +286,8 @@ When the alpha layer is implemented, recommended runtime settings are:
 - `POLYMARKET_TEMPERATURE_ALPHA_ENABLED`
 - `POLYMARKET_TEMPERATURE_ALPHA_MANIFEST_JSON`
 - `POLYMARKET_TEMPERATURE_ALPHA_MIN_FEATURE_COVERAGE`
+- `POLYMARKET_TEMPERATURE_ALPHA_MIN_CONFIDENCE_SCORE`
+- `POLYMARKET_TEMPERATURE_ALPHA_FORCE_BASELINE_ONLY`
 - `POLYMARKET_TEMPERATURE_ALPHA_MIN_CONFIDENCE_SCORE`
 - `POLYMARKET_TEMPERATURE_ALPHA_FORCE_BASELINE_ONLY`
 

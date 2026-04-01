@@ -146,29 +146,58 @@ This is the only alpha module that higher-level orchestration should call.
 Minimum online fields:
 
 - `feature_vector_id`
+- `schema_version`
 - `city_key`
 - `target_date`
 - `market_event_id`
+- `metric`
+- `timezone`
 - `generated_at`
-- `mu_base`
-- `sigma_base`
+- `source_distribution_id`
+- `source_forecast_snapshot_id`
+- `mu_base_c`
+- `sigma_base_c`
+- `support_min_c`
+- `support_max_c`
 - `provider_disagreement_c`
 - `provider_count`
 - `provider_family_count`
+- `freshness_ok`
+- `degraded_freshness`
 - `forecast_age_minutes`
 - `time_to_resolution_minutes`
-- `forecast_drift_c`
+- `refresh_count_6h`
+- `forecast_drift_1h_c`
+- `forecast_drift_3h_c`
+- `forecast_drift_abs_3h_c`
 - `hourly_implied_high_c`
-- `wind_max`
-- `wind_avg`
+- `daily_hourly_gap_c`
+- `wind_speed_avg`
+- `wind_speed_max`
 - `wind_gust_max`
+- `wind_speed_morning_avg`
+- `wind_speed_afternoon_avg`
 - `humidity_avg`
 - `humidity_max`
-- `dew_point_avg`
+- `humidity_morning_avg`
+- `humidity_afternoon_avg`
+- `dew_point_avg_c`
+- `dew_point_max_c`
 - `cloud_cover_avg`
+- `cloud_cover_max`
+- `cloud_cover_afternoon_avg`
 - `precip_probability_max`
+- `precip_probability_afternoon_max`
 - `precip_amount_sum`
 - `pressure_avg`
+- `pressure_trend_3h`
+- `diurnal_range_c`
+- `hour_of_peak_temp`
+- `sunrise_local_hour`
+- `sunset_local_hour`
+- `daylight_minutes`
+- `sunrise_to_peak_minutes`
+- `peak_to_sunset_minutes`
 - `feature_coverage_ratio`
 
 ### `ResidualCorrectionOutput`
@@ -192,12 +221,12 @@ Minimum online fields:
 ### `CorrectedTemperatureEstimate`
 
 - `estimate_id`
-- `mu_base`
-- `sigma_base`
+- `mu_base_c`
+- `sigma_base_c`
 - `delta_mu`
 - `sigma_multiplier`
-- `mu_corrected`
-- `sigma_corrected`
+- `mu_corrected_c`
+- `sigma_corrected_c`
 - `confidence_score`
 - `generated_at`
 
@@ -284,6 +313,26 @@ The alpha layer should expose a lightweight runtime status:
 
 These are operational flags, not state-machine replacements.
 
+## Alpha Status Precedence
+
+The runtime should assign `alpha_status` using this priority order:
+
+1. `disabled`
+   - operator forced baseline-only, or alpha config is off
+2. `baseline_only`
+   - alpha is enabled in principle, but no valid manifest/artifact set is available
+3. `alpha_degraded`
+   - manifest loaded, but the current event cannot safely use full alpha due to coverage, confidence, or validation failure
+4. `alpha_active`
+   - corrected distribution is actually used for pricing and scoring
+
+Rules:
+
+- `disabled` takes precedence over every other state,
+- `baseline_only` should be used for configuration/artifact-level unavailability,
+- `alpha_degraded` should be used for event-level or cycle-level degradation after artifacts loaded successfully,
+- `alpha_active` must only be emitted when corrected outputs replaced the baseline distribution in pricing.
+
 ## Online Fallback Policy
 
 ### Fallback triggers
@@ -306,6 +355,19 @@ When fallback triggers:
 - set `confidence_score` to a baseline-only value,
 - record an audit reason,
 - do not block trading automatically unless policy says so.
+
+Recommended phase-1 fallback defaults:
+
+- `disabled`
+  - baseline distribution only
+  - no alpha scoring delta
+  - audit still records manifest/config context when available
+- `baseline_only`
+  - baseline distribution only
+  - `confidence_score` may remain non-null, but it must be tagged as baseline-derived
+- `alpha_degraded`
+  - baseline distribution only for pricing
+  - degraded feature vector, estimate, and fallback reason should still be persisted when available
 
 ## Book-Scoring Boundary
 
@@ -337,6 +399,22 @@ Recommended sequence:
 4. preserve adjacency rules and risk caps downstream.
 
 This avoids duplicating event-structure logic in alpha.
+
+## Score Determinism Rules
+
+Phase-1 scoring must remain deterministic for identical inputs.
+
+Recommended ordering:
+
+1. compute `final_score = EV_net_entry * confidence_score * execution_score`
+2. suppress any candidate with `EV_net_entry <= 0`
+3. within one event, break score ties by:
+   - higher `EV_net_entry`
+   - higher `confidence_score`
+   - lower spread
+   - lexicographically smaller `token_id`
+
+This ordering is only for ranking stability. It does not bypass downstream risk rules.
 
 ## Model Artifact Strategy
 

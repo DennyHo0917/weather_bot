@@ -28,6 +28,23 @@ Any runtime artifact must declare the exact schema version it expects.
 - the runtime must compute `feature_coverage_ratio`,
 - derived features must be deterministic for identical normalized inputs.
 
+## Aggregation Windows
+
+All windowed feature aggregation must use the target city's local clock on the target date.
+
+- whole-day window
+  - local `00:00` through `23:59`
+- morning window
+  - local `06:00` through `11:59`
+- afternoon window
+  - local `12:00` through `17:59`
+- daylight window
+  - local sunrise through local sunset on the target date
+
+If no normalized hourly points exist inside a required aggregation window, the windowed feature must be `null`.
+
+Solar and daylight features are derived from city coordinates, target date, and timezone metadata. They must not depend on any post-resolution observation.
+
 ## Feature Groups
 
 ## 1. Identity Features
@@ -142,6 +159,14 @@ These are aggregated from normalized hourly/day-level forecasts for the same res
 - `diurnal_range_c`
 - `hour_of_peak_temp`
 
+### Solar / Daylight
+
+- `sunrise_local_hour`
+- `sunset_local_hour`
+- `daylight_minutes`
+- `sunrise_to_peak_minutes`
+- `peak_to_sunset_minutes`
+
 ## 6. Market Structure Features
 
 These are allowed only for scoring and uncertainty, not direct weather prediction.
@@ -177,11 +202,14 @@ These must be present for alpha to run in `alpha_active` mode:
 - `provider_count`
 - `time_to_resolution_minutes`
 - `hourly_implied_high_c`
+- `hour_of_peak_temp`
 - `wind_speed_max`
 - `humidity_avg`
 - `dew_point_avg_c`
 - `cloud_cover_avg`
 - `precip_probability_max`
+- `sunset_local_hour`
+- `daylight_minutes`
 - `feature_coverage_ratio`
 
 If any of these are missing, alpha should fall back to `baseline_only` or `alpha_degraded`.
@@ -214,6 +242,62 @@ Compute:
 
 - local hour of the maximum hourly forecast point for the target day,
 - if multiple hours tie, use the earliest.
+
+### Morning / Afternoon Aggregates
+
+Compute:
+
+- morning averages over local `06:00-11:59`
+- afternoon averages over local `12:00-17:59`
+- use arithmetic mean for average features
+- use window maximum for max features
+- if the window is empty, store `null`
+
+This applies to:
+
+- `wind_speed_morning_avg`
+- `wind_speed_afternoon_avg`
+- `humidity_morning_avg`
+- `humidity_afternoon_avg`
+- `cloud_cover_afternoon_avg`
+- `precip_probability_afternoon_max`
+
+### `sunrise_local_hour`
+
+Compute:
+
+- the decimal local hour of sunrise on the target date using city coordinates and timezone metadata.
+
+Example:
+
+- `06.50` means approximately `06:30` local time.
+
+### `sunset_local_hour`
+
+Compute:
+
+- the decimal local hour of sunset on the target date using the same city/date astronomical lookup.
+
+### `daylight_minutes`
+
+Compute:
+
+- minutes between local sunrise and local sunset on the target date.
+
+### `sunrise_to_peak_minutes`
+
+Compute:
+
+- minutes from local sunrise to the earliest local hour associated with `hour_of_peak_temp`,
+- store `null` when `hour_of_peak_temp` is unavailable.
+
+### `peak_to_sunset_minutes`
+
+Compute:
+
+- minutes from the earliest local hour associated with `hour_of_peak_temp` to local sunset,
+- negative values are allowed when the forecast peak is after sunset,
+- store `null` when `hour_of_peak_temp` is unavailable.
 
 ### `feature_coverage_ratio`
 

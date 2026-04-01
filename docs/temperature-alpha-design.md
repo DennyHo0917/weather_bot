@@ -141,9 +141,19 @@ The correction model should consume two groups of features.
 - surface pressure
 - diurnal temperature range
 - hour of forecast peak temperature
+- local sunrise time
+- local sunset time
+- total daylight minutes
+- minutes from forecast peak to sunset
 - optional solar-radiation or sunshine proxy if available
 
 These should be aggregated over the same resolved day window, not mixed from arbitrary timestamps.
+
+Phase-1 guidance:
+
+- wind, humidity, dew point, and cloud features may use fixed local windows such as `06:00-11:59` and `12:00-17:59`,
+- sunrise/sunset/daylight features should come from deterministic city/date astronomy lookup,
+- the feature layer should prefer residual-correction signals such as "how much heating window remains after the forecast peak" over naive calendar-only seasonality.
 
 ## Model Outputs
 
