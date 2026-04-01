@@ -29,32 +29,34 @@ An engineer joining the project should read the documents in this order:
 2. `product-scope.md`
 3. `profit-engine.md`
 4. `probability-engine.md`
-5. `market-eligibility.md`
-6. `forecast-sources.md`
-7. `strategy-spec.md`
-8. `execution-policy.md`
-9. `risk-policy.md`
-10. `data-model.md`
-11. `schema-contract.md`
-12. `data-flow.md`
-13. `state-machines.md`
-14. `system-context.md`
-15. `architecture.md`
-16. `source-tree.md`
-17. `external-contracts.md`
-18. `config-contract.md`
-19. `runtime-modes.md`
-20. `observability-spec.md`
-21. `replay-dataset-spec.md`
-22. `test-plan.md`
-23. `ops-runbook.md`
-24. `migration-plan.md`
-25. `adr/0001-rewrite-inside-current-repo.md`
+5. `temperature-alpha-design.md`
+6. `market-eligibility.md`
+7. `forecast-sources.md`
+8. `strategy-spec.md`
+9. `execution-policy.md`
+10. `risk-policy.md`
+11. `data-model.md`
+12. `schema-contract.md`
+13. `data-flow.md`
+14. `state-machines.md`
+15. `system-context.md`
+16. `architecture.md`
+17. `source-tree.md`
+18. `external-contracts.md`
+19. `config-contract.md`
+20. `runtime-modes.md`
+21. `observability-spec.md`
+22. `replay-dataset-spec.md`
+23. `test-plan.md`
+24. `ops-runbook.md`
+25. `migration-plan.md`
+26. `adr/0001-rewrite-inside-current-repo.md`
 
 ## Quick Orientation
 
 - `profit-engine.md` explains where the expected value comes from and what does not count as edge.
 - `probability-engine.md` freezes the deterministic ensemble, bucket mapping, and candidate-selection math.
+- `temperature-alpha-design.md` defines the next modeling layer: residual correction, uncertainty adjustment, and EV-driven opportunity ranking.
 - `data-flow.md` explains the full end-to-end runtime path from config to settlement.
 - `state-machines.md` defines lifecycle rules so the implementation does not collapse into ad hoc branching.
 - `source-tree.md` defines the target repository layout for the rewrite.
