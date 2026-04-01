@@ -71,18 +71,16 @@ src/pm_path_arb/
       kill_switch.py
       limits.py
     execution/
-      quote_policy.py
-      repricing.py
-      exit_policy.py
-      router.py
+      planning.py
+      lifecycle.py
+      simulator.py
     portfolio/
-      thesis.py
-      inventory.py
       reconciliation.py
     orchestration/
       cycle.py
       scheduler.py
       runtime.py
+      session.py
     persistence/
       decision_log.py
       snapshot_store.py
@@ -93,6 +91,14 @@ src/pm_path_arb/
     backtest/
       simulator.py
       reporting.py
+      tuning.py
+
+scripts/
+  run_temperature_paper.py
+  run_temperature_paper_daemon.py
+  run_temperature_live.py
+  run_temperature_live_daemon.py
+  run_temperature_tuning.py
 
 tests/
   temperature/

@@ -27,6 +27,10 @@ Suggested directory layout:
     resolutions.jsonl
 ```
 
+Recommended analysis entrypoint:
+
+- `scripts/run_temperature_tuning.py`
+
 ## Required Files
 
 ### `config.json`
@@ -107,11 +111,17 @@ Suggested directory layout:
 - official event outcomes,
 - settlement state,
 - redeemed proceeds.
+- when available for tuning, records should include:
+  - `market_event_id`
+  - `token_id`
+  - `payout` or `payout_per_share`
+  - optional `actual_temp_c` for exact realized temperature
 
 ## Replay Invariants
 
 - replay must consume normalized records, not raw API payloads,
 - record ordering must be stable and timestamped,
+- order, fill, and position records must be sufficient to rebuild exposure strictly before each replayed cycle timestamp,
 - same dataset and same config must produce the same decisions,
 - missing files are a dataset failure, not a warning.
 

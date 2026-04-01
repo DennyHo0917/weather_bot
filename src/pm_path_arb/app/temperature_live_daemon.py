@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+import threading
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from pm_path_arb.app.bootstrap import BootstrapContext
+from pm_path_arb.app.temperature_live_stack import TemperatureLiveStack, build_temperature_live_stack
+from pm_path_arb.app.temperature_paper_daemon import (
+    TemperaturePaperDaemonService as TemperatureLiveDaemonService,
+)
+from pm_path_arb.app.temperature_paper_daemon import (
+    daemon_report_json,
+)
+from pm_path_arb.common.errors import ConfigurationError, CycleStopRequestedError
+from pm_path_arb.common.time import utc_now
+from pm_path_arb.domain.entities.settlement import SettlementReport
+from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
+from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
+
+
+class TemperatureLiveCycleReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cycle_number: int
+    started_at: str
+    finished_at: str
+    step_count: int
+    requested_city_count: int
+    resolved_city_count: int
+    eligible_event_count: int
+    rejected_event_count: int
+    session_run_id: str | None = None
+    city_results: list[TemperatureAutomationCityResult] = Field(default_factory=list)
+    reconciliation_healthy: bool | None = None
+    reconciliation_actions: list[str] = Field(default_factory=list)
+    reconciliation_mismatch_count: int = 0
+    settlement: SettlementReport | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class TemperatureLiveDaemonReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    final_status: str
+    stop_reason: str | None = None
+    cycle_count: int
+    cycles: list[TemperatureLiveCycleReport]
+    errors: list[str]
+    started_at: str
+    finished_at: str
+    transition_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class TemperatureLiveDaemonConfig:
+    enabled: bool
+    cycle_interval_seconds: int
+    cycle_jitter_seconds: int
+    failure_backoff_seconds: int
+    failure_backoff_max_seconds: int
+    max_consecutive_failures: int
+    step_count: int
+    auto_redeem: bool
+
+
+class EnvDrivenTemperatureLiveCycleRunner:
+    def __init__(
+        self,
+        context: BootstrapContext,
+        *,
+        stop_requested=None,
+        stack: TemperatureLiveStack | None = None,
+    ) -> None:
+        self._context = context
+        self._stop_requested = stop_requested or (lambda: False)
+        self._stack = stack or build_temperature_live_stack(context)
+        self._ledger = PaperExecutionLedger()
+        self._exposure = TemperatureExposureSnapshot()
+        self._exposure_builder = TemperatureExposureBuilder()
+        if self._stack.strategy_config.universe.target_cities == []:
+            raise ConfigurationError("temperature strategy requires at least one target city")
+        self._config = TemperatureLiveDaemonConfig(
+            enabled=context.env_settings.polymarket_automation_enabled,
+            cycle_interval_seconds=max(self._stack.strategy_config.execution.t1_seconds, 1),
+            cycle_jitter_seconds=max(context.env_settings.polymarket_automation_cycle_jitter_seconds, 0),
+            failure_backoff_seconds=max(context.env_settings.polymarket_automation_failure_backoff_seconds, 0),
+            failure_backoff_max_seconds=max(
+                context.env_settings.polymarket_automation_failure_backoff_max_seconds,
+                0,
+            ),
+            max_consecutive_failures=max(
+                context.env_settings.polymarket_automation_max_consecutive_failures,
+                1,
+            ),
+            step_count=1,
+            auto_redeem=context.env_settings.polymarket_automation_auto_redeem_enabled,
+        )
+
+    @property
+    def config(self) -> TemperatureLiveDaemonConfig:
+        return self._config
+
+    def stop_reason(self) -> str | None:
+        if self._stop_requested():
+            return "manual_stop"
+        if self._kill_switch_active():
+            return "kill_switch_active"
+        return None
+
+    def run_cycle(self, cycle_number: int) -> TemperatureLiveCycleReport:
+        self._raise_if_stopping("cycle bootstrap")
+        started_at = utc_now()
+        result = self._stack.automation_service.run_once(
+            strategy_config=self._stack.strategy_config,
+            now=started_at,
+            step_count=self._config.step_count,
+            run_id=f"temperature-live-daemon-{cycle_number}",
+            export_replay_dataset=False,
+            initial_ledger=self._ledger,
+            initial_exposure=self._exposure,
+        )
+        reconciliation_healthy = None
+        reconciliation_actions: list[str] = []
+        reconciliation_mismatch_count = 0
+        settlement = None
+        current_events = []
+        if result.session_result is not None:
+            self._ledger = result.session_result.batch_result.ledger.model_copy(deep=True)
+            self._exposure = result.session_result.batch_result.exposure.model_copy(deep=True)
+            current_events = [
+                output.cycle_input.event
+                for output in result.session_result.batch_result.outputs
+            ]
+            reconciliation = self._stack.live_reconciliation_service.reconcile(
+                ledger=self._ledger,
+                now=started_at,
+            )
+            self._ledger = reconciliation.ledger
+            reconciliation_healthy = reconciliation.reconciliation.snapshot.healthy
+            reconciliation_actions = list(reconciliation.reconciliation.snapshot.actions)
+            reconciliation_mismatch_count = len(
+                reconciliation.reconciliation.snapshot.position_size_mismatches
+            )
+        if self._config.auto_redeem:
+            self._raise_if_stopping("settlement watcher")
+            settlement = self._stack.settlement_service.run_cycle()
+            feedback = self._stack.settlement_feedback_service.apply(
+                ledger=self._ledger,
+                settlement=settlement,
+                now=started_at,
+            )
+            self._ledger = feedback.ledger
+        self._exposure = self._exposure_builder.from_ledger(
+            ledger=self._ledger,
+            events=current_events,
+            previous=self._exposure,
+        )
+        finished_at = utc_now()
+        warnings = [
+            warning
+            for city_result in result.city_results
+            for warning in city_result.warnings
+        ]
+        if settlement is not None:
+            warnings.extend(settlement.warnings)
+        return TemperatureLiveCycleReport(
+            cycle_number=cycle_number,
+            started_at=started_at.isoformat(),
+            finished_at=finished_at.isoformat(),
+            step_count=self._config.step_count,
+            requested_city_count=len(self._stack.strategy_config.universe.target_cities),
+            resolved_city_count=sum(1 for city_result in result.city_results if city_result.status == "resolved"),
+            eligible_event_count=result.eligible_event_count,
+            rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
+            session_run_id=result.run.run_id if result.run is not None else None,
+            city_results=result.city_results,
+            reconciliation_healthy=reconciliation_healthy,
+            reconciliation_actions=reconciliation_actions,
+            reconciliation_mismatch_count=reconciliation_mismatch_count,
+            settlement=settlement,
+            warnings=warnings,
+        )
+
+    def _kill_switch_active(self) -> bool:
+        kill_switch_path = self._stack.strategy_config.runtime.kill_switch_file
+        return bool(kill_switch_path and kill_switch_path.exists())
+
+    def _raise_if_stopping(self, phase: str) -> None:
+        if self._stop_requested():
+            raise CycleStopRequestedError(f"cycle stop requested during {phase}")
+
+
+def build_env_temperature_live_daemon(context: BootstrapContext) -> TemperatureLiveDaemonService:
+    stop_event = threading.Event()
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stop_requested=stop_event.is_set)
+    if not runner.config.enabled:
+        raise ConfigurationError("POLYMARKET_AUTOMATION_ENABLED must be true to start the temperature live daemon")
+    return TemperatureLiveDaemonService(
+        cycle_runner=runner,
+        logger=context.logger,
+        stop_event=stop_event,
+        report_path=(
+            Path(context.env_settings.polymarket_automation_report_json)
+            if context.env_settings.polymarket_automation_report_json
+            else None
+        ),
+        heartbeat_path=(
+            Path(context.env_settings.polymarket_automation_heartbeat_json)
+            if context.env_settings.polymarket_automation_heartbeat_json
+            else None
+        ),
+    )
+
+
+__all__ = [
+    "EnvDrivenTemperatureLiveCycleRunner",
+    "TemperatureLiveCycleReport",
+    "TemperatureLiveDaemonConfig",
+    "TemperatureLiveDaemonReport",
+    "TemperatureLiveDaemonService",
+    "build_env_temperature_live_daemon",
+    "daemon_report_json",
+]

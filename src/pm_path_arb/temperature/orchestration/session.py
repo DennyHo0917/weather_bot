@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from pydantic import Field
+
+from pm_path_arb.temperature.config import TemperatureStrategyConfig
+from pm_path_arb.temperature.execution import (
+    PaperExecutionLedger,
+    PaperFillModel,
+    TemperaturePaperExecutionSimulator,
+)
+from pm_path_arb.temperature.models import TemperatureMarketEvent, TemperatureRun
+from pm_path_arb.temperature.models.common import TemperatureBaseModel
+from pm_path_arb.temperature.models.cities import TemperatureCityProfile
+from pm_path_arb.temperature.orchestration.preparation import TemperatureForecastCycleBuilder
+from pm_path_arb.temperature.orchestration.scheduler import (
+    TemperaturePaperBatchResult,
+    TemperaturePaperCycleInput,
+    TemperaturePaperScheduler,
+)
+from pm_path_arb.temperature.orchestration.runtime import TemperaturePaperRuntime
+from pm_path_arb.temperature.persistence import FileDecisionLogStore, FileExecutionJournalStore
+from pm_path_arb.temperature.replay import FileTemperatureReplayDataset
+from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
+
+
+class TemperaturePaperSessionResult(TemperatureBaseModel):
+    run: TemperatureRun
+    batch_result: TemperaturePaperBatchResult
+    step_results: list[TemperaturePaperBatchResult] = Field(default_factory=list)
+    replay_dataset_path: Path | None = None
+
+
+class TemperaturePaperSessionStep(TemperatureBaseModel):
+    at: datetime
+    cycle_inputs: list[TemperaturePaperCycleInput]
+
+
+class TemperaturePaperTimelinePlanner:
+    def build_t1_steps(
+        self,
+        *,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+        started_at: datetime,
+        t1_seconds: int,
+        step_count: int,
+    ) -> list[TemperaturePaperSessionStep]:
+        if step_count < 1:
+            raise ValueError("t1 step_count must be >= 1")
+        if t1_seconds < 1:
+            raise ValueError("t1_seconds must be >= 1")
+
+        steps: list[TemperaturePaperSessionStep] = []
+        for step_index in range(step_count):
+            step_at = started_at + timedelta(seconds=t1_seconds * step_index)
+            step_cycle_inputs = [
+                cycle_input.model_copy(
+                    update={
+                        "remaining_t1_cycles": (
+                            None
+                            if cycle_input.remaining_t1_cycles is None
+                            else max(cycle_input.remaining_t1_cycles - step_index, 0)
+                        )
+                    }
+                )
+                for cycle_input in cycle_inputs
+            ]
+            steps.append(
+                TemperaturePaperSessionStep(
+                    at=step_at,
+                    cycle_inputs=step_cycle_inputs,
+                )
+            )
+        return steps
+
+    def build_t1_times(
+        self,
+        *,
+        started_at: datetime,
+        t1_seconds: int,
+        step_count: int,
+    ) -> list[datetime]:
+        if step_count < 1:
+            raise ValueError("t1 step_count must be >= 1")
+        if t1_seconds < 1:
+            raise ValueError("t1_seconds must be >= 1")
+        return [
+            started_at + timedelta(seconds=t1_seconds * step_index)
+            for step_index in range(step_count)
+        ]
+
+
+class TemperaturePaperSessionService:
+    def __init__(
+        self,
+        *,
+        runtime: TemperaturePaperRuntime | None = None,
+        replay_dataset_store: FileTemperatureReplayDataset | None = None,
+        decision_log_store: FileDecisionLogStore | None = None,
+        execution_journal_store: FileExecutionJournalStore | None = None,
+        fill_model: PaperFillModel = PaperFillModel.TOP_OF_BOOK,
+        execution_backend=None,
+        timeline_planner: TemperaturePaperTimelinePlanner | None = None,
+        forecast_cycle_builder: TemperatureForecastCycleBuilder | None = None,
+    ) -> None:
+        self._decision_log_store = decision_log_store
+        self._execution_journal_store = execution_journal_store
+        self._replay_dataset_store = replay_dataset_store
+        self._runtime = runtime or TemperaturePaperRuntime(decision_log_store=decision_log_store)
+        self._timeline_planner = timeline_planner or TemperaturePaperTimelinePlanner()
+        self._forecast_cycle_builder = forecast_cycle_builder
+        resolved_execution_backend = execution_backend or TemperaturePaperExecutionSimulator(
+            fill_model=fill_model
+        )
+        self._scheduler = TemperaturePaperScheduler(
+            runtime=self._runtime,
+            execution_backend=resolved_execution_backend,
+            execution_journal_store=execution_journal_store,
+        )
+
+    def run_session(
+        self,
+        *,
+        strategy_config: TemperatureStrategyConfig,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+        now: datetime,
+        run_id: str | None = None,
+        export_replay_dataset: bool = True,
+        initial_ledger: PaperExecutionLedger | None = None,
+        initial_exposure: TemperatureExposureSnapshot | None = None,
+    ) -> TemperaturePaperSessionResult:
+        return self.run_timeline(
+            strategy_config=strategy_config,
+            steps=[TemperaturePaperSessionStep(at=now, cycle_inputs=cycle_inputs)],
+            run_id=run_id,
+            export_replay_dataset=export_replay_dataset,
+            initial_ledger=initial_ledger,
+            initial_exposure=initial_exposure,
+        )
+
+    def run_t1_session(
+        self,
+        *,
+        strategy_config: TemperatureStrategyConfig,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+        now: datetime,
+        step_count: int,
+        run_id: str | None = None,
+        export_replay_dataset: bool = True,
+        initial_ledger: PaperExecutionLedger | None = None,
+        initial_exposure: TemperatureExposureSnapshot | None = None,
+    ) -> TemperaturePaperSessionResult:
+        steps = self._timeline_planner.build_t1_steps(
+            cycle_inputs=cycle_inputs,
+            started_at=now,
+            t1_seconds=strategy_config.execution.t1_seconds,
+            step_count=step_count,
+        )
+        return self.run_timeline(
+            strategy_config=strategy_config,
+            steps=steps,
+            run_id=run_id,
+            export_replay_dataset=export_replay_dataset,
+            initial_ledger=initial_ledger,
+            initial_exposure=initial_exposure,
+        )
+
+    def run_forecast_t1_session(
+        self,
+        *,
+        strategy_config: TemperatureStrategyConfig,
+        events: list[TemperatureMarketEvent],
+        cities_by_key: dict[str, TemperatureCityProfile],
+        now: datetime,
+        step_count: int,
+        run_id: str | None = None,
+        export_replay_dataset: bool = True,
+        remaining_t1_cycles_by_event: dict[str, int] | None = None,
+        initial_ledger: PaperExecutionLedger | None = None,
+        initial_exposure: TemperatureExposureSnapshot | None = None,
+    ) -> TemperaturePaperSessionResult:
+        if self._forecast_cycle_builder is None:
+            raise ValueError("forecast_cycle_builder is required for forecast-driven sessions")
+
+        steps: list[TemperaturePaperSessionStep] = []
+        for step_index, step_at in enumerate(
+            self._timeline_planner.build_t1_times(
+                started_at=now,
+                t1_seconds=strategy_config.execution.t1_seconds,
+                step_count=step_count,
+            )
+        ):
+            step_remaining_cycles = None
+            if remaining_t1_cycles_by_event is not None:
+                step_remaining_cycles = {
+                    event_id: max(remaining - step_index, 0)
+                    for event_id, remaining in remaining_t1_cycles_by_event.items()
+                }
+            steps.append(
+                TemperaturePaperSessionStep(
+                    at=step_at,
+                    cycle_inputs=self._forecast_cycle_builder.build_cycle_inputs(
+                        events=events,
+                        cities_by_key=cities_by_key,
+                        forecast=strategy_config.forecast,
+                        now=step_at,
+                        remaining_t1_cycles_by_event=step_remaining_cycles,
+                    ),
+                )
+            )
+
+        return self.run_timeline(
+            strategy_config=strategy_config,
+            steps=steps,
+            run_id=run_id,
+            export_replay_dataset=export_replay_dataset,
+            initial_ledger=initial_ledger,
+            initial_exposure=initial_exposure,
+        )
+
+    def run_timeline(
+        self,
+        *,
+        strategy_config: TemperatureStrategyConfig,
+        steps: list[TemperaturePaperSessionStep],
+        run_id: str | None = None,
+        export_replay_dataset: bool = True,
+        initial_ledger: PaperExecutionLedger | None = None,
+        initial_exposure: TemperatureExposureSnapshot | None = None,
+    ) -> TemperaturePaperSessionResult:
+        if not steps:
+            raise ValueError("paper session timeline requires at least one step")
+        ordered_steps = sorted(steps, key=lambda item: item.at)
+        run, _ = self._runtime.start(
+            active_city_keys=strategy_config.universe.target_cities,
+            now=ordered_steps[0].at,
+            run_id=run_id,
+        )
+        working_exposure = (
+            initial_exposure.model_copy(deep=True)
+            if initial_exposure is not None
+            else TemperatureExposureSnapshot()
+        )
+        working_ledger = (
+            initial_ledger.model_copy(deep=True)
+            if initial_ledger is not None
+            else None
+        )
+        step_results: list[TemperaturePaperBatchResult] = []
+        for step in ordered_steps:
+            batch_result = self._scheduler.run_batch(
+                run=run,
+                cycle_inputs=step.cycle_inputs,
+                exposure=working_exposure,
+                kill_switch=TemperatureKillSwitchState(),
+                pricing=strategy_config.pricing,
+                execution=strategy_config.execution,
+                risk=strategy_config.risk,
+                forecast=strategy_config.forecast,
+                now=step.at,
+                ledger=working_ledger,
+            )
+            step_results.append(batch_result)
+            working_exposure = batch_result.exposure
+            working_ledger = batch_result.ledger
+        stopped_run, _ = self._runtime.stop(run)
+        final_batch_result = TemperaturePaperBatchResult(
+            outputs=[output for result in step_results for output in result.outputs],
+            ledger=working_ledger or PaperExecutionLedger(),
+            exposure=working_exposure,
+        )
+
+        replay_dataset_path = None
+        if export_replay_dataset and self._replay_dataset_store is not None:
+            replay_dataset_path = self._replay_dataset_store.export_batch(
+                run=run,
+                strategy_config=strategy_config,
+                batch_result=final_batch_result,
+                decision_log_store=self._decision_log_store,
+                execution_journal_store=self._execution_journal_store,
+            )
+
+        return TemperaturePaperSessionResult(
+            run=stopped_run,
+            batch_result=final_batch_result,
+            step_results=step_results,
+            replay_dataset_path=replay_dataset_path,
+        )

@@ -1,4 +1,4 @@
-from pm_path_arb.temperature.risk.caps import TemperatureExposureSnapshot
+from pm_path_arb.temperature.risk.caps import TemperatureExposureBuilder, TemperatureExposureSnapshot
 from pm_path_arb.temperature.risk.kill_switch import TemperatureKillSwitchState
 from pm_path_arb.temperature.risk.limits import (
     CandidateEnvelope,
@@ -14,6 +14,7 @@ __all__ = [
     "RiskDecision",
     "RiskEvaluationBatch",
     "TemperatureCandidateSelector",
+    "TemperatureExposureBuilder",
     "TemperatureExposureSnapshot",
     "TemperatureKillSwitchState",
     "TemperatureRiskPolicyService",

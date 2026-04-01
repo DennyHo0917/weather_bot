@@ -1,0 +1,199 @@
+import json
+import time
+from threading import Event, Thread
+from types import SimpleNamespace
+
+import httpx
+
+from pm_path_arb.app.temperature_paper_daemon import (
+    EnvDrivenTemperaturePaperCycleRunner,
+    TemperaturePaperCycleReport,
+    TemperaturePaperDaemonConfig,
+    TemperaturePaperDaemonService,
+)
+from pm_path_arb.common.errors import CycleStopRequestedError
+from pm_path_arb.config.settings import EnvSettings
+from pm_path_arb.temperature.config import (
+    TemperatureExecutionConfig,
+    TemperatureForecastConfig,
+    TemperaturePricingConfig,
+    TemperatureRiskConfig,
+    TemperatureRuntimeConfig,
+    TemperatureStrategyConfig,
+    TemperatureUniverseConfig,
+)
+from pm_path_arb.temperature.orchestration import TemperaturePaperAutomationResult
+from pm_path_arb.temperature.types import TemperatureRuntimeMode
+
+
+class _FakeRunner:
+    def __init__(self, *, stop_reason: str | None = None) -> None:
+        self.config = TemperaturePaperDaemonConfig(
+            enabled=True,
+            cycle_interval_seconds=0,
+            cycle_jitter_seconds=0,
+            failure_backoff_seconds=5,
+            failure_backoff_max_seconds=30,
+            max_consecutive_failures=2,
+            step_count=1,
+        )
+        self._stop_reason = stop_reason
+
+    def stop_reason(self) -> str | None:
+        return self._stop_reason
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        return TemperaturePaperCycleReport(
+            cycle_number=cycle_number,
+            started_at="2026-04-01T00:00:00+00:00",
+            finished_at="2026-04-01T00:00:01+00:00",
+            step_count=1,
+            requested_city_count=1,
+            resolved_city_count=1,
+            eligible_event_count=2,
+            rejected_event_count=1,
+            session_run_id="temperature-daemon-1",
+            warnings=[],
+        )
+
+
+class _AlwaysFailRunner(_FakeRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self._calls = 0
+
+    def stop_reason(self) -> str | None:
+        if self._calls >= 2:
+            return "test_stop"
+        return None
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        del cycle_number
+        self._calls += 1
+        raise httpx.ConnectError("temporary network failure", request=httpx.Request("GET", "https://example.com"))
+
+
+class _FakeStopEvent:
+    def __init__(self) -> None:
+        self.waits = []
+        self._event = Event()
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+    def set(self) -> None:
+        self._event.set()
+
+    def wait(self, timeout=None) -> bool:
+        self.waits.append(timeout)
+        return False
+
+
+class _CooperativeRunner(_FakeRunner):
+    def __init__(self, stop_event: Event) -> None:
+        super().__init__()
+        self._stop_event = stop_event
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        del cycle_number
+        while not self._stop_event.is_set():
+            time.sleep(0.01)
+        raise CycleStopRequestedError("cycle stop requested during test")
+
+
+class _FakeAutomationService:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def run_once(self, **kwargs) -> TemperaturePaperAutomationResult:
+        self.calls.append(kwargs)
+        return TemperaturePaperAutomationResult(eligible_event_count=3)
+
+
+def _strategy_config() -> TemperatureStrategyConfig:
+    return TemperatureStrategyConfig(
+        universe=TemperatureUniverseConfig(target_cities=["london"]),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(t1_seconds=180),
+        risk=TemperatureRiskConfig(),
+        runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+    )
+
+
+def test_temperature_paper_daemon_runs_multiple_cycles_and_stops_at_max_cycles() -> None:
+    daemon = TemperaturePaperDaemonService(cycle_runner=_FakeRunner())
+
+    report = daemon.run(max_cycles=2)
+
+    assert report.final_status == "STOPPED"
+    assert report.stop_reason == "max_cycles_reached"
+    assert report.cycle_count == 2
+
+
+def test_temperature_paper_daemon_applies_exponential_backoff_for_failures() -> None:
+    stop_event = _FakeStopEvent()
+    daemon = TemperaturePaperDaemonService(cycle_runner=_AlwaysFailRunner(), stop_event=stop_event)
+
+    report = daemon.run()
+
+    assert report.final_status == "STOPPED"
+    assert report.stop_reason == "test_stop"
+    assert len(report.errors) == 2
+    assert stop_event.waits[:2] == [5, 10]
+
+
+def test_temperature_paper_daemon_writes_report_and_heartbeat_files(tmp_path) -> None:
+    report_path = tmp_path / "daemon-report.json"
+    heartbeat_path = tmp_path / "daemon-heartbeat.json"
+    daemon = TemperaturePaperDaemonService(
+        cycle_runner=_FakeRunner(),
+        report_path=report_path,
+        heartbeat_path=heartbeat_path,
+    )
+
+    report = daemon.run(max_cycles=1)
+
+    assert report.final_status == "STOPPED"
+    persisted = json.loads(report_path.read_text(encoding="utf-8"))
+    heartbeat = json.loads(heartbeat_path.read_text(encoding="utf-8"))
+    assert persisted["cycle_count"] == 1
+    assert heartbeat["phase"] == "stopped"
+    assert heartbeat["last_cycle"]["eligible_event_count"] == 2
+
+
+def test_temperature_paper_daemon_can_stop_mid_cycle_without_force_kill() -> None:
+    stop_event = Event()
+    daemon = TemperaturePaperDaemonService(cycle_runner=_CooperativeRunner(stop_event), stop_event=stop_event)
+    result = {}
+
+    def _run() -> None:
+        result["report"] = daemon.run()
+
+    thread = Thread(target=_run)
+    thread.start()
+    time.sleep(0.05)
+    daemon.request_stop("signal:2")
+    thread.join(timeout=2)
+
+    assert thread.is_alive() is False
+    assert result["report"].stop_reason == "signal:2"
+
+
+def test_env_driven_temperature_paper_cycle_runner_uses_t1_interval() -> None:
+    automation_service = _FakeAutomationService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=automation_service,
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperaturePaperCycleRunner(context, stack=stack)
+    report = runner.run_cycle(1)
+
+    assert runner.config.cycle_interval_seconds == 180
+    assert report.step_count == 1
+    assert report.eligible_event_count == 3
+    assert automation_service.calls[0]["step_count"] == 1

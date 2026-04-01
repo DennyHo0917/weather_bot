@@ -70,6 +70,15 @@ See also:
 - `support_max_c`
 - `generated_at`
 
+## `TemperatureRun`
+
+- `run_id`
+- `mode`
+- `status`
+- `active_city_keys`
+- `started_at`
+- `updated_at`
+
 ## `BucketFairValue`
 
 - `pricing_id`
@@ -96,6 +105,24 @@ See also:
 - `forecast_snapshot_id`
 - `risk_status`
 - `decision_reason`
+
+## `TemperatureOrder`
+
+- `order_id`
+- `token_id`
+- `side`
+- `status`
+- `intent_id`
+- `candidate_id`
+- `position_id`
+- `pricing_id`
+- `rationale`
+- `price`
+- `original_size`
+- `open_size`
+- `repricing_count`
+- `created_at`
+- `updated_at`
 
 ## `ExecutionIntent`
 
@@ -125,6 +152,112 @@ See also:
 - `open_size`
 - `exit_required`
 
+## `OrderJournalRecord`
+
+- `journal_id`
+- `order_id`
+- `token_id`
+- `side`
+- `status`
+- `intent_id`
+- `candidate_id`
+- `position_id`
+- `pricing_id`
+- `rationale`
+- `price`
+- `original_size`
+- `open_size`
+- `repricing_count`
+- `trigger`
+- `from_state`
+- `to_state`
+- `reason`
+- `payload`
+- `created_at`
+
+## `FillJournalRecord`
+
+- `fill_id`
+- `order_id`
+- `token_id`
+- `side`
+- `position_id`
+- `fill_role`
+- `price`
+- `size`
+- `remaining_order_size`
+- `resulting_position_size`
+- `created_at`
+
+## `ObservedPortfolioState`
+
+- `open_order_ids`
+- `position_sizes_by_token`
+- `generated_at`
+
+## `PortfolioReconciliationSnapshot`
+
+- `snapshot_id`
+- `healthy`
+- `internal_open_order_ids`
+- `observed_open_order_ids`
+- `missing_order_ids`
+- `unexpected_order_ids`
+- `internal_position_sizes_by_token`
+- `observed_position_sizes_by_token`
+- `position_size_mismatches`
+- `orphaned_position_ids`
+- `reopened_position_ids`
+- `actions`
+- `created_at`
+
+## `PricingSnapshot`
+
+- `snapshot_id`
+- `market_event_id`
+- `city_key`
+- `target_date`
+- `forecast_snapshot_id`
+- `distribution_id`
+- `fair_values`
+- `created_at`
+
+## `CycleSummaryRecord`
+
+- `summary_id`
+- `run_id`
+- `mode`
+- `city_key`
+- `target_date`
+- `market_event_id`
+- `forecast_snapshot_id`
+- `distribution_id`
+- `fair_value_count`
+- `candidate_count`
+- `risk_approved_count`
+- `intent_count`
+- `planned_candidate_ids`
+- `expired_candidate_ids`
+- `created_at`
+
+## `TemperatureBacktestStep`
+
+- `at`
+- `cycles[]`
+
+## `TemperatureBacktestReport`
+
+- `run_id`
+- `step_count`
+- `cycle_count`
+- `filled_entry_count`
+- `filled_exit_count`
+- `open_position_count`
+- `gross_entry_cost_usd`
+- `gross_exit_proceeds_usd`
+- `settlement_value_usd`
+- `net_pnl_usd`
+
 ## `DecisionLogRecord`
 
 - `run_id`
@@ -143,6 +276,7 @@ See also:
 - All internal temperature values are Celsius.
 - Timestamps are stored as UTC.
 - Raw external payloads are never used directly by business logic.
+- Replay and backtest records must preserve enough timestamped order and position state to rebuild pre-cycle exposure deterministically.
 - Every executable trade decision must be reproducible from logged inputs.
 - Every persisted object must carry a stable identifier so logs, replay data, and runtime state can be joined without ambiguity.
 - State-bearing objects must store their lifecycle state as defined in `state-machines.md`.

@@ -29,6 +29,11 @@ These remain the canonical source for shared infrastructure:
 - `POLYMARKET_DATA_API_HOST`
 - `POLYMARKET_RELAYER_HOST`
 - signer and API credential variables
+- optional weather-provider credential variables:
+  - `POLYMARKET_TOMORROW_API_KEY`
+  - `POLYMARKET_OPENWEATHER_API_KEY`
+  - `POLYMARKET_ACCUWEATHER_API_KEY`
+  - `POLYMARKET_NOAA_CDO_API_TOKEN`
 
 ## 2. Required Temperature Strategy Settings
 
@@ -87,6 +92,11 @@ These remain the canonical source for shared infrastructure:
   - decimal
   - maximum allowed ensemble disagreement before new entries are blocked
   - phase-1 default: `2.5`
+
+- `POLYMARKET_TEMPERATURE_CALIBRATION_TABLE_JSON`
+  - optional path
+  - if present, loads deterministic city/month bias and sigma adjustments
+  - if absent, runtime falls back to zero bias and unit sigma multiplier
 
 ### Pricing
 
@@ -216,8 +226,9 @@ These remain the canonical source for shared infrastructure:
 - all decimals must parse cleanly into the internal money type,
 - city lists must resolve to known city metadata,
 - provider ids must map to known adapters,
+- `POLYMARKET_TEMPERATURE_FORECAST_MIN_QUORUM` must be less than or equal to the enabled primary provider count, not merely the raw provider count,
 - `live` mode requires explicit paths for decision logs and snapshot storage,
-- `POLYMARKET_TEMPERATURE_FORECAST_MIN_QUORUM` must be less than or equal to the enabled provider count.
+- credential-gated providers may be configured without keys, but they will emit explicit `disabled` provider records until credentials are supplied.
 
 ## Compatibility Plan
 

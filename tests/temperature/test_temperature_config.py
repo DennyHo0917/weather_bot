@@ -10,7 +10,10 @@ from pm_path_arb.temperature.types import TemperatureRuntimeMode
 
 
 def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
-    settings = EnvSettings(polymarket_temperature_target_cities="Shanghai, London, Shanghai")
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai, London, Shanghai",
+        polymarket_temperature_mode="paper",
+    )
 
     config = load_temperature_strategy_config(env_settings=settings)
 
@@ -24,11 +27,34 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER
 
 
+def test_load_temperature_strategy_config_uses_calibration_table_path() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai",
+        polymarket_temperature_calibration_table_json=".runtime/temperature/calibration.json",
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.forecast.calibration_table_json is not None
+    assert config.forecast.calibration_table_json.name == "calibration.json"
+
+
 def test_load_temperature_strategy_config_validates_quorum() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="Shanghai",
         polymarket_temperature_forecast_providers="open_meteo,icon",
         polymarket_temperature_forecast_min_quorum=3,
+    )
+
+    with pytest.raises(ConfigurationError):
+        load_temperature_strategy_config(env_settings=settings)
+
+
+def test_load_temperature_strategy_config_validates_quorum_against_primary_provider_count() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai",
+        polymarket_temperature_forecast_providers="open_meteo,windy",
+        polymarket_temperature_forecast_min_quorum=2,
     )
 
     with pytest.raises(ConfigurationError):

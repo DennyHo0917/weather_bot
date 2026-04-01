@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from pydantic import Field
 
+from pm_path_arb.temperature.models.audit import OrderJournalRecord
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
+from pm_path_arb.temperature.models.markets import TemperatureMarketEvent
+from pm_path_arb.temperature.models.orders import TemperatureOrder
+from pm_path_arb.temperature.models.positions import PositionThesis
+from pm_path_arb.temperature.types import PositionState, TemperatureOrderState
 
 
 class TemperatureExposureSnapshot(TemperatureBaseModel):
@@ -40,3 +45,209 @@ class TemperatureExposureSnapshot(TemperatureBaseModel):
 
     def event_churn(self, market_event_id: str) -> int:
         return self.unfilled_churn_by_event.get(market_event_id, 0)
+
+
+class TemperatureExposureBuilder:
+    def from_ledger(
+        self,
+        *,
+        ledger,
+        events: list[TemperatureMarketEvent] | tuple[TemperatureMarketEvent, ...],
+        previous: TemperatureExposureSnapshot | None = None,
+    ) -> TemperatureExposureSnapshot:
+        snapshot = self._base_snapshot(previous)
+        events_by_token = self._events_by_token(events)
+        active_tokens_by_event: dict[str, set[str]] = {}
+
+        for order in ledger.open_orders.values():
+            if order.open_size <= 0 or order.status in _TERMINAL_ORDER_STATES:
+                continue
+            event = events_by_token.get(order.token_id)
+            if event is None:
+                continue
+            self._accumulate_order(snapshot, active_tokens_by_event, event=event, order=order)
+
+        for position in ledger.positions.values():
+            if position.open_size <= 0 or position.status in _TERMINAL_POSITION_STATES:
+                continue
+            event = events_by_token.get(position.token_id)
+            if event is None:
+                continue
+            self._accumulate_position(
+                snapshot,
+                active_tokens_by_event,
+                event=event,
+                position=position,
+            )
+
+        snapshot.active_bucket_count_by_event = {
+            event_id: len(token_ids) for event_id, token_ids in active_tokens_by_event.items()
+        }
+        return snapshot
+
+    def from_records(
+        self,
+        *,
+        order_records: list[OrderJournalRecord],
+        position_records: list[PositionThesis],
+        events: list[TemperatureMarketEvent] | tuple[TemperatureMarketEvent, ...],
+        as_of: datetime,
+        previous: TemperatureExposureSnapshot | None = None,
+        inclusive: bool = True,
+    ) -> TemperatureExposureSnapshot:
+        snapshot = self._base_snapshot(previous)
+        events_by_token = self._events_by_token(events)
+        active_tokens_by_event: dict[str, set[str]] = {}
+
+        latest_orders: dict[str, OrderJournalRecord] = {}
+        for record in sorted(order_records, key=lambda item: item.created_at):
+            if not self._visible(record.created_at, as_of=as_of, inclusive=inclusive):
+                continue
+            latest_orders[record.order_id] = record
+
+        for record in latest_orders.values():
+            if record.open_size <= 0 or record.status in _TERMINAL_ORDER_STATES:
+                continue
+            event = events_by_token.get(record.token_id)
+            if event is None:
+                continue
+            self._accumulate_order_record(snapshot, active_tokens_by_event, event=event, record=record)
+
+        latest_positions: dict[str, PositionThesis] = {}
+        for position in sorted(position_records, key=lambda item: item.updated_at):
+            if not self._visible(position.updated_at, as_of=as_of, inclusive=inclusive):
+                continue
+            latest_positions[position.token_id] = position
+
+        for position in latest_positions.values():
+            if position.open_size <= 0 or position.status in _TERMINAL_POSITION_STATES:
+                continue
+            event = events_by_token.get(position.token_id)
+            if event is None:
+                continue
+            self._accumulate_position(
+                snapshot,
+                active_tokens_by_event,
+                event=event,
+                position=position,
+            )
+
+        snapshot.active_bucket_count_by_event = {
+            event_id: len(token_ids) for event_id, token_ids in active_tokens_by_event.items()
+        }
+        return snapshot
+
+    @staticmethod
+    def _base_snapshot(previous: TemperatureExposureSnapshot | None) -> TemperatureExposureSnapshot:
+        if previous is None:
+            return TemperatureExposureSnapshot()
+        return TemperatureExposureSnapshot(
+            realized_pnl_usd=previous.realized_pnl_usd,
+            unrealized_pnl_usd=previous.unrealized_pnl_usd,
+            consecutive_execution_failures=previous.consecutive_execution_failures,
+            unfilled_churn_by_event=dict(previous.unfilled_churn_by_event),
+        )
+
+    @staticmethod
+    def _events_by_token(
+        events: list[TemperatureMarketEvent] | tuple[TemperatureMarketEvent, ...],
+    ) -> dict[str, TemperatureMarketEvent]:
+        return {
+            bucket.token_id: event
+            for event in events
+            for bucket in event.buckets
+        }
+
+    @staticmethod
+    def _visible(recorded_at: datetime, *, as_of: datetime, inclusive: bool) -> bool:
+        return recorded_at <= as_of if inclusive else recorded_at < as_of
+
+    def _accumulate_order(
+        self,
+        snapshot: TemperatureExposureSnapshot,
+        active_tokens_by_event: dict[str, set[str]],
+        *,
+        event: TemperatureMarketEvent,
+        order: TemperatureOrder,
+    ) -> None:
+        self._accumulate_notional(
+            snapshot,
+            active_tokens_by_event,
+            event=event,
+            token_id=order.token_id,
+            notional=order.price * order.open_size,
+            count_as_open_order=True,
+        )
+
+    def _accumulate_order_record(
+        self,
+        snapshot: TemperatureExposureSnapshot,
+        active_tokens_by_event: dict[str, set[str]],
+        *,
+        event: TemperatureMarketEvent,
+        record: OrderJournalRecord,
+    ) -> None:
+        self._accumulate_notional(
+            snapshot,
+            active_tokens_by_event,
+            event=event,
+            token_id=record.token_id,
+            notional=record.price * record.open_size,
+            count_as_open_order=True,
+        )
+
+    def _accumulate_position(
+        self,
+        snapshot: TemperatureExposureSnapshot,
+        active_tokens_by_event: dict[str, set[str]],
+        *,
+        event: TemperatureMarketEvent,
+        position: PositionThesis,
+    ) -> None:
+        mark_price = position.current_price or position.entry_price
+        self._accumulate_notional(
+            snapshot,
+            active_tokens_by_event,
+            event=event,
+            token_id=position.token_id,
+            notional=mark_price * position.open_size,
+            count_as_open_position=True,
+        )
+
+    @staticmethod
+    def _accumulate_notional(
+        snapshot: TemperatureExposureSnapshot,
+        active_tokens_by_event: dict[str, set[str]],
+        *,
+        event: TemperatureMarketEvent,
+        token_id: str,
+        notional: Decimal,
+        count_as_open_order: bool = False,
+        count_as_open_position: bool = False,
+    ) -> None:
+        city_day_key = snapshot.city_day_key(event.city_key, event.target_date)
+        snapshot.bucket_notionals[token_id] = snapshot.bucket_notional(token_id) + notional
+        snapshot.event_notionals[event.market_event_id] = snapshot.event_notional(event.market_event_id) + notional
+        snapshot.city_day_notionals[city_day_key] = snapshot.city_day_notionals.get(city_day_key, Decimal("0")) + notional
+        snapshot.global_notional_usd += notional
+
+        active_tokens_by_event.setdefault(event.market_event_id, set()).add(token_id)
+        if count_as_open_order:
+            snapshot.open_order_reserved_collateral_usd += notional
+            snapshot.open_order_token_ids.add(token_id)
+        if count_as_open_position:
+            snapshot.open_position_token_ids.add(token_id)
+
+
+_TERMINAL_ORDER_STATES = {
+    TemperatureOrderState.CANCELED,
+    TemperatureOrderState.EXPIRED,
+    TemperatureOrderState.FILLED,
+    TemperatureOrderState.REJECTED,
+}
+
+_TERMINAL_POSITION_STATES = {
+    PositionState.CLOSED,
+    PositionState.SETTLED,
+    PositionState.NONE,
+}

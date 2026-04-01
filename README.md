@@ -27,6 +27,21 @@
 
 ## 运行入口
 
+- `scripts/run_temperature_paper.py`
+  - 新温度引擎的一次性 paper 入口
+  - 会执行：城市解析 -> 市场发现 -> forecast 拉取 -> `t1` 纸面 session
+- `scripts/run_temperature_paper_daemon.py`
+  - 新温度引擎的持续 paper 入口
+  - 轮询周期当前默认跟 `POLYMARKET_TEMPERATURE_T1_SECONDS` 对齐
+- `scripts/run_temperature_live.py`
+  - 新温度引擎的一次性 live 入口
+  - 会执行：城市解析 -> 市场发现 -> forecast 拉取 -> 实际 maker 下单/撤单/改价
+- `scripts/run_temperature_live_daemon.py`
+  - 新温度引擎的持续 live 入口
+  - 当前轮询周期默认仍跟 `POLYMARKET_TEMPERATURE_T1_SECONDS` 对齐
+- `scripts/run_temperature_tuning.py`
+  - replay / backtest 调参与校准表建议入口
+  - 会读取 `POLYMARKET_TEMPERATURE_REPLAY_DATASET_DIR` 下的数据集并输出排序后的参数评估
 - `scripts/run_live.py`
   - 兼容入口
   - 当前仍可执行官方接口动作和 legacy weather 动作
@@ -34,13 +49,47 @@
   - 兼容入口
   - 当前仍启动 legacy weather daemon
 
-新温度引擎接管前，不应把上述脚本视为 rewrite 的正式运行入口。
+新温度引擎的正式 paper 入口已经是上面的 `run_temperature_paper*.py`。
+legacy 脚本仍然保留，但不应再把它们视为 rewrite 主路径。
+
+## Live 接线状态
+
+- 新温度执行层已经有真实 CLOB 下单适配：
+  - `src/pm_path_arb/temperature/execution/live.py`
+- 当前已实现：
+  - maker-only `CREATE`
+  - `CANCEL`
+  - `REPLACE`
+  - passive `EXIT` 挂单提交
+  - live fill reconciliation 与 live portfolio 对账闭环
+  - live daemon 内的 settlement / redeem watcher
+  - settlement/redeem 对温度持仓 `resolution_state` / `position state` 的回写
+  - 新温度 one-shot live runtime：
+    - `src/pm_path_arb/app/temperature_live_stack.py`
+    - `src/pm_path_arb/app/temperature_live_manual.py`
+    - `scripts/run_temperature_live.py`
+  - 新温度 live daemon：
+    - `src/pm_path_arb/app/temperature_live_daemon.py`
+    - `scripts/run_temperature_live_daemon.py`
+- 当前还未完成：
+  - 温度专用的手动 redeem / merge CLI
 
 ## 主要配置
 
 - `.env`
   - legacy weather 配置继续存在，仅供兼容
   - 新温度策略配置使用 `POLYMARKET_TEMPERATURE_*`
+  - 运行新温度 paper 入口时，至少需要：
+    - `POLYMARKET_TEMPERATURE_TARGET_CITIES`
+    - `POLYMARKET_TEMPERATURE_FORECAST_PROVIDERS`
+    - `POLYMARKET_TEMPERATURE_T1_SECONDS`
+    - `POLYMARKET_TEMPERATURE_SESSION_STEP_COUNT`
+  - 如果启用扩展 forecast source 或校准：
+    - `POLYMARKET_TOMORROW_API_KEY`
+    - `POLYMARKET_OPENWEATHER_API_KEY`
+    - `POLYMARKET_ACCUWEATHER_API_KEY`
+    - `POLYMARKET_NOAA_CDO_API_TOKEN`
+    - `POLYMARKET_TEMPERATURE_CALIBRATION_TABLE_JSON`
 - `configs/app.yaml`
   - 可选静态默认值，不再是用户必须修改的运行配置
 

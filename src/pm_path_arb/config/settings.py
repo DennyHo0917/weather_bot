@@ -125,6 +125,10 @@ class EnvSettings(BaseSettings):
     polymarket_builder_api_key: str | None = None
     polymarket_builder_secret: SecretStr | None = None
     polymarket_builder_passphrase: SecretStr | None = None
+    polymarket_tomorrow_api_key: SecretStr | None = None
+    polymarket_openweather_api_key: SecretStr | None = None
+    polymarket_accuweather_api_key: SecretStr | None = None
+    polymarket_noaa_cdo_api_token: SecretStr | None = None
 
     polymarket_temperature_target_cities: str | None = None
     polymarket_temperature_event_metric: str = "daily_high"
@@ -158,9 +162,11 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_max_position_age_t1_cycles: int = 8
     polymarket_temperature_max_consecutive_execution_failures: int = 3
     polymarket_temperature_mode: str = "paper"
+    polymarket_temperature_session_step_count: int = 3
     polymarket_temperature_decision_log_jsonl: str | None = None
     polymarket_temperature_snapshot_dir: str | None = None
     polymarket_temperature_replay_dataset_dir: str | None = None
+    polymarket_temperature_calibration_table_json: str | None = None
     polymarket_temperature_kill_switch_file: str | None = None
 
     @property
@@ -224,6 +230,12 @@ class EnvSettings(BaseSettings):
         if not self.polymarket_temperature_replay_dataset_dir:
             return None
         return Path(self.polymarket_temperature_replay_dataset_dir)
+
+    @property
+    def polymarket_temperature_calibration_table_path(self) -> Path | None:
+        if not self.polymarket_temperature_calibration_table_json:
+            return None
+        return Path(self.polymarket_temperature_calibration_table_json)
 
     @property
     def polymarket_temperature_kill_switch_path(self) -> Path | None:

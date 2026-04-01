@@ -1,0 +1,304 @@
+from datetime import UTC, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+
+from pm_path_arb.common.types import RedemptionTaskStatus, SettlementActionType, Side
+from pm_path_arb.app.temperature_live_daemon import (
+    EnvDrivenTemperatureLiveCycleRunner,
+    TemperatureLiveDaemonService,
+)
+from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperCycleReport
+from pm_path_arb.config.settings import EnvSettings
+from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
+from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.models import (
+    PortfolioReconciliationSnapshot,
+    PositionThesis,
+    TemperatureOrder,
+    TemperatureRun,
+)
+from pm_path_arb.temperature.config import (
+    TemperatureExecutionConfig,
+    TemperatureForecastConfig,
+    TemperaturePricingConfig,
+    TemperatureRiskConfig,
+    TemperatureRuntimeConfig,
+    TemperatureStrategyConfig,
+    TemperatureUniverseConfig,
+)
+from pm_path_arb.temperature.orchestration import (
+    TemperaturePaperAutomationResult,
+    TemperaturePaperBatchResult,
+    TemperaturePaperSessionResult,
+)
+from pm_path_arb.temperature.portfolio import TemperatureSettlementFeedbackService
+from pm_path_arb.temperature.risk import TemperatureExposureSnapshot
+from pm_path_arb.temperature.types import (
+    PositionState,
+    ResolutionState,
+    TemperatureOrderState,
+    TemperatureRuntimeMode,
+)
+
+
+class _FakeLiveRunner:
+    def __init__(self, *, stop_reason: str | None = None) -> None:
+        self.config = SimpleNamespace(
+            enabled=True,
+            cycle_interval_seconds=0,
+            cycle_jitter_seconds=0,
+            failure_backoff_seconds=5,
+            failure_backoff_max_seconds=30,
+            max_consecutive_failures=2,
+            step_count=1,
+        )
+        self._stop_reason = stop_reason
+
+    def stop_reason(self) -> str | None:
+        return self._stop_reason
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        return TemperaturePaperCycleReport(
+            cycle_number=cycle_number,
+            started_at="2026-04-01T00:00:00+00:00",
+            finished_at="2026-04-01T00:00:01+00:00",
+            step_count=1,
+            requested_city_count=1,
+            resolved_city_count=1,
+            eligible_event_count=1,
+            rejected_event_count=0,
+            session_run_id="temperature-live-daemon-1",
+            warnings=[],
+        )
+
+
+class _FakeAutomationService:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def run_once(self, **kwargs) -> TemperaturePaperAutomationResult:
+        self.calls.append(kwargs)
+        now = kwargs["now"]
+        order_id = f"exchange-{len(self.calls)}"
+        return TemperaturePaperAutomationResult(
+            eligible_event_count=2,
+            session_result=TemperaturePaperSessionResult(
+                run=TemperatureRun(
+                    run_id=kwargs["run_id"],
+                    mode=TemperatureRuntimeMode.LIVE,
+                    active_city_keys=["london"],
+                    started_at=now,
+                    updated_at=now,
+                ),
+                batch_result=TemperaturePaperBatchResult(
+                    ledger=PaperExecutionLedger(
+                        open_orders={
+                            order_id: TemperatureOrder(
+                                order_id=order_id,
+                                token_id="token-1",
+                                side=Side.BUY,
+                                status=TemperatureOrderState.RESTING,
+                                candidate_id="cand-1",
+                                price=Decimal("0.21"),
+                                original_size=Decimal("5"),
+                                open_size=Decimal("5"),
+                                created_at=now,
+                                updated_at=now,
+                            )
+                        },
+                        positions={
+                            "token-1": PositionThesis(
+                                position_id="pos:token-1",
+                                token_id="token-1",
+                                status=PositionState.OPEN,
+                                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                                entry_fair_value=Decimal("0.40"),
+                                latest_fair_value=Decimal("0.41"),
+                                entry_distribution_id="dist-1",
+                                latest_distribution_id="dist-1",
+                                entry_price=Decimal("0.21"),
+                                current_price=Decimal("0.23"),
+                                open_size=Decimal("5"),
+                                created_at=now,
+                                updated_at=now,
+                            )
+                        },
+                    ),
+                    exposure=TemperatureExposureSnapshot(),
+                ),
+            ),
+        )
+
+
+class _FakeLiveReconciliationService:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def reconcile(self, *, ledger, now, tracked_token_ids=None):
+        self.calls.append(
+            {
+                "ledger": ledger,
+                "now": now,
+                "tracked_token_ids": tracked_token_ids,
+            }
+        )
+        return SimpleNamespace(
+            reconciliation=SimpleNamespace(
+                snapshot=PortfolioReconciliationSnapshot(
+                    snapshot_id=f"recon-{len(self.calls)}",
+                    healthy=True,
+                    created_at=now,
+                )
+            ),
+            ledger=ledger,
+        )
+
+
+class _FakeSettlementService:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def run_cycle(self) -> SettlementReport:
+        self.calls += 1
+        now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+        return SettlementReport(
+            created_at=now,
+            relayer_available=True,
+            candidate_count=1,
+            submitted_count=1,
+            confirmed_count=0,
+            succeeded_count=0,
+            retryable_count=0,
+            skipped_duplicate_count=0,
+            failed_count=0,
+            canceled_open_order_count=0,
+            warnings=["settlement_warning"],
+            tasks=[],
+        )
+
+
+class _FakeRedeemSettlementService(_FakeSettlementService):
+    def run_cycle(self) -> SettlementReport:
+        self.calls += 1
+        now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+        return SettlementReport(
+            created_at=now,
+            relayer_available=True,
+            candidate_count=1,
+            submitted_count=0,
+            confirmed_count=0,
+            succeeded_count=1,
+            retryable_count=0,
+            skipped_duplicate_count=0,
+            failed_count=0,
+            canceled_open_order_count=0,
+            warnings=[],
+            tasks=[
+                RedemptionTask(
+                    task_key="redeem:token-1",
+                    action_type=SettlementActionType.REDEEM,
+                    funder_address="0xabc",
+                    condition_id="cond-1",
+                    asset="token-1",
+                    size_tokens=Decimal("5"),
+                    amount_raw=5_000_000,
+                    index_sets=[1],
+                    status=RedemptionTaskStatus.SUCCEEDED,
+                    created_at=now,
+                    updated_at=now,
+                )
+            ],
+        )
+
+
+def _strategy_config() -> TemperatureStrategyConfig:
+    return TemperatureStrategyConfig(
+        universe=TemperatureUniverseConfig(target_cities=["london"]),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(t1_seconds=180),
+        risk=TemperatureRiskConfig(),
+        runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.LIVE),
+    )
+
+
+def test_temperature_live_daemon_runs_multiple_cycles_and_stops_at_max_cycles() -> None:
+    daemon = TemperatureLiveDaemonService(cycle_runner=_FakeLiveRunner())
+
+    report = daemon.run(max_cycles=2)
+
+    assert report.final_status == "STOPPED"
+    assert report.stop_reason == "max_cycles_reached"
+    assert report.cycle_count == 2
+
+
+def test_env_driven_temperature_live_cycle_runner_uses_t1_interval() -> None:
+    automation_service = _FakeAutomationService()
+    reconciliation_service = _FakeLiveReconciliationService()
+    settlement_service = _FakeSettlementService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=automation_service,
+        live_reconciliation_service=reconciliation_service,
+        settlement_service=settlement_service,
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    report = runner.run_cycle(1)
+
+    assert runner.config.cycle_interval_seconds == 180
+    assert report.step_count == 1
+    assert report.eligible_event_count == 2
+    assert report.reconciliation_healthy is True
+    assert report.settlement is not None
+    assert settlement_service.calls == 1
+    assert "settlement_warning" in report.warnings
+    assert automation_service.calls[0]["step_count"] == 1
+    assert automation_service.calls[0]["export_replay_dataset"] is False
+
+
+def test_env_driven_temperature_live_cycle_runner_carries_forward_ledger_between_cycles() -> None:
+    automation_service = _FakeAutomationService()
+    settlement_service = _FakeSettlementService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=automation_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=settlement_service,
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner.run_cycle(1)
+    runner.run_cycle(2)
+
+    assert automation_service.calls[0]["initial_ledger"].open_orders == {}
+    assert "exchange-1" in automation_service.calls[1]["initial_ledger"].open_orders
+    assert settlement_service.calls == 2
+
+
+def test_env_driven_temperature_live_cycle_runner_applies_settlement_feedback_to_positions() -> None:
+    automation_service = _FakeAutomationService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=automation_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeRedeemSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner.run_cycle(1)
+
+    assert runner._ledger.positions["token-1"].status is PositionState.SETTLED
+    assert runner._ledger.positions["token-1"].resolution_state is ResolutionState.REDEEMED

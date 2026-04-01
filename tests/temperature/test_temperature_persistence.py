@@ -1,0 +1,94 @@
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from pm_path_arb.common.types import Side
+from pm_path_arb.temperature.models import (
+    DecisionLogRecord,
+    FillJournalRecord,
+    OrderJournalRecord,
+    PortfolioReconciliationSnapshot,
+    PositionSizeMismatch,
+)
+from pm_path_arb.temperature.persistence import FileDecisionLogStore, FileExecutionJournalStore
+from pm_path_arb.temperature.types import TemperatureOrderState
+
+
+def test_file_decision_log_store_round_trips_records(tmp_path) -> None:
+    store = FileDecisionLogStore(tmp_path / "decision.jsonl")
+    record = DecisionLogRecord(
+        run_id="run-1",
+        entity_type="candidate",
+        entity_id="cand-1",
+        city_key="london",
+        token_id="token-1",
+        decision_type="candidate_priced",
+        inputs_hash="abc123",
+        decision_payload={
+            "inputs": {"price": "0.21"},
+            "outputs": {"ev": "0.08"},
+            "reasons": ["positive_ev"],
+            "state_before": {"state": "priced"},
+            "state_after": {"state": "risk_approved"},
+        },
+        created_at=datetime.now(UTC),
+    )
+
+    store.append(record)
+    loaded = store.load_all()
+
+    assert loaded == [record]
+
+
+def test_file_execution_journal_store_round_trips_records(tmp_path) -> None:
+    store = FileExecutionJournalStore(tmp_path / "journals")
+    now = datetime.now(UTC)
+    order_record = OrderJournalRecord(
+        journal_id="order-1:1",
+        order_id="order-1",
+        token_id="token-1",
+        side=Side.BUY,
+        status=TemperatureOrderState.RESTING,
+        price=Decimal("0.21"),
+        original_size=Decimal("10"),
+        open_size=Decimal("10"),
+        created_at=now,
+    )
+    fill_record = FillJournalRecord(
+        fill_id="fill-1",
+        order_id="order-1",
+        token_id="token-1",
+        side=Side.BUY,
+        position_id="pos:token-1",
+        fill_role="entry",
+        price=Decimal("0.21"),
+        size=Decimal("10"),
+        remaining_order_size=Decimal("0"),
+        resulting_position_size=Decimal("10"),
+        created_at=now,
+    )
+    reconciliation = PortfolioReconciliationSnapshot(
+        snapshot_id="recon-1",
+        healthy=False,
+        internal_open_order_ids=["order-1"],
+        observed_open_order_ids=[],
+        missing_order_ids=["order-1"],
+        internal_position_sizes_by_token={"token-1": Decimal("10")},
+        observed_position_sizes_by_token={"token-1": Decimal("8")},
+        position_size_mismatches=[
+            PositionSizeMismatch(
+                token_id="token-1",
+                internal_size=Decimal("10"),
+                observed_size=Decimal("8"),
+            )
+        ],
+        actions=["pause_trading"],
+        created_at=now,
+    )
+
+    store.append_order_record(order_record)
+    store.append_fill_record(fill_record)
+    store.append_reconciliation_snapshot(reconciliation)
+
+    assert store.load_order_records() == [order_record]
+    assert store.load_fill_records() == [fill_record]
+    assert store.load_reconciliation_snapshots() == [reconciliation]

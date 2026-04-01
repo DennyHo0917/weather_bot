@@ -1,0 +1,296 @@
+from __future__ import annotations
+
+from datetime import datetime
+from uuid import uuid4
+
+from pm_path_arb.state_machines.temperature_sm import TemperatureRunStateMachine
+from pm_path_arb.state_machines.transition_models import StateTransitionRecord
+from pm_path_arb.temperature.config import (
+    TemperatureExecutionConfig,
+    TemperatureForecastConfig,
+    TemperaturePricingConfig,
+    TemperatureRiskConfig,
+)
+from pm_path_arb.temperature.models import (
+    CycleSummaryRecord,
+    ForecastSnapshot,
+    PricingSnapshot,
+    TemperatureDistribution,
+    TemperatureMarketEvent,
+    TemperatureRun,
+)
+from pm_path_arb.temperature.orchestration.cycle import (
+    TemperatureEntryCycleResult,
+    TemperatureEntryCycleService,
+)
+from pm_path_arb.temperature.persistence import (
+    FileDecisionLogStore,
+    FileTemperatureRunStateStore,
+    FileTemperatureSnapshotStore,
+    build_decision_log_record,
+)
+from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
+from pm_path_arb.temperature.types import TemperatureRunState, TemperatureRuntimeMode
+
+
+class TemperatureRuntimeController:
+    def __init__(self, machine: TemperatureRunStateMachine | None = None) -> None:
+        self._machine = machine or TemperatureRunStateMachine()
+
+    def start(
+        self,
+        *,
+        mode: TemperatureRuntimeMode,
+        active_city_keys: list[str],
+        now: datetime,
+        run_id: str | None = None,
+    ) -> tuple[TemperatureRun, list[StateTransitionRecord]]:
+        run = TemperatureRun(
+            run_id=run_id or f"temperature-{uuid4().hex[:12]}",
+            mode=mode,
+            status=TemperatureRunState.BOOTSTRAPPING,
+            active_city_keys=active_city_keys,
+            started_at=now,
+            updated_at=now,
+        )
+        run, record = self._machine.transition(run, TemperatureRunState.READY, "bootstrap_complete")
+        return run, [record]
+
+    def transition(
+        self,
+        run: TemperatureRun,
+        *,
+        to_state: TemperatureRunState,
+        trigger: str,
+        reason: str | None = None,
+        payload: dict | None = None,
+    ) -> tuple[TemperatureRun, list[StateTransitionRecord]]:
+        updated, record = self._machine.transition(
+            run,
+            to_state,
+            trigger=trigger,
+            reason=reason,
+            payload=payload,
+        )
+        return updated, [record]
+
+
+class TemperaturePaperRuntime:
+    def __init__(
+        self,
+        *,
+        mode: TemperatureRuntimeMode = TemperatureRuntimeMode.PAPER,
+        cycle_service: TemperatureEntryCycleService | None = None,
+        decision_log_store: FileDecisionLogStore | None = None,
+        run_state_store: FileTemperatureRunStateStore | None = None,
+        snapshot_store: FileTemperatureSnapshotStore | None = None,
+        controller: TemperatureRuntimeController | None = None,
+    ) -> None:
+        self._mode = mode
+        self._cycle_service = cycle_service or TemperatureEntryCycleService()
+        self._decision_log_store = decision_log_store
+        self._run_state_store = run_state_store
+        self._snapshot_store = snapshot_store
+        self._controller = controller or TemperatureRuntimeController()
+
+    def start(
+        self,
+        *,
+        active_city_keys: list[str],
+        now: datetime,
+        run_id: str | None = None,
+    ) -> tuple[TemperatureRun, list[StateTransitionRecord]]:
+        run, records = self._controller.start(
+            mode=self._mode,
+            active_city_keys=active_city_keys,
+            now=now,
+            run_id=run_id,
+        )
+        self._persist_run(run, records)
+        return run, records
+
+    def run_entry_cycle(
+        self,
+        *,
+        run: TemperatureRun,
+        event: TemperatureMarketEvent,
+        distribution: TemperatureDistribution,
+        forecast_snapshot: ForecastSnapshot,
+        exposure: TemperatureExposureSnapshot,
+        kill_switch: TemperatureKillSwitchState,
+        pricing: TemperaturePricingConfig,
+        execution: TemperatureExecutionConfig,
+        risk: TemperatureRiskConfig,
+        forecast: TemperatureForecastConfig,
+        now: datetime,
+        fee_rate_bps=None,
+        remaining_t1_cycles: int | None = None,
+    ) -> tuple[TemperatureEntryCycleResult, PricingSnapshot, CycleSummaryRecord]:
+        result = self._cycle_service.evaluate_event(
+            event=event,
+            distribution=distribution,
+            forecast_snapshot=forecast_snapshot,
+            exposure=exposure,
+            kill_switch=kill_switch,
+            pricing=pricing,
+            execution=execution,
+            risk=risk,
+            forecast=forecast,
+            now=now,
+            fee_rate_bps=fee_rate_bps or 0,
+            remaining_t1_cycles=remaining_t1_cycles,
+        )
+        pricing_snapshot = PricingSnapshot(
+            snapshot_id=f"pricing:{event.market_event_id}:{now.isoformat()}",
+            market_event_id=event.market_event_id,
+            city_key=event.city_key,
+            target_date=event.target_date,
+            forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+            distribution_id=distribution.distribution_id,
+            fair_values=result.fair_values,
+            created_at=now,
+        )
+        summary = CycleSummaryRecord(
+            summary_id=f"cycle:{run.run_id}:{event.market_event_id}:{now.isoformat()}",
+            run_id=run.run_id,
+            mode=run.mode,
+            city_key=event.city_key,
+            target_date=event.target_date,
+            market_event_id=event.market_event_id,
+            forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+            distribution_id=distribution.distribution_id,
+            fair_value_count=len(result.fair_values),
+            candidate_count=len(result.candidate_envelopes),
+            risk_approved_count=len(result.risk_batch.approved),
+            intent_count=len(result.execution_intents),
+            planned_candidate_ids=[candidate.candidate_id for candidate in result.planned_candidates],
+            expired_candidate_ids=[candidate.candidate_id for candidate in result.expired_candidates],
+            created_at=now,
+        )
+        self._persist_cycle_artifacts(
+            run=run,
+            result=result,
+            forecast_snapshot=forecast_snapshot,
+            distribution=distribution,
+            pricing_snapshot=pricing_snapshot,
+            cycle_summary=summary,
+        )
+        return result, pricing_snapshot, summary
+
+    def stop(self, run: TemperatureRun) -> tuple[TemperatureRun, list[StateTransitionRecord]]:
+        stopped, records = self._controller.transition(
+            run,
+            to_state=TemperatureRunState.STOPPED,
+            trigger="runtime_stop",
+        )
+        self._persist_run(stopped, records)
+        return stopped, records
+
+    def _persist_run(self, run: TemperatureRun, records: list[StateTransitionRecord]) -> None:
+        if self._run_state_store is None:
+            return
+        self._run_state_store.save_run(run)
+        for record in records:
+            self._run_state_store.append_transition(record)
+
+    def _persist_cycle_artifacts(
+        self,
+        *,
+        run: TemperatureRun,
+        result: TemperatureEntryCycleResult,
+        forecast_snapshot: ForecastSnapshot,
+        distribution: TemperatureDistribution,
+        pricing_snapshot: PricingSnapshot,
+        cycle_summary: CycleSummaryRecord,
+    ) -> None:
+        if self._snapshot_store is not None:
+            self._snapshot_store.save_forecast_snapshot(forecast_snapshot)
+            self._snapshot_store.save_distribution(distribution)
+            self._snapshot_store.save_pricing_snapshot(pricing_snapshot)
+            self._snapshot_store.save_cycle_summary(cycle_summary)
+        if self._decision_log_store is not None:
+            self._append_cycle_decision_logs(
+                run=run,
+                result=result,
+                forecast_snapshot=forecast_snapshot,
+                distribution=distribution,
+                pricing_snapshot=pricing_snapshot,
+            )
+
+    def _append_cycle_decision_logs(
+        self,
+        *,
+        run: TemperatureRun,
+        result: TemperatureEntryCycleResult,
+        forecast_snapshot: ForecastSnapshot,
+        distribution: TemperatureDistribution,
+        pricing_snapshot: PricingSnapshot,
+    ) -> None:
+        for intent in result.execution_intents:
+            candidate = next(
+                (
+                    planned
+                    for planned in result.planned_candidates
+                    if planned.candidate_id == intent.candidate_id
+                ),
+                None,
+            )
+            if candidate is None:
+                candidate = next(
+                    (
+                        expired
+                        for expired in result.expired_candidates
+                        if expired.candidate_id == intent.candidate_id
+                    ),
+                    None,
+                )
+            if candidate is None or intent.candidate_id is None:
+                continue
+            record = build_decision_log_record(
+                run_id=run.run_id,
+                entity_type="candidate",
+                entity_id=intent.candidate_id,
+                city_key=candidate.city_key,
+                target_date=candidate.target_date,
+                token_id=candidate.token_id,
+                decision_type="entry_cycle",
+                inputs={
+                    "forecast_snapshot_id": forecast_snapshot.forecast_snapshot_id,
+                    "distribution_id": distribution.distribution_id,
+                    "pricing_snapshot_id": pricing_snapshot.snapshot_id,
+                    "market_price": str(candidate.market_price),
+                    "fair_value": str(candidate.fair_value),
+                    "ev_net": str(candidate.ev_net),
+                },
+                outputs={
+                    "intent_action": intent.action.value,
+                    "intent_reason": intent.reason,
+                    "intent_price": str(intent.price) if intent.price is not None else None,
+                    "intent_size": str(intent.size),
+                },
+                reasons=[intent.reason],
+                state_before={"state": TemperatureRunState.READY.value, "candidate_state": "risk_approved"},
+                state_after={"candidate_state": candidate.state.value},
+                created_at=pricing_snapshot.created_at,
+            )
+            self._decision_log_store.append(record)
+
+
+class TemperatureLiveRuntime(TemperaturePaperRuntime):
+    def __init__(
+        self,
+        *,
+        cycle_service: TemperatureEntryCycleService | None = None,
+        decision_log_store: FileDecisionLogStore | None = None,
+        run_state_store: FileTemperatureRunStateStore | None = None,
+        snapshot_store: FileTemperatureSnapshotStore | None = None,
+        controller: TemperatureRuntimeController | None = None,
+    ) -> None:
+        super().__init__(
+            mode=TemperatureRuntimeMode.LIVE,
+            cycle_service=cycle_service,
+            decision_log_store=decision_log_store,
+            run_state_store=run_state_store,
+            snapshot_store=snapshot_store,
+            controller=controller,
+        )

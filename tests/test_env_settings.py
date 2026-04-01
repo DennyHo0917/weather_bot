@@ -27,3 +27,20 @@ def test_env_settings_parse_single_file_weather_fields() -> None:
     assert settings.polymarket_automation_enabled is True
     assert settings.polymarket_automation_mode == "live_execute"
     assert settings.polymarket_builder_api_key == "builder-key"
+
+
+def test_env_settings_parse_temperature_runtime_fields() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="London, Shanghai, London",
+        polymarket_temperature_local_start_time="7:30",
+        polymarket_temperature_forecast_providers="open_meteo, noaa_gfs, icon, open_meteo",
+        polymarket_temperature_session_step_count=5,
+        polymarket_temperature_calibration_table_json=".runtime/temperature/calibration.json",
+    )
+
+    assert settings.polymarket_temperature_target_city_names == ["London", "Shanghai"]
+    assert settings.polymarket_temperature_local_start_time_value == time(hour=7, minute=30)
+    assert settings.polymarket_temperature_forecast_provider_ids == ["open_meteo", "noaa_gfs", "icon"]
+    assert settings.polymarket_temperature_session_step_count == 5
+    assert settings.polymarket_temperature_calibration_table_path is not None
+    assert settings.polymarket_temperature_calibration_table_path.name == "calibration.json"

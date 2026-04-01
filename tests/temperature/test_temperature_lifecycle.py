@@ -1,0 +1,173 @@
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from pm_path_arb.common.types import Side
+from pm_path_arb.temperature.config import TemperatureExecutionConfig
+from pm_path_arb.temperature.execution import (
+    TemperatureExecutionPlanner,
+    TemperatureOrderLifecycleService,
+    TemperaturePositionLifecycleService,
+)
+from pm_path_arb.temperature.models.decisions import ExecutionIntent
+from pm_path_arb.temperature.models.markets import TemperatureBucketMarket
+from pm_path_arb.temperature.models.positions import PositionThesis
+from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
+from pm_path_arb.temperature.types import (
+    ExecutionIntentAction,
+    PositionState,
+    ResolutionState,
+    TemperatureBucketShape,
+    TemperatureOrderState,
+)
+
+
+def _bucket(*, best_bid: str = "0.20", best_ask: str = "0.24") -> TemperatureBucketMarket:
+    return TemperatureBucketMarket(
+        bucket_market_id="bucket-1",
+        token_id="token-1",
+        condition_id="condition-1",
+        raw_label="21C",
+        bucket_label="21C",
+        bucket_shape=TemperatureBucketShape.EXACT,
+        lower_bound_c=Decimal("21"),
+        upper_bound_c=Decimal("21"),
+        best_bid=Decimal(best_bid),
+        best_ask=Decimal(best_ask),
+        tick_size=Decimal("0.01"),
+        min_order_size=Decimal("1"),
+    )
+
+
+def _fair_value(*, entry_target: str = "0.23", exit_target: str = "0.56", ev_net_exit: str = "0.03") -> BucketFairValue:
+    return BucketFairValue(
+        pricing_id="pricing-1",
+        token_id="token-1",
+        bucket_probability=Decimal("0.40"),
+        fair_value=Decimal("0.40"),
+        entry_price_target=Decimal(entry_target),
+        exit_price_target=Decimal(exit_target),
+        ev_net_entry=Decimal("0.08"),
+        ev_net_exit=Decimal(ev_net_exit),
+        explanation=PricingExplanation(
+            provider_ids=["open_meteo", "noaa_gfs", "icon"],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0.01"),
+            stale_penalty=Decimal("0"),
+            entry_price_assumption=Decimal("0.21"),
+            exit_price_assumption=Decimal("0.55"),
+        ),
+    )
+
+
+def _position(*, exit_required: bool = False, status: PositionState = PositionState.OPEN) -> PositionThesis:
+    now = datetime.now(UTC)
+    return PositionThesis(
+        position_id="pos:token-1",
+        token_id="token-1",
+        status=status,
+        resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+        entry_fair_value=Decimal("0.40"),
+        latest_fair_value=Decimal("0.42"),
+        entry_distribution_id="dist-entry",
+        latest_distribution_id="dist-latest",
+        entry_price=Decimal("0.21"),
+        current_price=Decimal("0.23"),
+        open_size=Decimal("10"),
+        exit_required=exit_required,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def test_build_exit_intent_creates_passive_sell_quote() -> None:
+    planner = TemperatureExecutionPlanner()
+
+    intent = planner.build_exit_intent(
+        position=_position(exit_required=True),
+        bucket=_bucket(best_bid="0.55", best_ask="0.60"),
+        fair_value=_fair_value(exit_target="0.56", ev_net_exit="0.02"),
+        execution=TemperatureExecutionConfig(),
+        now=datetime.now(UTC),
+    )
+
+    assert intent.action is ExecutionIntentAction.EXIT
+    assert intent.side is Side.SELL
+    assert intent.price == Decimal("0.59")
+    assert intent.size == Decimal("10")
+
+
+def test_build_exit_intent_holds_when_hold_is_preferred() -> None:
+    planner = TemperatureExecutionPlanner()
+
+    intent = planner.build_exit_intent(
+        position=_position(exit_required=False),
+        bucket=_bucket(best_bid="0.55", best_ask="0.60"),
+        fair_value=_fair_value(exit_target="0.56", ev_net_exit="-0.01"),
+        execution=TemperatureExecutionConfig(),
+        now=datetime.now(UTC),
+    )
+
+    assert intent.action is ExecutionIntentAction.HOLD
+    assert intent.reason == "hold_preferred"
+
+
+def test_order_lifecycle_and_entry_fill_open_position() -> None:
+    now = datetime.now(UTC)
+    order_service = TemperatureOrderLifecycleService()
+    position_service = TemperaturePositionLifecycleService()
+    intent = ExecutionIntent(
+        intent_id="cand-1:create",
+        action=ExecutionIntentAction.CREATE,
+        token_id="token-1",
+        side=Side.BUY,
+        candidate_id="cand-1",
+        price=Decimal("0.21"),
+        size=Decimal("10"),
+        reason="risk_approved_entry",
+        created_at=now,
+    )
+
+    planned = order_service.create_order_from_intent(intent=intent, pricing_id="pricing-1", now=now)
+    submitting = order_service.begin_submission(planned.order)
+    resting = order_service.acknowledge_resting(submitting.order)
+    filled = order_service.apply_fill(order=resting.order, fill_size=Decimal("10"), filled_at=now)
+    position = position_service.record_entry_fill(
+        order=filled.order,
+        fill_size=Decimal("10"),
+        fill_price=Decimal("0.21"),
+        fair_value=_fair_value(),
+        distribution_id="dist-1",
+        now=now,
+    )
+
+    assert filled.order.status is TemperatureOrderState.FILLED
+    assert position.position.status is PositionState.OPEN
+    assert position.position.open_size == Decimal("10")
+    assert position.position.entry_price == Decimal("0.21")
+
+
+def test_exit_lifecycle_reduces_and_closes_position() -> None:
+    now = datetime.now(UTC)
+    position_service = TemperaturePositionLifecycleService()
+    reducing = position_service.mark_exit_live(position=_position(exit_required=True))
+    closed = position_service.record_exit_fill(
+        position=reducing.position,
+        fill_size=Decimal("10"),
+        fill_price=Decimal("0.59"),
+        fair_value=_fair_value(exit_target="0.56"),
+        distribution_id="dist-2",
+        now=now,
+    )
+
+    assert reducing.position.status is PositionState.REDUCING
+    assert closed.position.status is PositionState.CLOSED
+    assert closed.position.open_size == Decimal("0")
+
+
+def test_cancel_exit_returns_position_to_open() -> None:
+    now = datetime.now(UTC)
+    position_service = TemperaturePositionLifecycleService()
+    reducing = position_service.mark_exit_live(position=_position(exit_required=True))
+    reopened = position_service.cancel_exit(position=reducing.position, now=now)
+
+    assert reopened.position.status is PositionState.OPEN

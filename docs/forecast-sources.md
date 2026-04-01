@@ -27,14 +27,14 @@ The phase-1 implementation freezes provider status as follows:
 | `open_meteo` | enabled | yes | required primary |
 | `noaa_gfs` | enabled | yes | required primary |
 | `icon` | enabled | yes | required primary |
-| `ecmwf` | supported_optional | yes | enable only with licensed access |
-| `tomorrow_io` | supported_optional | yes | enable only with stable credentials |
-| `openweather` | supported_optional | yes | lower-priority optional |
-| `accuweather` | supported_optional | yes | lower-priority optional |
-| `tropical_tidbits` | reference_only | no | no live quorum use |
-| `windy` | reference_only | no | no live quorum use |
-| `climate_reanalyzer` | reference_only | no | no live quorum use |
-| `noaa_cdo` | calibration_only | no | historical calibration only |
+| `ecmwf` | enabled_optional | yes | implemented through official Open-Meteo ECMWF endpoint |
+| `tomorrow_io` | credential_gated | yes | implemented; returns disabled records when API key is missing |
+| `openweather` | credential_gated | yes | implemented; returns disabled records when API key is missing |
+| `accuweather` | credential_gated | yes | implemented; returns disabled records when API key is missing |
+| `tropical_tidbits` | reference_only | no | implemented as audit/reference adapter, not a trading quorum input |
+| `windy` | reference_only | no | implemented as audit/reference adapter, not a trading quorum input |
+| `climate_reanalyzer` | reference_only | no | implemented as audit/reference adapter, not a trading quorum input |
+| `noaa_cdo` | calibration_only | no | implemented as calibration metadata adapter plus table-loader support |
 
 ## Primary Machine-Readable Forecast Sources
 
@@ -135,6 +135,8 @@ This source is not the main same-day edge source, but it is important for calibr
 - providers missing city/day support must fail explicitly,
 - quota or credential failure must be visible in logs and health summaries,
 - reference-only sources must not count toward live quorum unless promoted intentionally.
+- credential-gated primary providers may emit `disabled` records when credentials are absent; the pipeline must treat this as visible degraded coverage, not as silent success.
+- calibration-only sources may appear in forecast snapshots for auditability without contributing same-day directional signal.
 
 ## Ensemble Rules
 

@@ -51,6 +51,7 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
     soft_staleness_minutes: int = 90
     max_staleness_minutes: int = 180
     max_disagreement_c: Decimal = Decimal("2.5")
+    calibration_table_json: Path | None = None
 
     @model_validator(mode="after")
     def validate_forecast(self) -> Self:
@@ -58,10 +59,15 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
         unknown = [provider for provider in self.providers if provider not in supported]
         if unknown:
             raise ConfigurationError(f"unsupported forecast providers: {unknown}")
+        enabled_primary_count = sum(
+            1 for provider in self.providers if provider in SUPPORTED_PRIMARY_PROVIDERS
+        )
         if self.min_quorum < 1:
             raise ConfigurationError("forecast min_quorum must be >= 1")
-        if self.min_quorum > len(self.providers):
-            raise ConfigurationError("forecast min_quorum cannot exceed enabled provider count")
+        if self.min_quorum > enabled_primary_count:
+            raise ConfigurationError(
+                "forecast min_quorum cannot exceed enabled primary provider count"
+            )
         if self.soft_staleness_minutes >= self.max_staleness_minutes:
             raise ConfigurationError("soft staleness must be lower than hard staleness")
         return self
@@ -159,6 +165,7 @@ def load_temperature_strategy_config(
             soft_staleness_minutes=settings.polymarket_temperature_forecast_soft_staleness_minutes,
             max_staleness_minutes=settings.polymarket_temperature_forecast_max_staleness_minutes,
             max_disagreement_c=settings.polymarket_temperature_forecast_max_disagreement_c,
+            calibration_table_json=settings.polymarket_temperature_calibration_table_path,
         ),
         pricing=TemperaturePricingConfig(
             entry_ev_threshold=settings.polymarket_temperature_entry_ev_threshold,

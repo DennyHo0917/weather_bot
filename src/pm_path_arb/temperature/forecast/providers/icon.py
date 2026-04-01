@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from pm_path_arb.common.errors import ExternalApiUnavailableError
+import httpx
+
 from pm_path_arb.temperature.forecast.base import ForecastRequest
+from pm_path_arb.temperature.forecast.providers._open_meteo import OpenMeteoForecastApiClient
 from pm_path_arb.temperature.models.forecasts import ProviderForecast
 from pm_path_arb.temperature.types import ProviderKind
 
@@ -10,7 +12,14 @@ class IconForecastProvider:
     provider_id = "icon"
     provider_kind = ProviderKind.PRIMARY
 
-    def fetch(self, request: ForecastRequest) -> ProviderForecast:
-        raise ExternalApiUnavailableError(
-            f"{self.provider_id} adapter is not implemented yet for {request.city_key}"
+    def __init__(self, *, http_client: httpx.Client | None = None) -> None:
+        self._client = OpenMeteoForecastApiClient(
+            endpoint_path="/v1/dwd-icon",
+            provider_id=self.provider_id,
+            provider_name="DWD ICON",
+            provider_kind=self.provider_kind,
+            http_client=http_client,
         )
+
+    def fetch(self, request: ForecastRequest) -> ProviderForecast:
+        return self._client.fetch(request)

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import Field
 
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
+from pm_path_arb.temperature.models.pricing import BucketFairValue
 from pm_path_arb.temperature.types import TemperatureRunState, TemperatureRuntimeMode
 
 
@@ -16,3 +17,31 @@ class TemperatureRun(TemperatureBaseModel):
     started_at: datetime
     updated_at: datetime
 
+
+class PricingSnapshot(TemperatureBaseModel):
+    snapshot_id: str
+    market_event_id: str
+    city_key: str
+    target_date: date
+    forecast_snapshot_id: str
+    distribution_id: str
+    fair_values: list[BucketFairValue] = Field(default_factory=list)
+    created_at: datetime
+
+
+class CycleSummaryRecord(TemperatureBaseModel):
+    summary_id: str
+    run_id: str
+    mode: TemperatureRuntimeMode
+    city_key: str
+    target_date: date
+    market_event_id: str
+    forecast_snapshot_id: str
+    distribution_id: str
+    fair_value_count: int = 0
+    candidate_count: int = 0
+    risk_approved_count: int = 0
+    intent_count: int = 0
+    planned_candidate_ids: list[str] = Field(default_factory=list)
+    expired_candidate_ids: list[str] = Field(default_factory=list)
+    created_at: datetime

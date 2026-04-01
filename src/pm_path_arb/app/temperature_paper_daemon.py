@@ -1,0 +1,451 @@
+from __future__ import annotations
+
+import json
+import random
+import threading
+from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from typing import Protocol
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+from pm_path_arb.app.bootstrap import BootstrapContext
+from pm_path_arb.app.live_runtime import LiveRuntimeController
+from pm_path_arb.app.temperature_paper_stack import TemperaturePaperStack, build_temperature_paper_stack
+from pm_path_arb.common.errors import ConfigurationError, CycleStopRequestedError, IllegalStateTransitionError
+from pm_path_arb.common.time import utc_now
+from pm_path_arb.common.types import SystemRunState
+from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
+from pm_path_arb.temperature.risk import TemperatureExposureSnapshot
+
+
+def _write_json(path: Path, payload: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+
+
+class TemperaturePaperCycleReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cycle_number: int
+    started_at: str
+    finished_at: str
+    step_count: int
+    requested_city_count: int
+    resolved_city_count: int
+    eligible_event_count: int
+    rejected_event_count: int
+    session_run_id: str | None = None
+    city_results: list[TemperatureAutomationCityResult] = Field(default_factory=list)
+    reconciliation_healthy: bool | None = None
+    reconciliation_actions: list[str] = Field(default_factory=list)
+    reconciliation_mismatch_count: int = 0
+    warnings: list[str] = Field(default_factory=list)
+
+
+class TemperaturePaperDaemonReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    final_status: str
+    stop_reason: str | None = None
+    cycle_count: int
+    cycles: list[TemperaturePaperCycleReport]
+    errors: list[str]
+    started_at: str
+    finished_at: str
+    transition_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class TemperaturePaperDaemonConfig:
+    enabled: bool
+    cycle_interval_seconds: int
+    cycle_jitter_seconds: int
+    failure_backoff_seconds: int
+    failure_backoff_max_seconds: int
+    max_consecutive_failures: int
+    step_count: int
+
+
+class TemperaturePaperCycleRunner(Protocol):
+    @property
+    def config(self) -> TemperaturePaperDaemonConfig: ...
+
+    def stop_reason(self) -> str | None: ...
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport: ...
+
+
+class EnvDrivenTemperaturePaperCycleRunner:
+    def __init__(
+        self,
+        context: BootstrapContext,
+        *,
+        stop_requested=None,
+        stack: TemperaturePaperStack | None = None,
+    ) -> None:
+        self._context = context
+        self._stop_requested = stop_requested or (lambda: False)
+        self._stack = stack or build_temperature_paper_stack(context)
+        self._ledger = PaperExecutionLedger()
+        self._exposure = TemperatureExposureSnapshot()
+        if self._stack.strategy_config.universe.target_cities == []:
+            raise ConfigurationError("temperature strategy requires at least one target city")
+        self._config = TemperaturePaperDaemonConfig(
+            enabled=context.env_settings.polymarket_automation_enabled,
+            cycle_interval_seconds=max(self._stack.strategy_config.execution.t1_seconds, 1),
+            cycle_jitter_seconds=max(context.env_settings.polymarket_automation_cycle_jitter_seconds, 0),
+            failure_backoff_seconds=max(context.env_settings.polymarket_automation_failure_backoff_seconds, 0),
+            failure_backoff_max_seconds=max(
+                context.env_settings.polymarket_automation_failure_backoff_max_seconds,
+                0,
+            ),
+            max_consecutive_failures=max(
+                context.env_settings.polymarket_automation_max_consecutive_failures,
+                1,
+            ),
+            step_count=1,
+        )
+
+    @property
+    def config(self) -> TemperaturePaperDaemonConfig:
+        return self._config
+
+    def stop_reason(self) -> str | None:
+        if self._stop_requested():
+            return "manual_stop"
+        if self._kill_switch_active():
+            return "kill_switch_active"
+        return None
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        self._raise_if_stopping("cycle bootstrap")
+        started_at = utc_now()
+        result = self._stack.automation_service.run_once(
+            strategy_config=self._stack.strategy_config,
+            now=started_at,
+            step_count=self._config.step_count,
+            run_id=f"temperature-daemon-{cycle_number}",
+            export_replay_dataset=True,
+            initial_ledger=self._ledger,
+            initial_exposure=self._exposure,
+        )
+        if result.session_result is not None:
+            self._ledger = result.session_result.batch_result.ledger.model_copy(deep=True)
+            self._exposure = result.session_result.batch_result.exposure.model_copy(deep=True)
+        finished_at = utc_now()
+        warnings = [
+            warning
+            for city_result in result.city_results
+            for warning in city_result.warnings
+        ]
+        return TemperaturePaperCycleReport(
+            cycle_number=cycle_number,
+            started_at=started_at.isoformat(),
+            finished_at=finished_at.isoformat(),
+            step_count=self._config.step_count,
+            requested_city_count=len(self._stack.strategy_config.universe.target_cities),
+            resolved_city_count=sum(1 for city_result in result.city_results if city_result.status == "resolved"),
+            eligible_event_count=result.eligible_event_count,
+            rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
+            session_run_id=result.run.run_id if result.run is not None else None,
+            city_results=result.city_results,
+            warnings=warnings,
+        )
+
+    def _kill_switch_active(self) -> bool:
+        kill_switch_path = self._stack.strategy_config.runtime.kill_switch_file
+        return bool(kill_switch_path and kill_switch_path.exists())
+
+    def _raise_if_stopping(self, phase: str) -> None:
+        if self._stop_requested():
+            raise CycleStopRequestedError(f"cycle stop requested during {phase}")
+
+
+class TemperaturePaperDaemonService:
+    def __init__(
+        self,
+        *,
+        cycle_runner: TemperaturePaperCycleRunner,
+        runtime_controller: LiveRuntimeController | None = None,
+        logger=None,
+        stop_event: threading.Event | None = None,
+        random_source: random.Random | None = None,
+        report_path: Path | None = None,
+        heartbeat_path: Path | None = None,
+    ) -> None:
+        self._cycle_runner = cycle_runner
+        self._runtime_controller = runtime_controller or LiveRuntimeController()
+        self._logger = logger
+        self._stop_event = stop_event or threading.Event()
+        self._random = random_source or random.Random()
+        self._stop_reason: str | None = None
+        self._report_path = report_path
+        self._heartbeat_path = heartbeat_path
+
+    def request_stop(self, reason: str = "manual_stop") -> None:
+        self._stop_reason = reason
+        self._stop_event.set()
+
+    def run(self, *, max_cycles: int | None = None) -> TemperaturePaperDaemonReport:
+        started_at = utc_now()
+        system_run, transition_records = self._runtime_controller.start()
+        cycles: list[TemperaturePaperCycleReport] = []
+        errors: list[str] = []
+        consecutive_failures = 0
+        override_wait_seconds: int | None = None
+
+        while not self._stop_event.is_set():
+            if max_cycles is not None and len(cycles) >= max_cycles:
+                self.request_stop("max_cycles_reached")
+                break
+
+            external_stop_reason = self._cycle_runner.stop_reason()
+            if external_stop_reason is not None:
+                self.request_stop(external_stop_reason)
+                break
+
+            self._write_heartbeat(
+                run_id=str(system_run.run_id),
+                status=system_run.status.value,
+                cycles=cycles,
+                errors=errors,
+                phase="cycle_started",
+                active_cycle_number=len(cycles) + 1,
+            )
+            try:
+                cycle_report = self._cycle_runner.run_cycle(len(cycles) + 1)
+                cycles.append(cycle_report)
+                consecutive_failures = 0
+                override_wait_seconds = None
+                if self._logger is not None:
+                    self._logger.info(
+                        "temperature paper daemon cycle completed",
+                        extra={
+                            "cycle_number": cycle_report.cycle_number,
+                            "eligible_event_count": cycle_report.eligible_event_count,
+                            "resolved_city_count": cycle_report.resolved_city_count,
+                        },
+                    )
+                if system_run.status in {SystemRunState.DEGRADED, SystemRunState.PAUSED}:
+                    system_run, recovered = self._runtime_controller.transition(
+                        system_run,
+                        SystemRunState.READY,
+                        trigger="cycle_recovered",
+                    )
+                    transition_records.extend(recovered)
+                self._write_heartbeat(
+                    run_id=str(system_run.run_id),
+                    status=system_run.status.value,
+                    cycles=cycles,
+                    errors=errors,
+                    phase="cycle_completed",
+                )
+                if max_cycles is not None and len(cycles) >= max_cycles:
+                    self.request_stop("max_cycles_reached")
+                    break
+            except IllegalStateTransitionError as exc:
+                system_run, emergency_records = self._runtime_controller.handle_illegal_transition(
+                    system_run,
+                    exc,
+                    trigger="illegal_transition",
+                    payload={"source": "temperature_paper_daemon"},
+                )
+                transition_records.extend(emergency_records)
+                errors.append(f"{type(exc).__name__}: {exc}")
+                self._stop_reason = "illegal_transition"
+                self._write_heartbeat(
+                    run_id=str(system_run.run_id),
+                    status=system_run.status.value,
+                    cycles=cycles,
+                    errors=errors,
+                    phase="illegal_transition",
+                    active_cycle_number=len(cycles) + 1,
+                )
+                break
+            except CycleStopRequestedError:
+                if self._stop_reason is None:
+                    self._stop_reason = "manual_stop"
+                self._write_heartbeat(
+                    run_id=str(system_run.run_id),
+                    status=system_run.status.value,
+                    cycles=cycles,
+                    errors=errors,
+                    phase="cycle_interrupted",
+                    active_cycle_number=len(cycles) + 1,
+                )
+                break
+            except Exception as exc:  # pragma: no cover
+                errors.append(f"{type(exc).__name__}: {exc}")
+                consecutive_failures += 1
+                override_wait_seconds = self._retry_wait_seconds_for(exc, consecutive_failures)
+                if self._logger is not None:
+                    self._logger.exception("temperature paper daemon cycle failed")
+                if system_run.status == SystemRunState.READY:
+                    system_run, degraded = self._runtime_controller.transition(
+                        system_run,
+                        SystemRunState.DEGRADED,
+                        trigger="cycle_failed",
+                        reason=type(exc).__name__,
+                        payload={"error": str(exc)},
+                    )
+                    transition_records.extend(degraded)
+                if (
+                    consecutive_failures >= self._cycle_runner.config.max_consecutive_failures
+                    and system_run.status in {SystemRunState.READY, SystemRunState.DEGRADED}
+                ):
+                    system_run, paused = self._runtime_controller.transition(
+                        system_run,
+                        SystemRunState.PAUSED,
+                        trigger="consecutive_failures_exceeded",
+                        reason=type(exc).__name__,
+                        payload={
+                            "error": str(exc),
+                            "consecutive_failures": consecutive_failures,
+                        },
+                    )
+                    transition_records.extend(paused)
+                self._write_heartbeat(
+                    run_id=str(system_run.run_id),
+                    status=system_run.status.value,
+                    cycles=cycles,
+                    errors=errors,
+                    phase="cycle_failed",
+                    active_cycle_number=len(cycles) + 1,
+                )
+
+            wait_seconds = self._next_wait_seconds(backoff_override_seconds=override_wait_seconds)
+            if wait_seconds > 0 and self._stop_event.wait(wait_seconds):
+                if self._stop_reason is None:
+                    self._stop_reason = "manual_stop"
+                break
+
+        system_run, stop_records = self._runtime_controller.graceful_stop(
+            system_run,
+            trigger=self._stop_reason or "daemon_stop",
+        )
+        transition_records.extend(stop_records)
+        finished_at = utc_now()
+        report = TemperaturePaperDaemonReport(
+            run_id=str(system_run.run_id),
+            final_status=system_run.status.value,
+            stop_reason=self._stop_reason,
+            cycle_count=len(cycles),
+            cycles=cycles,
+            errors=errors,
+            started_at=started_at.isoformat(),
+            finished_at=finished_at.isoformat(),
+            transition_count=len(transition_records),
+        )
+        if self._report_path is not None:
+            _write_json(self._report_path, report.model_dump(mode="json"))
+        self._write_heartbeat(
+            run_id=report.run_id,
+            status=report.final_status,
+            cycles=cycles,
+            errors=errors,
+            final=True,
+            stop_reason=report.stop_reason,
+            phase="stopped",
+        )
+        return report
+
+    def _write_heartbeat(
+        self,
+        *,
+        run_id: str,
+        status: str,
+        cycles: list[TemperaturePaperCycleReport],
+        errors: list[str],
+        final: bool = False,
+        stop_reason: str | None = None,
+        phase: str | None = None,
+        active_cycle_number: int | None = None,
+    ) -> None:
+        if self._heartbeat_path is None:
+            return
+        last_cycle = cycles[-1].model_dump(mode="json") if cycles else None
+        _write_json(
+            self._heartbeat_path,
+            {
+                "run_id": run_id,
+                "status": status,
+                "stop_reason": stop_reason,
+                "cycle_count": len(cycles),
+                "error_count": len(errors),
+                "errors": errors[-10:],
+                "last_cycle": last_cycle,
+                "final": final,
+                "phase": phase,
+                "active_cycle_number": active_cycle_number,
+                "updated_at": utc_now().isoformat(),
+            },
+        )
+
+    def _next_wait_seconds(self, *, backoff_override_seconds: int | None = None) -> int:
+        if backoff_override_seconds is not None:
+            return max(backoff_override_seconds, 0)
+        interval = max(self._cycle_runner.config.cycle_interval_seconds, 0)
+        jitter_max = max(self._cycle_runner.config.cycle_jitter_seconds, 0)
+        if jitter_max <= 0:
+            return interval
+        return interval + self._random.randint(0, jitter_max)
+
+    def _retry_wait_seconds_for(self, exc: Exception, consecutive_failures: int) -> int:
+        base = max(self._cycle_runner.config.failure_backoff_seconds, 0)
+        maximum = max(self._cycle_runner.config.failure_backoff_max_seconds, base)
+        retry_after = self._retry_after_seconds(exc)
+        if retry_after is not None:
+            return min(max(retry_after, base), maximum)
+        if base <= 0:
+            return 0
+        exponent = max(consecutive_failures - 1, 0)
+        return min(base * (2**exponent), maximum)
+
+    @staticmethod
+    def _retry_after_seconds(exc: Exception) -> int | None:
+        if not isinstance(exc, httpx.HTTPStatusError):
+            return None
+        header = exc.response.headers.get("Retry-After")
+        if header is None:
+            return None
+        value = header.strip()
+        if not value:
+            return None
+        if value.isdigit():
+            return max(int(value), 0)
+        try:
+            target = parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError):
+            return None
+        return max(int((target - utc_now()).total_seconds()), 0)
+
+
+def build_env_temperature_paper_daemon(context: BootstrapContext) -> TemperaturePaperDaemonService:
+    stop_event = threading.Event()
+    runner = EnvDrivenTemperaturePaperCycleRunner(context, stop_requested=stop_event.is_set)
+    if not runner.config.enabled:
+        raise ConfigurationError("POLYMARKET_AUTOMATION_ENABLED must be true to start the temperature daemon")
+    return TemperaturePaperDaemonService(
+        cycle_runner=runner,
+        logger=context.logger,
+        stop_event=stop_event,
+        report_path=(
+            Path(context.env_settings.polymarket_automation_report_json)
+            if context.env_settings.polymarket_automation_report_json
+            else None
+        ),
+        heartbeat_path=(
+            Path(context.env_settings.polymarket_automation_heartbeat_json)
+            if context.env_settings.polymarket_automation_heartbeat_json
+            else None
+        ),
+    )
+
+
+def daemon_report_json(report: TemperaturePaperDaemonReport) -> str:
+    return json.dumps(report.model_dump(mode="json"), indent=2, default=str)

@@ -8,6 +8,18 @@ This directory defines the rewrite contract for the temperature-only Polymarket 
 - Scope: temperature markets only
 - Repository strategy: reuse the current repo and existing Polymarket adapters
 - Implementation strategy: keep the old `weather/*` implementation frozen, build the new system in parallel
+- Current runtime status:
+  - paper session entry: available
+  - paper daemon entry: available
+  - live execution gateway: available
+  - live one-shot runtime: available
+  - live daemon entry: available
+  - live order/portfolio reconciliation loop: available
+  - live daemon settlement watcher: available
+  - live position resolution-state feedback after redeem: available
+  - full documented forecast source matrix: available
+  - calibration-table loader: available
+  - replay/backtest tuning utility: available
 
 ## Onboarding Path
 
@@ -48,6 +60,23 @@ An engineer joining the project should read the documents in this order:
 - `source-tree.md` defines the target repository layout for the rewrite.
 - `config-contract.md` defines which knobs live in `.env` and which remain code constants.
 
+## Current Code Entrypoints
+
+- Paper one-shot:
+  - `scripts/run_temperature_paper.py`
+- Paper daemon:
+  - `scripts/run_temperature_paper_daemon.py`
+- Live one-shot:
+  - `scripts/run_temperature_live.py`
+- Live daemon:
+  - `scripts/run_temperature_live_daemon.py`
+- Replay/backtest tuning:
+  - `scripts/run_temperature_tuning.py`
+- Live execution adapter layer:
+  - `src/pm_path_arb/temperature/execution/live.py`
+
+These replace the old assumption that `scripts/run_live*.py` are the main rewrite entrypoints. Those older scripts still target the frozen legacy weather stack.
+
 ## Decisions Already Fixed
 
 - Only trade temperature markets.
@@ -65,8 +94,8 @@ An engineer joining the project should read the documents in this order:
 
 ## Current Open Items
 
-These are no longer blockers for core implementation, but they still need tuning or operational confirmation before production rollout.
+These are no longer implementation gaps. They are operating and rollout tasks.
 
-- Confirm which optional paid providers are actually licensed and enabled in the first live deployment.
-- Replace phase-1 default calibration fallback with historical calibration tables once datasets are ready.
-- Tune EV thresholds and risk caps with replay/backtest evidence before live capital is increased.
+- Confirm which credential-gated providers are actually licensed and enabled in the first live deployment.
+- Populate city/month calibration tables with enough resolved observations to replace the empty fallback in production.
+- Tune EV thresholds and risk caps with real replay/backtest evidence before live capital is increased.

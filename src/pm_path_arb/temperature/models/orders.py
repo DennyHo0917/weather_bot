@@ -16,8 +16,11 @@ class TemperatureOrder(TemperatureBaseModel):
     token_id: str
     side: Side
     status: TemperatureOrderState = TemperatureOrderState.PLANNED
+    intent_id: str | None = None
     candidate_id: str | None = None
     position_id: str | None = None
+    pricing_id: str | None = None
+    rationale: str | None = None
     price: Decimal
     original_size: Decimal
     open_size: Decimal
@@ -32,4 +35,3 @@ class TemperatureOrder(TemperatureBaseModel):
         if self.open_size > self.original_size:
             raise ValueError("open_size cannot exceed original_size")
         return self
-

@@ -171,6 +171,23 @@ Invariants:
 - the probability sum must equal `1.0 +/- 1e-6`,
 - no keys may exist outside `[support_min_c, support_max_c]`.
 
+## `TemperatureRun`
+
+- `run_id`
+  - `string`
+- `mode`
+  - `enum`
+  - `backtest`, `replay`, `paper`, `live`
+- `status`
+  - `enum`
+  - as defined in `state-machines.md`
+- `active_city_keys`
+  - `string[]`
+- `started_at`
+  - `timestamp_utc`
+- `updated_at`
+  - `timestamp_utc`
+
 ## `BucketFairValue`
 
 - `pricing_id`
@@ -225,6 +242,47 @@ Invariants:
   - `pending`, `approved`, `rejected`
 - `decision_reason`
   - `string`
+
+## `TemperatureOrder`
+
+- `order_id`
+  - `string`
+- `token_id`
+  - `string`
+- `side`
+  - `enum`
+  - `BUY`, `SELL`
+- `status`
+  - `enum`
+  - as defined in `state-machines.md`
+- `intent_id`
+  - `string | null`
+- `candidate_id`
+  - `string | null`
+- `position_id`
+  - `string | null`
+- `pricing_id`
+  - `string | null`
+- `rationale`
+  - `string | null`
+- `price`
+  - `money_usd`
+- `original_size`
+  - decimal shares
+- `open_size`
+  - decimal shares
+- `repricing_count`
+  - integer
+- `created_at`
+  - `timestamp_utc`
+- `updated_at`
+  - `timestamp_utc`
+
+Invariants:
+
+- every order must reference at least one of `candidate_id` or `position_id`,
+- `open_size <= original_size`,
+- `resting` and `partial_fill` orders must carry `pricing_id` and `rationale`.
 
 ## `ExecutionIntent`
 
@@ -285,6 +343,168 @@ Invariants:
   - decimal shares
 - `exit_required`
   - `bool`
+
+## `OrderJournalRecord`
+
+- `journal_id`
+  - `string`
+- `order_id`
+  - `string`
+- `token_id`
+  - `string`
+- `side`
+  - `enum`
+  - `BUY`, `SELL`
+- `status`
+  - `enum`
+  - as defined in `state-machines.md`
+- `intent_id`
+  - `string | null`
+- `candidate_id`
+  - `string | null`
+- `position_id`
+  - `string | null`
+- `pricing_id`
+  - `string | null`
+- `rationale`
+  - `string | null`
+- `price`
+  - `money_usd`
+- `original_size`
+  - decimal shares
+- `open_size`
+  - decimal shares
+- `repricing_count`
+  - integer
+- `trigger`
+  - `string | null`
+- `from_state`
+  - `string | null`
+- `to_state`
+  - `string | null`
+- `reason`
+  - `string | null`
+- `payload`
+  - JSON object
+- `created_at`
+  - `timestamp_utc`
+
+## `FillJournalRecord`
+
+- `fill_id`
+  - `string`
+- `order_id`
+  - `string`
+- `token_id`
+  - `string`
+- `side`
+  - `enum`
+  - `BUY`, `SELL`
+- `position_id`
+  - `string | null`
+- `fill_role`
+  - `string`
+- `price`
+  - `money_usd`
+- `size`
+  - decimal shares
+- `remaining_order_size`
+  - decimal shares | null
+- `resulting_position_size`
+  - decimal shares | null
+- `created_at`
+  - `timestamp_utc`
+
+## `ObservedPortfolioState`
+
+- `open_order_ids`
+  - `string[]`
+- `position_sizes_by_token`
+  - map of `token_id -> decimal shares`
+- `generated_at`
+  - `timestamp_utc`
+
+## `PortfolioReconciliationSnapshot`
+
+- `snapshot_id`
+  - `string`
+- `healthy`
+  - `bool`
+- `internal_open_order_ids`
+  - `string[]`
+- `observed_open_order_ids`
+  - `string[]`
+- `missing_order_ids`
+  - `string[]`
+- `unexpected_order_ids`
+  - `string[]`
+- `internal_position_sizes_by_token`
+  - map of `token_id -> decimal shares`
+- `observed_position_sizes_by_token`
+  - map of `token_id -> decimal shares`
+- `position_size_mismatches`
+  - `PositionSizeMismatch[]`
+- `orphaned_position_ids`
+  - `string[]`
+- `reopened_position_ids`
+  - `string[]`
+- `actions`
+  - `string[]`
+- `created_at`
+  - `timestamp_utc`
+
+## `PricingSnapshot`
+
+- `snapshot_id`
+  - `string`
+- `market_event_id`
+  - `string`
+- `city_key`
+  - `string`
+- `target_date`
+  - `date_local`
+- `forecast_snapshot_id`
+  - `string`
+- `distribution_id`
+  - `string`
+- `fair_values`
+  - `BucketFairValue[]`
+- `created_at`
+  - `timestamp_utc`
+
+## `CycleSummaryRecord`
+
+- `summary_id`
+  - `string`
+- `run_id`
+  - `string`
+- `mode`
+  - `enum`
+  - `backtest`, `replay`, `paper`, `live`
+- `city_key`
+  - `string`
+- `target_date`
+  - `date_local`
+- `market_event_id`
+  - `string`
+- `forecast_snapshot_id`
+  - `string`
+- `distribution_id`
+  - `string`
+- `fair_value_count`
+  - integer
+- `candidate_count`
+  - integer
+- `risk_approved_count`
+  - integer
+- `intent_count`
+  - integer
+- `planned_candidate_ids`
+  - `string[]`
+- `expired_candidate_ids`
+  - `string[]`
+- `created_at`
+  - `timestamp_utc`
 
 ## `DecisionLogRecord`
 
