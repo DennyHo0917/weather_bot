@@ -10,6 +10,13 @@ class TemperatureRuntimeMode(str, Enum):
     LIVE = "live"
 
 
+class TemperatureAlphaStatus(str, Enum):
+    DISABLED = "disabled"
+    BASELINE_ONLY = "baseline_only"
+    ALPHA_ACTIVE = "alpha_active"
+    ALPHA_DEGRADED = "alpha_degraded"
+
+
 class TemperatureMetric(str, Enum):
     DAILY_HIGH = "daily_high"
 
@@ -116,4 +123,3 @@ class ExecutionIntentAction(str, Enum):
     REPLACE = "replace"
     EXIT = "exit"
     HOLD = "hold"
-

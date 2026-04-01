@@ -77,6 +77,7 @@ class TemperatureBacktestSimulator:
                 cycle_inputs=step.cycles,
                 exposure=working_exposure,
                 kill_switch=TemperatureKillSwitchState(),
+                alpha=strategy_config.alpha,
                 pricing=strategy_config.pricing,
                 execution=strategy_config.execution,
                 risk=strategy_config.risk,

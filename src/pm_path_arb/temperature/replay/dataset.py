@@ -2,10 +2,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
+from pm_path_arb.temperature.alpha import (
+    AlphaAuditRecord,
+    CorrectedTemperatureDistribution,
+    CorrectedTemperatureEstimate,
+    ScoredTemperatureOpportunity,
+    TemperatureFeatureVector,
+)
 from pm_path_arb.temperature.config import TemperatureStrategyConfig
 from pm_path_arb.temperature.models import (
     CycleSummaryRecord,
@@ -20,8 +27,10 @@ from pm_path_arb.temperature.models import (
     TemperatureRun,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
-from pm_path_arb.temperature.orchestration.scheduler import TemperaturePaperBatchResult
 from pm_path_arb.temperature.persistence import FileDecisionLogStore, FileExecutionJournalStore
+
+if TYPE_CHECKING:
+    from pm_path_arb.temperature.orchestration.scheduler import TemperaturePaperBatchResult
 
 _REQUIRED_DATASET_FILES = (
     "config.json",
@@ -50,6 +59,11 @@ class TemperatureReplayDatasetBundle(TemperatureBaseModel):
     markets: list[TemperatureMarketEvent]
     forecasts: list[ForecastSnapshot]
     distributions: list[TemperatureDistribution]
+    corrected_distributions: list[CorrectedTemperatureDistribution] = Field(default_factory=list)
+    feature_vectors: list[TemperatureFeatureVector] = Field(default_factory=list)
+    alpha_estimates: list[CorrectedTemperatureEstimate] = Field(default_factory=list)
+    alpha_scores: list[ScoredTemperatureOpportunity] = Field(default_factory=list)
+    alpha_audits: list[AlphaAuditRecord] = Field(default_factory=list)
     pricing_snapshots: list[PricingSnapshot]
     decision_logs: list[DecisionLogRecord]
     order_records: list[OrderJournalRecord]
@@ -127,6 +141,60 @@ class FileTemperatureReplayDataset:
             (output.cycle_input.distribution.model_dump(mode="json") for output in cycle_outputs),
         )
         self._write_jsonl(
+            dataset_dir / "corrected_distributions.jsonl",
+            (
+                output.cycle_result.alpha_result.corrected_distribution.model_dump(mode="json")
+                for output in cycle_outputs
+                if output.cycle_result.alpha_result is not None
+            ),
+        )
+        self._write_jsonl(
+            dataset_dir / "feature_vectors.jsonl",
+            (
+                output.cycle_result.alpha_result.feature_vector.model_dump(mode="json")
+                for output in cycle_outputs
+                if output.cycle_result.alpha_result is not None
+            ),
+        )
+        self._write_jsonl(
+            dataset_dir / "alpha_estimates.jsonl",
+            (
+                output.cycle_result.alpha_result.estimate.model_dump(mode="json")
+                for output in cycle_outputs
+                if output.cycle_result.alpha_result is not None
+            ),
+        )
+        self._write_jsonl(
+            dataset_dir / "alpha_scores.jsonl",
+            (
+                score.model_dump(mode="json")
+                for output in cycle_outputs
+                for score in output.cycle_result.scored_opportunities
+            ),
+        )
+        self._write_jsonl(
+            dataset_dir / "alpha_audits.jsonl",
+            (
+                {
+                    "audit_id": f"audit:{output.cycle_input.event.market_event_id}:{output.cycle_summary.created_at.isoformat()}",
+                    "run_id": run.run_id,
+                    "market_event_id": output.cycle_input.event.market_event_id,
+                    "city_key": output.cycle_input.event.city_key,
+                    "target_date": output.cycle_input.event.target_date,
+                    "baseline_distribution_id": output.cycle_result.alpha_result.baseline_distribution_id,
+                    "corrected_distribution_id": output.cycle_result.alpha_result.corrected_distribution_id,
+                    "feature_vector_id": output.cycle_result.alpha_result.feature_vector.feature_vector_id,
+                    "estimate_id": output.cycle_result.alpha_result.estimate.estimate_id,
+                    "alpha_status": output.cycle_result.alpha_result.alpha_status,
+                    "fallback_reason": output.cycle_result.alpha_result.fallback_reason,
+                    "model_versions": output.cycle_result.alpha_result.model_versions,
+                    "created_at": output.cycle_summary.created_at,
+                }
+                for output in cycle_outputs
+                if output.cycle_result.alpha_result is not None
+            ),
+        )
+        self._write_jsonl(
             dataset_dir / "pricing.jsonl",
             (output.pricing_snapshot.model_dump(mode="json") for output in cycle_outputs),
         )
@@ -198,6 +266,31 @@ class FileTemperatureReplayDataset:
             markets=self._read_jsonl(dataset_dir / "markets.jsonl", TemperatureMarketEvent),
             forecasts=self._read_jsonl(dataset_dir / "forecasts.jsonl", ForecastSnapshot),
             distributions=self._read_jsonl(dataset_dir / "distributions.jsonl", TemperatureDistribution),
+            corrected_distributions=self._read_jsonl(
+                dataset_dir / "corrected_distributions.jsonl",
+                CorrectedTemperatureDistribution,
+                optional=True,
+            ),
+            feature_vectors=self._read_jsonl(
+                dataset_dir / "feature_vectors.jsonl",
+                TemperatureFeatureVector,
+                optional=True,
+            ),
+            alpha_estimates=self._read_jsonl(
+                dataset_dir / "alpha_estimates.jsonl",
+                CorrectedTemperatureEstimate,
+                optional=True,
+            ),
+            alpha_scores=self._read_jsonl(
+                dataset_dir / "alpha_scores.jsonl",
+                ScoredTemperatureOpportunity,
+                optional=True,
+            ),
+            alpha_audits=self._read_jsonl(
+                dataset_dir / "alpha_audits.jsonl",
+                AlphaAuditRecord,
+                optional=True,
+            ),
             pricing_snapshots=self._read_jsonl(dataset_dir / "pricing.jsonl", PricingSnapshot),
             decision_logs=self._read_jsonl(dataset_dir / "decision_log.jsonl", DecisionLogRecord, optional=True),
             order_records=self._read_jsonl(dataset_dir / "orders.jsonl", OrderJournalRecord),
@@ -233,6 +326,10 @@ class FileTemperatureReplayDataset:
 
     @staticmethod
     def _read_jsonl(path: Path, model_type, *, optional: bool = False):
+        if not path.exists():
+            if optional:
+                return []
+            raise FileNotFoundError(path)
         records = []
         with path.open("r", encoding="utf-8") as handle:
             for line in handle:

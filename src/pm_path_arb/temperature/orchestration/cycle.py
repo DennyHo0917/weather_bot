@@ -7,13 +7,21 @@ from pydantic import Field
 
 from pm_path_arb.state_machines.temperature_sm import CandidateStateMachine
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
+from pm_path_arb.temperature.alpha import (
+    AlphaAuditRecord,
+    AlphaComputationResult,
+    ScoredTemperatureOpportunity,
+    TemperatureAlphaService,
+)
 from pm_path_arb.temperature.config import (
+    TemperatureAlphaConfig,
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
     TemperaturePricingConfig,
     TemperatureRiskConfig,
 )
 from pm_path_arb.temperature.execution import TemperatureExecutionPlanner
+from pm_path_arb.temperature.models import TemperatureCityProfile
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.decisions import ExecutionIntent, TradeCandidate
 from pm_path_arb.temperature.models.forecasts import ForecastSnapshot, TemperatureDistribution
@@ -28,11 +36,13 @@ from pm_path_arb.temperature.risk import (
     TemperatureKillSwitchState,
     TemperatureRiskPolicyService,
 )
-from pm_path_arb.temperature.types import CandidateState, ProviderStatus
+from pm_path_arb.temperature.types import CandidateState, ProviderStatus, TemperatureAlphaStatus
 
 
 class TemperatureEntryCycleResult(TemperatureBaseModel):
+    alpha_result: AlphaComputationResult | None = None
     fair_values: list[BucketFairValue] = Field(default_factory=list)
+    scored_opportunities: list[ScoredTemperatureOpportunity] = Field(default_factory=list)
     candidate_envelopes: list[CandidateEnvelope] = Field(default_factory=list)
     risk_batch: RiskEvaluationBatch
     execution_intents: list[ExecutionIntent] = Field(default_factory=list)
@@ -49,12 +59,27 @@ class TemperatureEntryCycleService:
         candidate_selector: TemperatureCandidateSelector | None = None,
         risk_service: TemperatureRiskPolicyService | None = None,
         execution_planner: TemperatureExecutionPlanner | None = None,
+        alpha_service: TemperatureAlphaService | None = None,
     ) -> None:
         self._fair_value_service = fair_value_service or TemperatureFairValueService()
         self._candidate_selector = candidate_selector or TemperatureCandidateSelector()
         self._risk_service = risk_service or TemperatureRiskPolicyService()
         self._execution_planner = execution_planner or TemperatureExecutionPlanner()
+        self._alpha_service = alpha_service or TemperatureAlphaService()
         self._candidate_sm = CandidateStateMachine()
+
+    def build_alpha_audit_record(
+        self,
+        *,
+        result: AlphaComputationResult,
+        run_id: str | None = None,
+        created_at: datetime | None = None,
+    ) -> AlphaAuditRecord:
+        return self._alpha_service.build_audit_record(
+            result=result,
+            run_id=run_id,
+            created_at=created_at,
+        )
 
     def evaluate_event(
         self,
@@ -62,8 +87,10 @@ class TemperatureEntryCycleService:
         event: TemperatureMarketEvent,
         distribution: TemperatureDistribution,
         forecast_snapshot: ForecastSnapshot,
+        city_profile: TemperatureCityProfile | None = None,
         exposure: TemperatureExposureSnapshot,
         kill_switch: TemperatureKillSwitchState,
+        alpha: TemperatureAlphaConfig | None = None,
         pricing: TemperaturePricingConfig,
         execution: TemperatureExecutionConfig,
         risk: TemperatureRiskConfig,
@@ -85,12 +112,31 @@ class TemperatureEntryCycleService:
             degraded_freshness=degraded_freshness,
             fee_rate_bps=fee_rate_bps,
         )
+        alpha_result = self._alpha_service.build(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            baseline_distribution=distribution,
+            city_profile=city_profile,
+            alpha_config=alpha,
+            generated_at=now,
+        )
+        active_distribution = (
+            alpha_result.corrected_distribution
+            if alpha_result.alpha_status is TemperatureAlphaStatus.ALPHA_ACTIVE
+            else distribution
+        )
         fair_values = self._fair_value_service.price_event(
             buckets=event.buckets,
-            distribution=distribution,
+            distribution=active_distribution,
             pricing=pricing,
             execution=execution,
             context=pricing_context,
+        )
+        scored_opportunities = self._alpha_service.score_event(
+            event=event,
+            fair_values=fair_values,
+            result=alpha_result,
+            created_at=now,
         )
         candidate_envelopes = self._candidate_selector.build_candidates(
             event=event,
@@ -142,7 +188,9 @@ class TemperatureEntryCycleService:
                 transitions.append(record)
 
         return TemperatureEntryCycleResult(
+            alpha_result=alpha_result,
             fair_values=fair_values,
+            scored_opportunities=scored_opportunities,
             candidate_envelopes=candidate_envelopes,
             risk_batch=risk_batch,
             execution_intents=execution_intents,

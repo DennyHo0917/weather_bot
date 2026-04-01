@@ -45,6 +45,7 @@ class TemperatureForecastCycleBuilder:
             event=event,
             distribution=ensemble_result.distribution,
             forecast_snapshot=ensemble_result.forecast_snapshot,
+            city_profile=city,
             remaining_t1_cycles=remaining_t1_cycles,
             fee_rate_bps=fee_rate_bps,
         )

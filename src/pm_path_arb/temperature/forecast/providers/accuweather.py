@@ -10,6 +10,7 @@ from pydantic import SecretStr
 from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.forecast.base import ForecastRequest
 from pm_path_arb.temperature.forecast.normalization import (
+    aggregate_hourly_weather_metadata,
     build_disabled_provider_forecast,
     build_hourly_points,
     build_provider_forecast,
@@ -81,6 +82,7 @@ class AccuWeatherForecastProvider:
 
         daily_high = self._parse_daily_high(daily)
         hourly_points = self._parse_hourly_points(hourly=hourly, request=request)
+        weather_metadata = self._parse_hourly_weather_metadata(hourly=hourly, request=request)
         if daily_high is None and hourly_points:
             daily_high = max(point.temp_c for point in hourly_points)
         if daily_high is None:
@@ -103,6 +105,7 @@ class AccuWeatherForecastProvider:
                 "provider_timestamp_source": "fetched_at",
                 "latitude": str(latitude),
                 "longitude": str(longitude),
+                **weather_metadata,
             },
         )
 
@@ -154,6 +157,55 @@ class AccuWeatherForecastProvider:
             )
         return build_hourly_points(
             raw_points=raw_points,
+            timezone_name=request.timezone,
+            target_date=request.target_date,
+        )
+
+    @staticmethod
+    def _parse_hourly_weather_metadata(*, hourly: Any, request: ForecastRequest) -> dict[str, str]:
+        if not isinstance(hourly, list):
+            return {}
+        raw_rows: list[tuple[Any, dict[str, Any]]] = []
+        for item in hourly:
+            if not isinstance(item, dict):
+                continue
+            raw_rows.append(
+                (
+                    item.get("DateTime"),
+                    {
+                        "wind_speed": (
+                            item.get("Wind", {}).get("Speed", {}).get("Value")
+                            if isinstance(item.get("Wind"), dict)
+                            else None
+                        ),
+                        "wind_gust": (
+                            item.get("WindGust", {}).get("Speed", {}).get("Value")
+                            if isinstance(item.get("WindGust"), dict)
+                            else None
+                        ),
+                        "humidity": item.get("RelativeHumidity"),
+                        "dew_point_c": (
+                            item.get("DewPoint", {}).get("Value")
+                            if isinstance(item.get("DewPoint"), dict)
+                            else None
+                        ),
+                        "cloud_cover": item.get("CloudCover"),
+                        "precip_probability": item.get("PrecipitationProbability"),
+                        "precip_amount": (
+                            item.get("TotalLiquid", {}).get("Value")
+                            if isinstance(item.get("TotalLiquid"), dict)
+                            else None
+                        ),
+                        "pressure": (
+                            item.get("Pressure", {}).get("Metric", {}).get("Value")
+                            if isinstance(item.get("Pressure"), dict)
+                            else None
+                        ),
+                    },
+                )
+            )
+        return aggregate_hourly_weather_metadata(
+            raw_rows=raw_rows,
             timezone_name=request.timezone,
             target_date=request.target_date,
         )

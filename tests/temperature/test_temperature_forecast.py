@@ -108,6 +108,14 @@ def _open_meteo_payload(max_temp: str = "18.6") -> dict:
                 "2026-04-01T12:00",
             ],
             "temperature_2m": [7.1, 12.4, 18.2],
+            "relative_humidity_2m": [80, 70, 60],
+            "dew_point_2m": [4.0, 6.0, 8.0],
+            "cloud_cover": [90, 50, 10],
+            "precipitation_probability": [60, 30, 10],
+            "precipitation": [1.2, 0.4, 0.0],
+            "surface_pressure": [1012.0, 1013.5, 1014.0],
+            "wind_speed_10m": [10.0, 12.0, 14.0],
+            "wind_gusts_10m": [18.0, 20.0, 22.0],
         },
     }
 
@@ -124,15 +132,45 @@ def _tomorrow_payload(max_temp: str = "18.6") -> dict:
             "hourly": [
                 {
                     "time": "2026-04-01T00:00:00+01:00",
-                    "values": {"temperature": 7.1},
+                    "values": {
+                        "temperature": 7.1,
+                        "windSpeed": 10.0,
+                        "windGust": 18.0,
+                        "humidity": 80,
+                        "dewPoint": 4.0,
+                        "cloudCover": 90,
+                        "precipitationProbability": 60,
+                        "precipitationIntensity": 1.2,
+                        "pressureSurfaceLevel": 1012.0,
+                    },
                 },
                 {
                     "time": "2026-04-01T06:00:00+01:00",
-                    "values": {"temperature": 12.4},
+                    "values": {
+                        "temperature": 12.4,
+                        "windSpeed": 12.0,
+                        "windGust": 20.0,
+                        "humidity": 70,
+                        "dewPoint": 6.0,
+                        "cloudCover": 50,
+                        "precipitationProbability": 30,
+                        "precipitationIntensity": 0.4,
+                        "pressureSurfaceLevel": 1013.5,
+                    },
                 },
                 {
                     "time": "2026-04-01T12:00:00+01:00",
-                    "values": {"temperature": 18.2},
+                    "values": {
+                        "temperature": 18.2,
+                        "windSpeed": 14.0,
+                        "windGust": 22.0,
+                        "humidity": 60,
+                        "dewPoint": 8.0,
+                        "cloudCover": 10,
+                        "precipitationProbability": 10,
+                        "precipitationIntensity": 0.0,
+                        "pressureSurfaceLevel": 1014.0,
+                    },
                 },
             ],
         }
@@ -144,9 +182,41 @@ def _openweather_payload(max_temp: str = "18.6") -> dict:
         "timezone": "Europe/London",
         "daily": [{"temp": {"max": float(max_temp)}}],
         "hourly": [
-            {"dt": 1775023200, "temp": 7.1},
-            {"dt": 1775044800, "temp": 12.4},
-            {"dt": 1775066400, "temp": 18.2},
+            {
+                "dt": 1775023200,
+                "temp": 7.1,
+                "humidity": 80,
+                "dew_point": 4.0,
+                "clouds": 90,
+                "pop": 0.6,
+                "rain": {"1h": 1.2},
+                "pressure": 1012.0,
+                "wind_speed": 10.0,
+                "wind_gust": 18.0,
+            },
+            {
+                "dt": 1775044800,
+                "temp": 12.4,
+                "humidity": 70,
+                "dew_point": 6.0,
+                "clouds": 50,
+                "pop": 0.3,
+                "rain": {"1h": 0.4},
+                "pressure": 1013.5,
+                "wind_speed": 12.0,
+                "wind_gust": 20.0,
+            },
+            {
+                "dt": 1775066400,
+                "temp": 18.2,
+                "humidity": 60,
+                "dew_point": 8.0,
+                "clouds": 10,
+                "pop": 0.1,
+                "pressure": 1014.0,
+                "wind_speed": 14.0,
+                "wind_gust": 22.0,
+            },
         ],
     }
 
@@ -165,9 +235,42 @@ def _accuweather_daily_payload(max_temp: str = "18.6") -> dict:
 
 def _accuweather_hourly_payload() -> list[dict]:
     return [
-        {"DateTime": "2026-04-01T00:00:00+01:00", "Temperature": {"Value": 7.1}},
-        {"DateTime": "2026-04-01T06:00:00+01:00", "Temperature": {"Value": 12.4}},
-        {"DateTime": "2026-04-01T12:00:00+01:00", "Temperature": {"Value": 18.2}},
+        {
+            "DateTime": "2026-04-01T00:00:00+01:00",
+            "Temperature": {"Value": 7.1},
+            "Wind": {"Speed": {"Value": 10.0}},
+            "WindGust": {"Speed": {"Value": 18.0}},
+            "RelativeHumidity": 80,
+            "DewPoint": {"Value": 4.0},
+            "CloudCover": 90,
+            "PrecipitationProbability": 60,
+            "TotalLiquid": {"Value": 1.2},
+            "Pressure": {"Metric": {"Value": 1012.0}},
+        },
+        {
+            "DateTime": "2026-04-01T06:00:00+01:00",
+            "Temperature": {"Value": 12.4},
+            "Wind": {"Speed": {"Value": 12.0}},
+            "WindGust": {"Speed": {"Value": 20.0}},
+            "RelativeHumidity": 70,
+            "DewPoint": {"Value": 6.0},
+            "CloudCover": 50,
+            "PrecipitationProbability": 30,
+            "TotalLiquid": {"Value": 0.4},
+            "Pressure": {"Metric": {"Value": 1013.5}},
+        },
+        {
+            "DateTime": "2026-04-01T12:00:00+01:00",
+            "Temperature": {"Value": 18.2},
+            "Wind": {"Speed": {"Value": 14.0}},
+            "WindGust": {"Speed": {"Value": 22.0}},
+            "RelativeHumidity": 60,
+            "DewPoint": {"Value": 8.0},
+            "CloudCover": 10,
+            "PrecipitationProbability": 10,
+            "TotalLiquid": {"Value": 0.0},
+            "Pressure": {"Metric": {"Value": 1014.0}},
+        },
     ]
 
 
@@ -179,6 +282,8 @@ def _client_for_open_meteo_path(expected_path: str, payload: dict) -> httpx.Clie
         assert request.url.params["start_date"] == "2026-04-01"
         assert request.url.params["end_date"] == "2026-04-01"
         assert request.url.params["timezone"] == "Europe/London"
+        assert "wind_speed_10m" in request.url.params["hourly"]
+        assert "relative_humidity_2m" in request.url.params["hourly"]
         return httpx.Response(200, json=payload, request=request)
 
     return httpx.Client(
@@ -259,6 +364,10 @@ def test_open_meteo_family_forecast_providers_fetch_daily_high_and_hourly_points
     assert len(forecast.hourly_points) == 3
     assert forecast.hourly_points[-1].temp_c == Decimal("18.2")
     assert forecast.metadata["endpoint_path"] == path
+    assert forecast.metadata["wind_speed_max"] == "14.0"
+    assert forecast.metadata["humidity_avg"] == "70"
+    assert forecast.metadata["cloud_cover_avg"] == "50"
+    assert forecast.metadata["precip_amount_sum"] == "1.6"
 
 
 def test_tomorrow_io_provider_fetches_daily_high_and_hourly_points() -> None:
@@ -272,6 +381,8 @@ def test_tomorrow_io_provider_fetches_daily_high_and_hourly_points() -> None:
     assert forecast.high_c == Decimal("18.6")
     assert len(forecast.hourly_points) == 3
     assert forecast.metadata["endpoint_path"] == "/v4/weather/forecast"
+    assert forecast.metadata["wind_speed_max"] == "14.0"
+    assert forecast.metadata["pressure_trend_3h"] == "0.5"
 
 
 def test_openweather_provider_fetches_daily_high_and_hourly_points() -> None:
@@ -285,6 +396,8 @@ def test_openweather_provider_fetches_daily_high_and_hourly_points() -> None:
     assert forecast.high_c == Decimal("18.6")
     assert len(forecast.hourly_points) == 3
     assert forecast.metadata["endpoint_path"] == "/data/3.0/onecall"
+    assert forecast.metadata["precip_probability_max"] == "60.0"
+    assert forecast.metadata["dew_point_avg_c"] == "6.0"
 
 
 def test_accuweather_provider_fetches_daily_high_and_hourly_points() -> None:
@@ -301,6 +414,8 @@ def test_accuweather_provider_fetches_daily_high_and_hourly_points() -> None:
     assert forecast.high_c == Decimal("18.6")
     assert len(forecast.hourly_points) == 3
     assert forecast.metadata["daily_endpoint"] == "/forecasts/v1/daily/1day/328328"
+    assert forecast.metadata["wind_gust_max"] == "22.0"
+    assert forecast.metadata["pressure_avg"] == "1013.166666666666666666666667"
 
 
 def test_paid_and_reference_forecast_providers_can_return_disabled_records() -> None:

@@ -5,6 +5,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
+from pm_path_arb.temperature.alpha import AlphaAuditRecord, CorrectedTemperatureDistribution
 from pm_path_arb.temperature.models import (
     CycleSummaryRecord,
     ForecastSnapshot,
@@ -35,6 +36,19 @@ class FileTemperatureSnapshotStore:
     def load_distribution(self, distribution_id: str) -> TemperatureDistribution | None:
         return self._load_model("distributions", distribution_id, TemperatureDistribution)
 
+    def save_corrected_distribution(self, distribution: CorrectedTemperatureDistribution) -> Path:
+        return self._write_model("alpha_distributions", distribution.distribution_id, distribution)
+
+    def load_corrected_distribution(
+        self,
+        distribution_id: str,
+    ) -> CorrectedTemperatureDistribution | None:
+        return self._load_model(
+            "alpha_distributions",
+            distribution_id,
+            CorrectedTemperatureDistribution,
+        )
+
     def save_pricing_snapshot(self, snapshot: PricingSnapshot) -> Path:
         return self._write_model("pricing", snapshot.snapshot_id, snapshot)
 
@@ -46,6 +60,12 @@ class FileTemperatureSnapshotStore:
 
     def load_cycle_summary(self, summary_id: str) -> CycleSummaryRecord | None:
         return self._load_model("cycles", summary_id, CycleSummaryRecord)
+
+    def save_alpha_audit(self, audit: AlphaAuditRecord) -> Path:
+        return self._write_model("alpha_audits", audit.audit_id, audit)
+
+    def load_alpha_audit(self, audit_id: str) -> AlphaAuditRecord | None:
+        return self._load_model("alpha_audits", audit_id, AlphaAuditRecord)
 
     def _write_model(self, category: str, identifier: str, model: BaseModel) -> Path:
         path = self._root_dir / category / f"{identifier}.json"

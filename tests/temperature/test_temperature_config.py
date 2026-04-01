@@ -21,6 +21,8 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.universe.local_start_time == time(hour=7)
     assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]
     assert config.forecast.min_quorum == 3
+    assert config.alpha.enabled is False
+    assert config.alpha.min_feature_coverage == Decimal("0.80")
     assert config.pricing.entry_ev_threshold == Decimal("0.04")
     assert config.execution.t1_seconds == 180
     assert config.risk.max_global_notional_usd == Decimal("120")
@@ -37,6 +39,20 @@ def test_load_temperature_strategy_config_uses_calibration_table_path() -> None:
 
     assert config.forecast.calibration_table_json is not None
     assert config.forecast.calibration_table_json.name == "calibration.json"
+
+
+def test_load_temperature_strategy_config_uses_alpha_manifest_path() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai",
+        polymarket_temperature_alpha_enabled=True,
+        polymarket_temperature_alpha_manifest_json=".runtime/temperature/models/model_manifest.json",
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.alpha.enabled is True
+    assert config.alpha.manifest_json is not None
+    assert config.alpha.manifest_json.name == "model_manifest.json"
 
 
 def test_load_temperature_strategy_config_validates_quorum() -> None:

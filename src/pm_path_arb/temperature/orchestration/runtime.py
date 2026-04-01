@@ -6,6 +6,7 @@ from uuid import uuid4
 from pm_path_arb.state_machines.temperature_sm import TemperatureRunStateMachine
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.config import (
+    TemperatureAlphaConfig,
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
     TemperaturePricingConfig,
@@ -15,6 +16,7 @@ from pm_path_arb.temperature.models import (
     CycleSummaryRecord,
     ForecastSnapshot,
     PricingSnapshot,
+    TemperatureCityProfile,
     TemperatureDistribution,
     TemperatureMarketEvent,
     TemperatureRun,
@@ -30,7 +32,7 @@ from pm_path_arb.temperature.persistence import (
     build_decision_log_record,
 )
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
-from pm_path_arb.temperature.types import TemperatureRunState, TemperatureRuntimeMode
+from pm_path_arb.temperature.types import TemperatureAlphaStatus, TemperatureRunState, TemperatureRuntimeMode
 
 
 class TemperatureRuntimeController:
@@ -116,8 +118,10 @@ class TemperaturePaperRuntime:
         event: TemperatureMarketEvent,
         distribution: TemperatureDistribution,
         forecast_snapshot: ForecastSnapshot,
+        city_profile: TemperatureCityProfile | None = None,
         exposure: TemperatureExposureSnapshot,
         kill_switch: TemperatureKillSwitchState,
+        alpha: TemperatureAlphaConfig | None = None,
         pricing: TemperaturePricingConfig,
         execution: TemperatureExecutionConfig,
         risk: TemperatureRiskConfig,
@@ -130,8 +134,10 @@ class TemperaturePaperRuntime:
             event=event,
             distribution=distribution,
             forecast_snapshot=forecast_snapshot,
+            city_profile=city_profile,
             exposure=exposure,
             kill_switch=kill_switch,
+            alpha=alpha,
             pricing=pricing,
             execution=execution,
             risk=risk,
@@ -140,13 +146,19 @@ class TemperaturePaperRuntime:
             fee_rate_bps=fee_rate_bps or 0,
             remaining_t1_cycles=remaining_t1_cycles,
         )
+        pricing_distribution_id = distribution.distribution_id
+        if (
+            result.alpha_result is not None
+            and result.alpha_result.alpha_status is TemperatureAlphaStatus.ALPHA_ACTIVE
+        ):
+            pricing_distribution_id = result.alpha_result.corrected_distribution_id
         pricing_snapshot = PricingSnapshot(
             snapshot_id=f"pricing:{event.market_event_id}:{now.isoformat()}",
             market_event_id=event.market_event_id,
             city_key=event.city_key,
             target_date=event.target_date,
             forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
-            distribution_id=distribution.distribution_id,
+            distribution_id=pricing_distribution_id,
             fair_values=result.fair_values,
             created_at=now,
         )
@@ -165,6 +177,16 @@ class TemperaturePaperRuntime:
             intent_count=len(result.execution_intents),
             planned_candidate_ids=[candidate.candidate_id for candidate in result.planned_candidates],
             expired_candidate_ids=[candidate.candidate_id for candidate in result.expired_candidates],
+            alpha_status=(None if result.alpha_result is None else result.alpha_result.alpha_status),
+            baseline_distribution_id=(
+                None if result.alpha_result is None else result.alpha_result.baseline_distribution_id
+            ),
+            corrected_distribution_id=(
+                None if result.alpha_result is None else result.alpha_result.corrected_distribution_id
+            ),
+            top_scored_token_ids=[
+                score.token_id for score in result.scored_opportunities[:3]
+            ],
             created_at=now,
         )
         self._persist_cycle_artifacts(
@@ -206,8 +228,20 @@ class TemperaturePaperRuntime:
         if self._snapshot_store is not None:
             self._snapshot_store.save_forecast_snapshot(forecast_snapshot)
             self._snapshot_store.save_distribution(distribution)
+            if result.alpha_result is not None:
+                self._snapshot_store.save_corrected_distribution(
+                    result.alpha_result.corrected_distribution
+                )
             self._snapshot_store.save_pricing_snapshot(pricing_snapshot)
             self._snapshot_store.save_cycle_summary(cycle_summary)
+            if result.alpha_result is not None:
+                self._snapshot_store.save_alpha_audit(
+                    self._cycle_service.build_alpha_audit_record(
+                        result=result.alpha_result,
+                        run_id=run.run_id,
+                        created_at=cycle_summary.created_at,
+                    )
+                )
         if self._decision_log_store is not None:
             self._append_cycle_decision_logs(
                 run=run,

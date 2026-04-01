@@ -80,6 +80,22 @@ class TemperaturePricingConfig(TemperatureBaseConfig):
     stale_data_penalty: Decimal = Decimal("0.02")
 
 
+class TemperatureAlphaConfig(TemperatureBaseConfig):
+    enabled: bool = False
+    manifest_json: Path | None = None
+    min_feature_coverage: Decimal = Decimal("0.80")
+    min_confidence_score: Decimal = Decimal("0.35")
+    force_baseline_only: bool = False
+
+    @model_validator(mode="after")
+    def validate_alpha(self) -> Self:
+        for field_name in ("min_feature_coverage", "min_confidence_score"):
+            value = getattr(self, field_name)
+            if not Decimal("0") <= value <= Decimal("1"):
+                raise ConfigurationError(f"{field_name} must be in [0, 1]")
+        return self
+
+
 class TemperatureExecutionConfig(TemperatureBaseConfig):
     t1_seconds: int = 180
     max_quote_age_seconds: int = 900
@@ -142,6 +158,7 @@ class TemperatureRuntimeConfig(TemperatureBaseConfig):
 class TemperatureStrategyConfig(TemperatureBaseConfig):
     universe: TemperatureUniverseConfig
     forecast: TemperatureForecastConfig
+    alpha: TemperatureAlphaConfig = Field(default_factory=TemperatureAlphaConfig)
     pricing: TemperaturePricingConfig
     execution: TemperatureExecutionConfig
     risk: TemperatureRiskConfig
@@ -166,6 +183,13 @@ def load_temperature_strategy_config(
             max_staleness_minutes=settings.polymarket_temperature_forecast_max_staleness_minutes,
             max_disagreement_c=settings.polymarket_temperature_forecast_max_disagreement_c,
             calibration_table_json=settings.polymarket_temperature_calibration_table_path,
+        ),
+        alpha=TemperatureAlphaConfig(
+            enabled=settings.polymarket_temperature_alpha_enabled,
+            manifest_json=settings.polymarket_temperature_alpha_manifest_path,
+            min_feature_coverage=settings.polymarket_temperature_alpha_min_feature_coverage,
+            min_confidence_score=settings.polymarket_temperature_alpha_min_confidence_score,
+            force_baseline_only=settings.polymarket_temperature_alpha_force_baseline_only,
         ),
         pricing=TemperaturePricingConfig(
             entry_ev_threshold=settings.polymarket_temperature_entry_ev_threshold,

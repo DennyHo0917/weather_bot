@@ -6,7 +6,7 @@ from pydantic import Field
 
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.pricing import BucketFairValue
-from pm_path_arb.temperature.types import TemperatureRunState, TemperatureRuntimeMode
+from pm_path_arb.temperature.types import TemperatureAlphaStatus, TemperatureRunState, TemperatureRuntimeMode
 
 
 class TemperatureRun(TemperatureBaseModel):
@@ -44,4 +44,8 @@ class CycleSummaryRecord(TemperatureBaseModel):
     intent_count: int = 0
     planned_candidate_ids: list[str] = Field(default_factory=list)
     expired_candidate_ids: list[str] = Field(default_factory=list)
+    alpha_status: TemperatureAlphaStatus | None = None
+    baseline_distribution_id: str | None = None
+    corrected_distribution_id: str | None = None
+    top_scored_token_ids: list[str] = Field(default_factory=list)
     created_at: datetime

@@ -167,6 +167,11 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_snapshot_dir: str | None = None
     polymarket_temperature_replay_dataset_dir: str | None = None
     polymarket_temperature_calibration_table_json: str | None = None
+    polymarket_temperature_alpha_enabled: bool = False
+    polymarket_temperature_alpha_manifest_json: str | None = None
+    polymarket_temperature_alpha_min_feature_coverage: Decimal = Decimal("0.80")
+    polymarket_temperature_alpha_min_confidence_score: Decimal = Decimal("0.35")
+    polymarket_temperature_alpha_force_baseline_only: bool = False
     polymarket_temperature_kill_switch_file: str | None = None
 
     @property
@@ -236,6 +241,12 @@ class EnvSettings(BaseSettings):
         if not self.polymarket_temperature_calibration_table_json:
             return None
         return Path(self.polymarket_temperature_calibration_table_json)
+
+    @property
+    def polymarket_temperature_alpha_manifest_path(self) -> Path | None:
+        if not self.polymarket_temperature_alpha_manifest_json:
+            return None
+        return Path(self.polymarket_temperature_alpha_manifest_json)
 
     @property
     def polymarket_temperature_kill_switch_path(self) -> Path | None:

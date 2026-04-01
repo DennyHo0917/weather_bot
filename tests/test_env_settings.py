@@ -36,6 +36,8 @@ def test_env_settings_parse_temperature_runtime_fields() -> None:
         polymarket_temperature_forecast_providers="open_meteo, noaa_gfs, icon, open_meteo",
         polymarket_temperature_session_step_count=5,
         polymarket_temperature_calibration_table_json=".runtime/temperature/calibration.json",
+        polymarket_temperature_alpha_enabled=True,
+        polymarket_temperature_alpha_manifest_json=".runtime/temperature/models/model_manifest.json",
     )
 
     assert settings.polymarket_temperature_target_city_names == ["London", "Shanghai"]
@@ -44,3 +46,6 @@ def test_env_settings_parse_temperature_runtime_fields() -> None:
     assert settings.polymarket_temperature_session_step_count == 5
     assert settings.polymarket_temperature_calibration_table_path is not None
     assert settings.polymarket_temperature_calibration_table_path.name == "calibration.json"
+    assert settings.polymarket_temperature_alpha_enabled is True
+    assert settings.polymarket_temperature_alpha_manifest_path is not None
+    assert settings.polymarket_temperature_alpha_manifest_path.name == "model_manifest.json"

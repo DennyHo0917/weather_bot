@@ -6,6 +6,7 @@ from decimal import Decimal
 from pydantic import Field
 
 from pm_path_arb.temperature.config import (
+    TemperatureAlphaConfig,
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
     TemperaturePricingConfig,
@@ -17,7 +18,14 @@ from pm_path_arb.temperature.execution import (
     TemperaturePaperExecutionSimulator,
 )
 from pm_path_arb.temperature.models.decisions import ExecutionIntent
-from pm_path_arb.temperature.models import ForecastSnapshot, PricingSnapshot, TemperatureDistribution, TemperatureMarketEvent, TemperatureRun
+from pm_path_arb.temperature.models import (
+    ForecastSnapshot,
+    PricingSnapshot,
+    TemperatureCityProfile,
+    TemperatureDistribution,
+    TemperatureMarketEvent,
+    TemperatureRun,
+)
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.orchestration.maintenance import (
     TemperatureInventoryMaintenanceService,
@@ -38,6 +46,7 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     event: TemperatureMarketEvent
     distribution: TemperatureDistribution
     forecast_snapshot: ForecastSnapshot
+    city_profile: TemperatureCityProfile | None = None
     remaining_t1_cycles: int | None = None
     fee_rate_bps: Decimal = Decimal("0")
 
@@ -81,6 +90,7 @@ class TemperaturePaperScheduler:
         cycle_inputs: list[TemperaturePaperCycleInput],
         exposure: TemperatureExposureSnapshot,
         kill_switch: TemperatureKillSwitchState,
+        alpha: TemperatureAlphaConfig | None = None,
         pricing: TemperaturePricingConfig,
         execution: TemperatureExecutionConfig,
         risk: TemperatureRiskConfig,
@@ -109,8 +119,10 @@ class TemperaturePaperScheduler:
                 event=cycle_input.event,
                 distribution=cycle_input.distribution,
                 forecast_snapshot=cycle_input.forecast_snapshot,
+                city_profile=cycle_input.city_profile,
                 exposure=working_exposure,
                 kill_switch=kill_switch,
+                alpha=alpha,
                 pricing=pricing,
                 execution=execution,
                 risk=risk,

@@ -3,6 +3,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from pm_path_arb.temperature.config import (
+    TemperatureAlphaConfig,
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
     TemperaturePricingConfig,
@@ -17,6 +18,7 @@ from pm_path_arb.temperature.models import (
     ProviderForecast,
     ResolutionSource,
     TemperatureBucketMarket,
+    TemperatureCityProfile,
     TemperatureDistribution,
     TemperatureMarketEvent,
 )
@@ -96,6 +98,14 @@ def _forecast_snapshot() -> ForecastSnapshot:
                 provider_timestamp=now,
                 fetched_at=now,
                 high_c=Decimal("21"),
+                metadata={
+                    "family": "open_meteo_family",
+                    "wind_speed_max": Decimal("16"),
+                    "humidity_avg": Decimal("70"),
+                    "dew_point_avg_c": Decimal("12"),
+                    "cloud_cover_avg": Decimal("40"),
+                    "precip_probability_max": Decimal("35"),
+                },
             )
         ],
         built_at=now,
@@ -120,6 +130,7 @@ def _strategy_config() -> TemperatureStrategyConfig:
     return TemperatureStrategyConfig(
         universe=TemperatureUniverseConfig(target_cities=["london"]),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        alpha=TemperatureAlphaConfig(enabled=True),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(),
         risk=TemperatureRiskConfig(),
@@ -141,6 +152,13 @@ def test_temperature_replay_dataset_and_runner_reproduce_decisions(tmp_path) -> 
                 event=_event(),
                 distribution=_distribution(),
                 forecast_snapshot=_forecast_snapshot(),
+                city_profile=TemperatureCityProfile(
+                    city_key="london",
+                    display_name="London",
+                    timezone="Europe/London",
+                    latitude=51.5072,
+                    longitude=-0.1276,
+                ),
             )
         ],
         exposure=TemperatureExposureSnapshot(),
@@ -163,6 +181,16 @@ def test_temperature_replay_dataset_and_runner_reproduce_decisions(tmp_path) -> 
     report = TemperatureReplayRunner().run(dataset=bundle, replayed_at=now)
 
     assert dataset_dir.exists()
+    assert (dataset_dir / "corrected_distributions.jsonl").exists()
+    assert (dataset_dir / "feature_vectors.jsonl").exists()
+    assert (dataset_dir / "alpha_estimates.jsonl").exists()
+    assert (dataset_dir / "alpha_scores.jsonl").exists()
+    assert (dataset_dir / "alpha_audits.jsonl").exists()
+    assert len(bundle.corrected_distributions) == 1
+    assert len(bundle.feature_vectors) == 1
+    assert len(bundle.alpha_estimates) == 1
+    assert len(bundle.alpha_scores) == 1
+    assert len(bundle.alpha_audits) == 1
     assert report.matched is True
     assert len(report.cycle_reports) == 1
     assert report.cycle_reports[0].expected_planned_candidate_ids == ["event-1:token-1"]

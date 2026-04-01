@@ -9,6 +9,7 @@ import httpx
 from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.forecast.base import ForecastRequest
 from pm_path_arb.temperature.forecast.normalization import (
+    aggregate_hourly_weather_metadata,
     build_hourly_points,
     build_provider_forecast,
     require_coordinates,
@@ -53,7 +54,19 @@ class OpenMeteoForecastApiClient:
                     "start_date": request.target_date.isoformat(),
                     "end_date": request.target_date.isoformat(),
                     "daily": "temperature_2m_max",
-                    "hourly": "temperature_2m",
+                    "hourly": ",".join(
+                        [
+                            "temperature_2m",
+                            "relative_humidity_2m",
+                            "dew_point_2m",
+                            "cloud_cover",
+                            "precipitation_probability",
+                            "precipitation",
+                            "surface_pressure",
+                            "wind_speed_10m",
+                            "wind_gusts_10m",
+                        ]
+                    ),
                     "temperature_unit": "celsius",
                 },
             )
@@ -70,6 +83,7 @@ class OpenMeteoForecastApiClient:
             )
 
         hourly_points = self._parse_hourly_points(payload=payload, request=request)
+        weather_metadata = self._parse_hourly_weather_metadata(payload=payload, request=request)
         daily_high = self._parse_daily_high(payload=payload)
         if daily_high is None and hourly_points:
             daily_high = max(point.temp_c for point in hourly_points)
@@ -92,6 +106,7 @@ class OpenMeteoForecastApiClient:
                 "latitude": str(latitude),
                 "longitude": str(longitude),
                 "provider_timestamp_source": "fetched_at",
+                **weather_metadata,
             },
         )
 
@@ -127,3 +142,47 @@ class OpenMeteoForecastApiClient:
             timezone_name=request.timezone,
             target_date=request.target_date,
         )
+
+    @staticmethod
+    def _parse_hourly_weather_metadata(
+        *,
+        payload: dict[str, Any],
+        request: ForecastRequest,
+    ) -> dict[str, str]:
+        hourly = payload.get("hourly")
+        if not isinstance(hourly, dict):
+            return {}
+        times = hourly.get("time")
+        if not isinstance(times, list):
+            return {}
+        rows: list[tuple[Any, dict[str, Any]]] = []
+        for index, raw_time in enumerate(times):
+            rows.append(
+                (
+                    raw_time,
+                    {
+                        "wind_speed": _value_at(hourly.get("wind_speed_10m"), index),
+                        "wind_gust": _value_at(hourly.get("wind_gusts_10m"), index),
+                        "humidity": _value_at(hourly.get("relative_humidity_2m"), index),
+                        "dew_point_c": _value_at(hourly.get("dew_point_2m"), index),
+                        "cloud_cover": _value_at(hourly.get("cloud_cover"), index),
+                        "precip_probability": _value_at(
+                            hourly.get("precipitation_probability"),
+                            index,
+                        ),
+                        "precip_amount": _value_at(hourly.get("precipitation"), index),
+                        "pressure": _value_at(hourly.get("surface_pressure"), index),
+                    },
+                )
+            )
+        return aggregate_hourly_weather_metadata(
+            raw_rows=rows,
+            timezone_name=request.timezone,
+            target_date=request.target_date,
+        )
+
+
+def _value_at(values: Any, index: int) -> Any:
+    if not isinstance(values, list) or index >= len(values):
+        return None
+    return values[index]

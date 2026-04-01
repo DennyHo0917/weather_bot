@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
@@ -39,6 +39,89 @@ def build_hourly_points(
             )
         )
     return points
+
+
+def aggregate_hourly_weather_metadata(
+    *,
+    raw_rows: Iterable[tuple[Any, dict[str, Any]]],
+    timezone_name: str,
+    target_date: date,
+) -> dict[str, str]:
+    timezone = ZoneInfo(timezone_name)
+    rows: list[dict[str, Any]] = []
+    for raw_time, raw_values in raw_rows:
+        if not isinstance(raw_values, dict):
+            continue
+        local_dt = parse_local_datetime(raw_time, timezone)
+        if local_dt.date() != target_date:
+            continue
+        rows.append(
+            {
+                "local_dt": local_dt,
+                "wind_speed": _to_decimal(raw_values.get("wind_speed")),
+                "wind_gust": _to_decimal(raw_values.get("wind_gust")),
+                "humidity": _to_decimal(raw_values.get("humidity")),
+                "dew_point_c": _to_decimal(raw_values.get("dew_point_c")),
+                "cloud_cover": _to_decimal(raw_values.get("cloud_cover")),
+                "precip_probability": _to_decimal(raw_values.get("precip_probability")),
+                "precip_amount": _to_decimal(raw_values.get("precip_amount")),
+                "pressure": _to_decimal(raw_values.get("pressure")),
+            }
+        )
+
+    if not rows:
+        return {}
+    rows.sort(key=lambda item: item["local_dt"])
+
+    metadata: dict[str, str] = {}
+    _set_decimal(metadata, "wind_speed_avg", _mean(_values(rows, "wind_speed")))
+    _set_decimal(metadata, "wind_speed_max", _max(_values(rows, "wind_speed")))
+    _set_decimal(metadata, "wind_gust_max", _max(_values(rows, "wind_gust")))
+    _set_decimal(
+        metadata,
+        "wind_speed_morning_avg",
+        _mean(_values(rows, "wind_speed", hour_start=6, hour_end=11)),
+    )
+    _set_decimal(
+        metadata,
+        "wind_speed_afternoon_avg",
+        _mean(_values(rows, "wind_speed", hour_start=12, hour_end=17)),
+    )
+
+    _set_decimal(metadata, "humidity_avg", _mean(_values(rows, "humidity")))
+    _set_decimal(metadata, "humidity_max", _max(_values(rows, "humidity")))
+    _set_decimal(
+        metadata,
+        "humidity_morning_avg",
+        _mean(_values(rows, "humidity", hour_start=6, hour_end=11)),
+    )
+    _set_decimal(
+        metadata,
+        "humidity_afternoon_avg",
+        _mean(_values(rows, "humidity", hour_start=12, hour_end=17)),
+    )
+
+    _set_decimal(metadata, "dew_point_avg_c", _mean(_values(rows, "dew_point_c")))
+    _set_decimal(metadata, "dew_point_max_c", _max(_values(rows, "dew_point_c")))
+
+    _set_decimal(metadata, "cloud_cover_avg", _mean(_values(rows, "cloud_cover")))
+    _set_decimal(metadata, "cloud_cover_max", _max(_values(rows, "cloud_cover")))
+    _set_decimal(
+        metadata,
+        "cloud_cover_afternoon_avg",
+        _mean(_values(rows, "cloud_cover", hour_start=12, hour_end=17)),
+    )
+
+    _set_decimal(metadata, "precip_probability_max", _max(_values(rows, "precip_probability")))
+    _set_decimal(
+        metadata,
+        "precip_probability_afternoon_max",
+        _max(_values(rows, "precip_probability", hour_start=12, hour_end=17)),
+    )
+    _set_decimal(metadata, "precip_amount_sum", _sum(_values(rows, "precip_amount")))
+    _set_decimal(metadata, "pressure_avg", _mean(_values(rows, "pressure")))
+    _set_decimal(metadata, "pressure_trend_3h", _pressure_trend_3h(rows))
+    return metadata
 
 
 def parse_local_datetime(value: Any, timezone: ZoneInfo) -> datetime:
@@ -107,3 +190,72 @@ def build_disabled_provider_forecast(
         high_c=None,
         metadata=payload,
     )
+
+
+def _to_decimal(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        return Decimal(str(value))
+    except Exception:
+        return None
+
+
+def _values(
+    rows: list[dict[str, Any]],
+    key: str,
+    *,
+    hour_start: int | None = None,
+    hour_end: int | None = None,
+) -> list[Decimal]:
+    values: list[Decimal] = []
+    for row in rows:
+        hour = row["local_dt"].hour
+        if hour_start is not None and hour < hour_start:
+            continue
+        if hour_end is not None and hour > hour_end:
+            continue
+        value = row.get(key)
+        if value is not None:
+            values.append(value)
+    return values
+
+
+def _mean(values: list[Decimal]) -> Decimal | None:
+    if not values:
+        return None
+    return sum(values, start=Decimal("0")) / Decimal(len(values))
+
+
+def _max(values: list[Decimal]) -> Decimal | None:
+    if not values:
+        return None
+    return max(values)
+
+
+def _sum(values: list[Decimal]) -> Decimal | None:
+    if not values:
+        return None
+    return sum(values, start=Decimal("0"))
+
+
+def _set_decimal(target: dict[str, str], key: str, value: Decimal | None) -> None:
+    if value is None:
+        return
+    target[key] = str(value)
+
+
+def _pressure_trend_3h(rows: list[dict[str, Any]]) -> Decimal | None:
+    pressure_rows = [row for row in rows if row.get("pressure") is not None]
+    if len(pressure_rows) < 2:
+        return None
+    latest = pressure_rows[-1]
+    cutoff = latest["local_dt"] - timedelta(hours=3)
+    earlier = None
+    for row in reversed(pressure_rows[:-1]):
+        if row["local_dt"] <= cutoff:
+            earlier = row
+            break
+    if earlier is None:
+        return None
+    return latest["pressure"] - earlier["pressure"]

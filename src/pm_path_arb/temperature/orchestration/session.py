@@ -22,7 +22,7 @@ from pm_path_arb.temperature.orchestration.scheduler import (
 )
 from pm_path_arb.temperature.orchestration.runtime import TemperaturePaperRuntime
 from pm_path_arb.temperature.persistence import FileDecisionLogStore, FileExecutionJournalStore
-from pm_path_arb.temperature.replay import FileTemperatureReplayDataset
+from pm_path_arb.temperature.replay.dataset import FileTemperatureReplayDataset
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
 
 
@@ -255,6 +255,7 @@ class TemperaturePaperSessionService:
                 cycle_inputs=step.cycle_inputs,
                 exposure=working_exposure,
                 kill_switch=TemperatureKillSwitchState(),
+                alpha=strategy_config.alpha,
                 pricing=strategy_config.pricing,
                 execution=strategy_config.execution,
                 risk=strategy_config.risk,
