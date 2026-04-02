@@ -161,12 +161,14 @@ class TemperatureAlphaService:
         event: TemperatureMarketEvent,
         fair_values: list[BucketFairValue],
         result: AlphaComputationResult,
+        forecast_snapshot: ForecastSnapshot,
         created_at: datetime | None = None,
     ):
         return self._scoring_service.score_event(
             event=event,
             fair_values=fair_values,
             estimate=result.estimate,
+            forecast_snapshot=forecast_snapshot,
             created_at=created_at or datetime.now(UTC),
         )
 

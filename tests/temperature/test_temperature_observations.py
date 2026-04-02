@@ -4,7 +4,7 @@ from decimal import Decimal
 import httpx
 
 from pm_path_arb.temperature.forecast import ForecastRequest, TemperatureOfficialObservationService
-from pm_path_arb.temperature.models.common import ResolutionSource
+from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, ResolutionSource
 from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot, ProviderForecast
 from pm_path_arb.temperature.forecast.ensemble import TemperatureEnsembleService
 from pm_path_arb.temperature.config import TemperatureForecastConfig
@@ -201,4 +201,65 @@ def test_ensemble_service_applies_official_observation_constraints() -> None:
         built_at=datetime(2026, 4, 2, 6, 0, tzinfo=UTC),
     )
 
-    assert result.distribution.probabilities_by_temp_c == {25: Decimal("1")}
+    assert 24 not in result.distribution.probabilities_by_temp_c
+    assert result.distribution.probabilities_by_temp_c[25] > Decimal("0")
+    assert any(temp_c > 25 for temp_c in result.distribution.probabilities_by_temp_c)
+    assert result.distribution.probabilities_by_temp_c[25] < Decimal("1")
+
+
+def test_ensemble_service_boosts_observed_bucket_when_multiple_sources_show_pullback() -> None:
+    result = TemperatureEnsembleService().build(
+        city_key="madrid",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-1",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=datetime(2026, 4, 2, 5, 0, tzinfo=UTC),
+                fetched_at=datetime(2026, 4, 2, 5, 0, tzinfo=UTC),
+                high_c=Decimal("27.0"),
+                hourly_points=[
+                    HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 2, 11, 0, tzinfo=UTC), temp_c=Decimal("24.0")),
+                    HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 2, 12, 0, tzinfo=UTC), temp_c=Decimal("25.0")),
+                    HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 2, 13, 0, tzinfo=UTC), temp_c=Decimal("24.6")),
+                ],
+                metadata={"timezone": "Europe/Madrid"},
+            ),
+            ProviderForecast(
+                provider_forecast_id="pf-2",
+                provider_id="noaa_gfs",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="NOAA GFS",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=datetime(2026, 4, 2, 5, 0, tzinfo=UTC),
+                fetched_at=datetime(2026, 4, 2, 5, 0, tzinfo=UTC),
+                high_c=Decimal("28.0"),
+                hourly_points=[
+                    HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 2, 11, 0, tzinfo=UTC), temp_c=Decimal("24.5")),
+                    HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 2, 12, 0, tzinfo=UTC), temp_c=Decimal("25.2")),
+                    HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 2, 13, 0, tzinfo=UTC), temp_c=Decimal("24.7")),
+                ],
+                metadata={"timezone": "Europe/Madrid"},
+            ),
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-1",
+            source_name="wunderground.com",
+            target_date=date(2026, 4, 2),
+            fetched_at=datetime(2026, 4, 2, 6, 0, tzinfo=UTC),
+            status="success",
+            observed_high_c=Decimal("25.0"),
+            observed_high_bucket_c=25,
+            first_pullback_seen=True,
+            observation_finalized=True,
+        ),
+        config=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs"], min_quorum=1),
+        built_at=datetime(2026, 4, 2, 6, 0, tzinfo=UTC),
+    )
+
+    assert result.distribution.probabilities_by_temp_c[25] > result.distribution.probabilities_by_temp_c[26]

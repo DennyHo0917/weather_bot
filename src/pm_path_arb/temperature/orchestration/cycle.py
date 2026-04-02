@@ -137,6 +137,7 @@ class TemperatureEntryCycleService:
             event=event,
             fair_values=fair_values,
             result=alpha_result,
+            forecast_snapshot=forecast_snapshot,
             created_at=now,
         )
         candidate_envelopes = self._candidate_selector.build_candidates(

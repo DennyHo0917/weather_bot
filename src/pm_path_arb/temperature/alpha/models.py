@@ -178,6 +178,8 @@ class ScoredTemperatureOpportunity(TemperatureBaseModel):
     entry_ev_net: Decimal
     confidence_score: Decimal
     execution_score: Decimal
+    observation_pullback_sources: int = 0
+    observation_score_multiplier: Decimal = Decimal("1")
     final_score: Decimal
     rank_within_event: int
     global_rank: int | None = None

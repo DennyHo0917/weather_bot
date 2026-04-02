@@ -11,6 +11,7 @@ from pm_path_arb.temperature.models import (
     BucketFairValue,
     ForecastSnapshot,
     HourlyTemperaturePoint,
+    OfficialObservationSnapshot,
     PricingExplanation,
     ProviderForecast,
     ResolutionSource,
@@ -281,9 +282,102 @@ def test_alpha_scoring_service_ranks_tighter_book_ahead_of_wider_book() -> None:
             ),
         ],
         estimate=result.estimate,
+        forecast_snapshot=_snapshot(now),
         created_at=now,
     )
 
     assert [item.token_id for item in scored] == ["token-a", "token-b"]
     assert scored[0].rank_within_event == 1
     assert scored[1].rank_within_event == 2
+
+
+def test_alpha_scoring_service_applies_pullback_consensus_bonus_only_to_observed_bucket() -> None:
+    now = datetime(2026, 4, 1, 14, 0, tzinfo=UTC)
+    snapshot = _snapshot(now).model_copy(
+        update={
+            "official_observation": OfficialObservationSnapshot(
+                observation_id="obs-1",
+                source_name="wunderground.com",
+                target_date=date(2026, 4, 1),
+                fetched_at=now,
+                observed_high_c=Decimal("19.0"),
+                observed_high_bucket_c=19,
+                first_pullback_seen=True,
+                observation_finalized=True,
+            ),
+            "providers": [
+                _provider(
+                    "open_meteo",
+                    "19",
+                    fetched_at=now,
+                    metadata={"timezone": "Europe/London"},
+                ).model_copy(
+                    update={
+                        "hourly_points": [
+                            HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 1, 12, 0, tzinfo=UTC), temp_c=Decimal("18.5")),
+                            HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 1, 13, 0, tzinfo=UTC), temp_c=Decimal("19.0")),
+                            HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 1, 14, 0, tzinfo=UTC), temp_c=Decimal("18.6")),
+                        ],
+                    }
+                ),
+                _provider(
+                    "noaa_gfs",
+                    "19",
+                    fetched_at=now,
+                    metadata={"timezone": "Europe/London"},
+                ).model_copy(
+                    update={
+                        "hourly_points": [
+                            HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 1, 12, 0, tzinfo=UTC), temp_c=Decimal("18.6")),
+                            HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 1, 13, 0, tzinfo=UTC), temp_c=Decimal("19.1")),
+                            HourlyTemperaturePoint(ts_utc=datetime(2026, 4, 1, 14, 0, tzinfo=UTC), temp_c=Decimal("18.7")),
+                        ],
+                    }
+                ),
+            ],
+        }
+    )
+    service = TemperatureAlphaService()
+    result = service.build(
+        event=_event(),
+        forecast_snapshot=snapshot,
+        baseline_distribution=_distribution(now),
+        alpha_config=TemperatureAlphaConfig(enabled=False),
+        generated_at=now,
+    )
+    fair_values = [
+        BucketFairValue(
+            pricing_id="pricing-a",
+            token_id="token-a",
+            bucket_probability=Decimal("0.40"),
+            fair_value=Decimal("0.40"),
+            entry_price_target=Decimal("0.35"),
+            exit_price_target=Decimal("0.45"),
+            ev_net_entry=Decimal("0.06"),
+            ev_net_exit=Decimal("0.01"),
+            explanation=PricingExplanation(provider_ids=["open_meteo", "noaa_gfs"], fee_cost=Decimal("0.01"), fill_penalty=Decimal("0.01"), stale_penalty=Decimal("0.00")),
+        ),
+        BucketFairValue(
+            pricing_id="pricing-b",
+            token_id="token-b",
+            bucket_probability=Decimal("0.40"),
+            fair_value=Decimal("0.40"),
+            entry_price_target=Decimal("0.35"),
+            exit_price_target=Decimal("0.45"),
+            ev_net_entry=Decimal("0.06"),
+            ev_net_exit=Decimal("0.01"),
+            explanation=PricingExplanation(provider_ids=["open_meteo", "noaa_gfs"], fee_cost=Decimal("0.01"), fill_penalty=Decimal("0.01"), stale_penalty=Decimal("0.00")),
+        ),
+    ]
+    scored = TemperatureAlphaScoringService().score_event(
+        event=_event(),
+        fair_values=fair_values,
+        estimate=result.estimate,
+        forecast_snapshot=snapshot,
+        created_at=now,
+    )
+
+    assert scored[0].token_id == "token-b"
+    assert scored[0].observation_pullback_sources == 3
+    assert scored[0].observation_score_multiplier > Decimal("1")
+    assert scored[0].final_score > scored[1].final_score
