@@ -31,6 +31,12 @@ _SLUG_CITY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _TEMPERATURE_KEYWORDS = ("temperature", "highest temperature", "high temperature", "forecast high")
+_GLOBAL_TEMPERATURE_SEARCH_QUERIES = (
+    "highest temperature",
+    "temperature in",
+    "temperature",
+    "weather",
+)
 
 
 class TemperatureEventSearchSource(Protocol):
@@ -108,10 +114,17 @@ class TemperatureMarketCatalogService:
     ) -> list[dict[str, Any]]:
         if self._search_source is None:
             raise ConfigurationError("search_source is required for live catalog discovery")
+
+        search_results = self._scan_active_event_payloads_via_public_search(
+            page_size=page_size,
+            max_pages=max_pages,
+        )
+        if search_results:
+            return search_results
+
         list_events = getattr(self._search_source, "list_events", None)
         if not callable(list_events):
             raise ConfigurationError("search_source does not support global event listing")
-
         deduped_events: dict[str, dict[str, Any]] = {}
         for page_index in range(max_pages):
             offset = page_index * page_size
@@ -135,6 +148,52 @@ class TemperatureMarketCatalogService:
                 deduped_events[event_key] = self._enrich_event_payload(event_payload)
             if len(payload) < page_size:
                 break
+        return list(deduped_events.values())
+
+    def _scan_active_event_payloads_via_public_search(
+        self,
+        *,
+        page_size: int,
+        max_pages: int,
+    ) -> list[dict[str, Any]]:
+        public_search = getattr(self._search_source, "public_search", None)
+        if not callable(public_search):
+            return []
+
+        deduped_events: dict[str, dict[str, Any]] = {}
+        limit_per_type = max(10, min(page_size, 100))
+        for query in _GLOBAL_TEMPERATURE_SEARCH_QUERIES:
+            for page in range(1, max_pages + 1):
+                payload = public_search(
+                    query=query,
+                    events_status="active",
+                    limit_per_type=limit_per_type,
+                    page=page,
+                    keep_closed_markets=0,
+                    search_tags=False,
+                    search_profiles=False,
+                    optimized=False,
+                )
+                if not isinstance(payload, dict):
+                    raise TypeError("global public-search listing must return an object payload")
+                events = payload.get("events") or []
+                if not isinstance(events, list):
+                    raise TypeError("global public-search payload must expose an events list")
+                if not events:
+                    break
+                for event_payload in events:
+                    if not isinstance(event_payload, dict):
+                        continue
+                    if not self._looks_like_temperature_event(event_payload):
+                        continue
+                    event_key = str(event_payload.get("id") or event_payload.get("slug") or "")
+                    if not event_key:
+                        continue
+                    if event_key in deduped_events:
+                        continue
+                    deduped_events[event_key] = self._enrich_event_payload(event_payload)
+                if len(events) < limit_per_type:
+                    break
         return list(deduped_events.values())
 
     def infer_city_name(self, event_payload: dict[str, Any]) -> str | None:

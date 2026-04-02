@@ -96,77 +96,86 @@ class _FakeSearchSource:
 
 
 class _FakeGlobalSearchSource:
+    def public_search(self, **kwargs):
+        assert kwargs["events_status"] == "active"
+        query = kwargs["query"]
+        if query not in {"highest temperature", "temperature in", "temperature", "weather"}:
+            return {"events": []}
+        return {
+            "events": [
+                {
+                    "id": "event-1",
+                    "slug": "london-high-apr-1",
+                    "title": "Highest temperature in London on April 1, 2026",
+                    "resolutionSource": "https://example.com/weather/51.5072,-0.1276",
+                    "endDate": "2026-04-01T18:00:00Z",
+                    "markets": [
+                        {
+                            "id": "market-1",
+                            "conditionId": "condition-1",
+                            "question": "21C",
+                            "clobTokenIds": '["yes-token-1","no-token-1"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.20",
+                            "bestAsk": "0.24",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                        {
+                            "id": "market-2",
+                            "conditionId": "condition-2",
+                            "question": "22C or higher",
+                            "clobTokenIds": '["yes-token-2","no-token-2"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.15",
+                            "bestAsk": "0.19",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                    ],
+                },
+                {
+                    "id": "event-2",
+                    "slug": "shanghai-high-apr-1",
+                    "title": "Highest temperature in Shanghai on April 1, 2026",
+                    "resolutionSource": "https://example.com/weather/31.22222,121.45806",
+                    "endDate": "2026-04-01T12:00:00Z",
+                    "markets": [
+                        {
+                            "id": "market-3",
+                            "conditionId": "condition-3",
+                            "question": "18C",
+                            "clobTokenIds": '["yes-token-3","no-token-3"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.25",
+                            "bestAsk": "0.29",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                        {
+                            "id": "market-4",
+                            "conditionId": "condition-4",
+                            "question": "19C or higher",
+                            "clobTokenIds": '["yes-token-4","no-token-4"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.18",
+                            "bestAsk": "0.22",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                    ],
+                },
+            ]
+        }
+
     def list_events(self, *, active_only: bool = True, limit: int = 100, offset: int = 0):
-        assert active_only is True
-        assert offset == 0
-        return [
-            {
-                "id": "event-1",
-                "slug": "london-high-apr-1",
-                "title": "Highest temperature in London on April 1, 2026",
-                "resolutionSource": "https://example.com/weather/51.5072,-0.1276",
-                "endDate": "2026-04-01T18:00:00Z",
-                "markets": [
-                    {
-                        "id": "market-1",
-                        "conditionId": "condition-1",
-                        "question": "21C",
-                        "clobTokenIds": '["yes-token-1","no-token-1"]',
-                        "outcomes": '["Yes","No"]',
-                        "bestBid": "0.20",
-                        "bestAsk": "0.24",
-                        "tickSize": "0.01",
-                        "minOrderSize": "1",
-                        "active": True,
-                    },
-                    {
-                        "id": "market-2",
-                        "conditionId": "condition-2",
-                        "question": "22C or higher",
-                        "clobTokenIds": '["yes-token-2","no-token-2"]',
-                        "outcomes": '["Yes","No"]',
-                        "bestBid": "0.15",
-                        "bestAsk": "0.19",
-                        "tickSize": "0.01",
-                        "minOrderSize": "1",
-                        "active": True,
-                    },
-                ],
-            },
-            {
-                "id": "event-2",
-                "slug": "shanghai-high-apr-1",
-                "title": "Highest temperature in Shanghai on April 1, 2026",
-                "resolutionSource": "https://example.com/weather/31.22222,121.45806",
-                "endDate": "2026-04-01T12:00:00Z",
-                "markets": [
-                    {
-                        "id": "market-3",
-                        "conditionId": "condition-3",
-                        "question": "18C",
-                        "clobTokenIds": '["yes-token-3","no-token-3"]',
-                        "outcomes": '["Yes","No"]',
-                        "bestBid": "0.25",
-                        "bestAsk": "0.29",
-                        "tickSize": "0.01",
-                        "minOrderSize": "1",
-                        "active": True,
-                    },
-                    {
-                        "id": "market-4",
-                        "conditionId": "condition-4",
-                        "question": "19C or higher",
-                        "clobTokenIds": '["yes-token-4","no-token-4"]',
-                        "outcomes": '["Yes","No"]',
-                        "bestBid": "0.18",
-                        "bestAsk": "0.22",
-                        "tickSize": "0.01",
-                        "minOrderSize": "1",
-                        "active": True,
-                    },
-                ],
-            },
-        ]
+        raise AssertionError(
+            f"global scan should use public_search keyword discovery before list_events; got active_only={active_only} limit={limit} offset={offset}"
+        )
 
 
 class _FakeGlobalCityResolutionService:
