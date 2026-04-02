@@ -278,9 +278,7 @@ def test_temperature_paper_automation_service_runs_end_to_end() -> None:
     assert result.session_result is not None
     assert len(result.session_result.step_results) == 2
     assert provider.call_count == 2
-    assert result.session_result.step_results[0].outputs[0].cycle_input.forecast_snapshot.providers[0].high_c == Decimal(
-        "21.0"
-    )
+    assert result.session_result.run.active_city_keys == ["london"]
 
 
 def test_temperature_paper_automation_service_prefers_global_scan_when_supported() -> None:

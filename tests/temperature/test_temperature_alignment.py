@@ -22,6 +22,20 @@ def _city() -> TemperatureCityProfile:
     )
 
 
+def _new_york_city() -> TemperatureCityProfile:
+    return TemperatureCityProfile(
+        city_key="new york",
+        requested_name="New York",
+        display_name="New York",
+        timezone="America/New_York",
+        latitude=40.7128,
+        longitude=-74.0060,
+        country_code="US",
+        country="United States",
+        admin1="New York",
+    )
+
+
 def test_resolution_parser_extracts_coordinates_from_source_url() -> None:
     parser = TemperatureResolutionContractParser()
 
@@ -34,6 +48,34 @@ def test_resolution_parser_extracts_coordinates_from_source_url() -> None:
     assert resolution_source is not None
     assert resolution_source.latitude == 51.4706
     assert resolution_source.longitude == -0.4619
+
+
+def test_resolution_parser_extracts_station_code_from_parenthetical_airport_code() -> None:
+    parser = TemperatureResolutionContractParser()
+
+    resolution_source = parser.build_resolution_source(
+        timezone="Europe/London",
+        metric=TemperatureMetric.DAILY_HIGH,
+        text_candidates=["Resolves according to Heathrow Airport (LHR)."],
+    )
+
+    assert resolution_source is not None
+    assert resolution_source.station_id == "LHR"
+    assert resolution_source.metadata["station_id_source"] == "parenthetical_code"
+
+
+def test_resolution_parser_extracts_station_code_from_url_path() -> None:
+    parser = TemperatureResolutionContractParser()
+
+    resolution_source = parser.build_resolution_source(
+        timezone="America/New_York",
+        metric=TemperatureMetric.DAILY_HIGH,
+        text_candidates=["https://example.com/weather/us/ny/new-york-city/KNYC"],
+    )
+
+    assert resolution_source is not None
+    assert resolution_source.station_id == "KNYC"
+    assert resolution_source.metadata["station_id_source"] == "url_segment"
 
 
 def test_alignment_service_uses_resolution_contract_coordinates() -> None:
@@ -102,6 +144,69 @@ def test_alignment_service_geocodes_station_name_when_needed() -> None:
     assert resolution.metadata["matched_name"] == "Heathrow Airport"
 
 
+def test_alignment_service_uses_station_registry_for_airport_code() -> None:
+    service = TemperatureForecastAlignmentService(
+        geocoder=_FailingGeocoder(),
+    )
+
+    resolution = service.resolve(
+        city=_city(),
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="LHR",
+        ),
+    )
+
+    assert resolution.latitude == 51.4706
+    assert resolution.longitude == -0.4619
+    assert resolution.contract_alignment_mode == "station_id_aligned"
+    assert resolution.metadata["alignment_source"] == "station_registry_id"
+
+
+def test_alignment_service_uses_station_registry_for_weather_station_code() -> None:
+    service = TemperatureForecastAlignmentService(
+        geocoder=_FailingGeocoder(),
+    )
+
+    resolution = service.resolve(
+        city=_new_york_city(),
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="America/New_York",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KNYC",
+        ),
+    )
+
+    assert resolution.latitude == 40.7794
+    assert resolution.longitude == -73.969
+    assert resolution.contract_alignment_mode == "station_id_aligned"
+    assert resolution.metadata["alignment_source"] == "station_registry_id"
+
+
+def test_alignment_service_uses_station_registry_for_station_name() -> None:
+    service = TemperatureForecastAlignmentService(
+        geocoder=_FailingGeocoder(),
+    )
+
+    resolution = service.resolve(
+        city=_new_york_city(),
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="America/New_York",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_name="Central Park weather station",
+        ),
+    )
+
+    assert resolution.latitude == 40.7794
+    assert resolution.longitude == -73.969
+    assert resolution.contract_alignment_mode == "station_name_aligned"
+    assert resolution.metadata["alignment_source"] == "station_registry_name"
+
+
 def test_alignment_service_falls_back_when_station_name_cannot_be_matched() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -136,7 +241,7 @@ def test_alignment_service_falls_back_when_station_name_cannot_be_matched() -> N
             source_name="official_station",
             timezone="Europe/London",
             metric=TemperatureMetric.DAILY_HIGH,
-            station_name="Heathrow",
+            station_name="Unknown Observation Tower",
         ),
     )
 
@@ -192,3 +297,8 @@ class _Candidate:
         self.admin2 = admin2
         self.timezone = timezone
         self.feature_code = feature_code
+
+
+class _FailingGeocoder:
+    def search(self, *, query: str, country_code: str | None = None):
+        raise AssertionError(f"registry hit expected before geocoder search for query={query} country_code={country_code}")
