@@ -78,6 +78,20 @@ def test_resolution_parser_extracts_station_code_from_url_path() -> None:
     assert resolution_source.metadata["station_id_source"] == "url_segment"
 
 
+def test_resolution_parser_prefers_weather_gov_site_query_param() -> None:
+    parser = TemperatureResolutionContractParser()
+
+    resolution_source = parser.build_resolution_source(
+        timezone="Asia/Taipei",
+        metric=TemperatureMetric.DAILY_HIGH,
+        text_candidates=["https://www.weather.gov/wrh/timeseries?site=RCTP"],
+    )
+
+    assert resolution_source is not None
+    assert resolution_source.station_id == "RCTP"
+    assert resolution_source.metadata["station_id_source"] == "url_segment"
+
+
 def test_alignment_service_uses_resolution_contract_coordinates() -> None:
     service = TemperatureForecastAlignmentService()
 

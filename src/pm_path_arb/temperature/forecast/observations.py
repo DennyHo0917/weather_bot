@@ -1,0 +1,391 @@
+from __future__ import annotations
+
+import math
+import csv
+import io
+from datetime import UTC, datetime
+from decimal import Decimal, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from pm_path_arb.common.errors import ExternalApiUnavailableError
+from pm_path_arb.temperature.forecast.base import ForecastRequest
+from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot
+from pm_path_arb.weather.models import ResolvedCity
+from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
+
+_WUNDERGROUND_HOSTS = {"wunderground.com"}
+_WEATHER_GOV_HOSTS = {"weather.gov", "noaa.gov"}
+_PULLBACK_THRESHOLD_C = Decimal("0.2")
+
+
+class TemperatureOfficialObservationService:
+    def __init__(
+        self,
+        *,
+        wunderground_provider: WundergroundTemperatureProvider | None = None,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self._client = http_client or httpx.Client(
+            timeout=20.0,
+            headers={"User-Agent": "Mozilla/5.0 pm-temperature-bot"},
+        )
+        self._wunderground_provider = wunderground_provider or WundergroundTemperatureProvider(
+            http_client=self._client
+        )
+
+    def fetch(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+    ) -> OfficialObservationSnapshot | None:
+        resolution_source = request.resolution_source
+        if resolution_source is None:
+            return None
+        local_today = built_at.astimezone(ZoneInfo(request.timezone)).date()
+        if request.target_date > local_today:
+            return None
+        hostname = str(resolution_source.source_name or "").casefold()
+        if hostname in _WUNDERGROUND_HOSTS:
+            return self._fetch_wunderground(request=request, built_at=built_at)
+        if hostname in _WEATHER_GOV_HOSTS:
+            return self._fetch_weather_gov(request=request, built_at=built_at)
+        return self._unsupported_snapshot(
+            request=request,
+            built_at=built_at,
+            reason="unsupported_resolution_source",
+        )
+
+    def _fetch_wunderground(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+    ) -> OfficialObservationSnapshot:
+        city = ResolvedCity(
+            city_key=request.city_key,
+            requested_name=request.display_name,
+            display_name=request.display_name,
+            timezone=request.timezone,
+            latitude=float(request.latitude or 0),
+            longitude=float(request.longitude or 0),
+            country_code=None,
+            country=None,
+            admin1=None,
+            reference_unit="C",
+            wunderground_url=str(request.resolution_source.url or ""),
+            market_terms=(request.city_key,),
+        )
+        try:
+            reference = self._wunderground_provider.fetch_daily_high(
+                city=city,
+                target_date=request.target_date,
+                source_url=request.resolution_source.url,
+            )
+        except ExternalApiUnavailableError as exc:
+            return self._failed_snapshot(
+                request=request,
+                built_at=built_at,
+                reason=str(exc),
+            )
+        except Exception as exc:
+            return self._failed_snapshot(
+                request=request,
+                built_at=built_at,
+                reason=str(exc),
+            )
+
+        hourly_points = [
+            point
+            for point in (
+                _convert_legacy_hourly_point(raw_point) for raw_point in reference.hourly_points
+            )
+            if point.ts_utc.astimezone(ZoneInfo(request.timezone)).date() == request.target_date
+        ]
+        hourly_points.sort(key=lambda item: item.ts_utc)
+        observed_high_c = max((point.temp_c for point in hourly_points), default=reference.high_c)
+        latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
+        peak_point, pullback_point = _detect_first_pullback(hourly_points)
+        observed_high_bucket_c = (
+            _round_temperature_bucket(observed_high_c) if observed_high_c is not None else None
+        )
+        minutes_since_peak = None
+        if peak_point is not None:
+            minutes_since_peak = max(0, int((built_at - peak_point.ts_utc).total_seconds() // 60))
+
+        return OfficialObservationSnapshot(
+            observation_id=(
+                f"obs:wunderground:{request.city_key}:{request.target_date.isoformat()}:"
+                f"{built_at.isoformat()}"
+            ),
+            source_name="wunderground.com",
+            source_url=request.resolution_source.url,
+            status="success",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            observed_high_c=observed_high_c,
+            observed_high_bucket_c=observed_high_bucket_c,
+            latest_observed_temp_c=latest_observed_temp_c,
+            peak_observed_at=None if peak_point is None else peak_point.ts_utc,
+            first_pullback_seen=pullback_point is not None,
+            first_pullback_at=None if pullback_point is None else pullback_point.ts_utc,
+            minutes_since_peak=minutes_since_peak,
+            observation_finalized=_observation_finalized(
+                request=request,
+                built_at=built_at,
+                first_pullback_seen=pullback_point is not None,
+            ),
+            hourly_points=hourly_points,
+            metadata={
+                "adapter": "wunderground",
+                "hourly_source_url": reference.hourly_source_url,
+                "daily_source_url": reference.source_url,
+                "hourly_point_count": len(hourly_points),
+                "source_unit": reference.source_unit,
+            },
+        )
+
+    def _fetch_weather_gov(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+    ) -> OfficialObservationSnapshot:
+        station_id = str(request.resolution_source.station_id or "").strip().upper()
+        if not station_id:
+            return self._unsupported_snapshot(
+                request=request,
+                built_at=built_at,
+                reason="weather_gov_missing_station_id",
+            )
+        timezone = ZoneInfo(request.timezone)
+        local_today = built_at.astimezone(timezone).date()
+        if request.target_date < local_today:
+            local_end = datetime.combine(request.target_date, datetime.max.time(), tzinfo=timezone)
+        else:
+            local_end = built_at.astimezone(timezone)
+        local_start = datetime.combine(request.target_date, datetime.min.time(), tzinfo=timezone)
+        try:
+            hourly_points, metadata = self._fetch_aviationweather_metars(
+                station_id=station_id,
+                start_utc=local_start.astimezone(UTC),
+                end_utc=local_end.astimezone(UTC),
+            )
+        except ExternalApiUnavailableError as exc:
+            return self._failed_snapshot(
+                request=request,
+                built_at=built_at,
+                reason=str(exc),
+            )
+
+        observed_high_c = max((point.temp_c for point in hourly_points), default=None)
+        observed_high_bucket_c = (
+            _round_temperature_bucket(observed_high_c) if observed_high_c is not None else None
+        )
+        latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
+        peak_point, pullback_point = _detect_first_pullback(hourly_points)
+        minutes_since_peak = None
+        if peak_point is not None:
+            minutes_since_peak = max(0, int((built_at - peak_point.ts_utc).total_seconds() // 60))
+        return OfficialObservationSnapshot(
+            observation_id=(
+                f"obs:weather-gov:{request.city_key}:{request.target_date.isoformat()}:"
+                f"{built_at.isoformat()}"
+            ),
+            source_name="weather.gov",
+            source_url=request.resolution_source.url,
+            status="success",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            observed_high_c=observed_high_c,
+            observed_high_bucket_c=observed_high_bucket_c,
+            latest_observed_temp_c=latest_observed_temp_c,
+            peak_observed_at=None if peak_point is None else peak_point.ts_utc,
+            first_pullback_seen=pullback_point is not None,
+            first_pullback_at=None if pullback_point is None else pullback_point.ts_utc,
+            minutes_since_peak=minutes_since_peak,
+            observation_finalized=_observation_finalized(
+                request=request,
+                built_at=built_at,
+                first_pullback_seen=pullback_point is not None,
+            ),
+            hourly_points=hourly_points,
+            metadata={
+                "adapter": "aviationweather_dataserver",
+                "station_id": station_id,
+                **metadata,
+            },
+        )
+
+    def _fetch_aviationweather_metars(
+        self,
+        *,
+        station_id: str,
+        start_utc: datetime,
+        end_utc: datetime,
+    ) -> tuple[list[object], dict[str, object]]:
+        response = self._client.get(
+            "https://aviationweather.gov/api/data/dataserver",
+            params={
+                "requestType": "retrieve",
+                "dataSource": "metars",
+                "format": "csv",
+                "stationString": station_id,
+                "startTime": start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "endTime": end_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+        )
+        response.raise_for_status()
+        rows = list(csv.DictReader(io.StringIO(response.text)))
+        hourly_points = []
+        station_name = None
+        latitude = None
+        longitude = None
+        for row in rows:
+            raw_temp = _strip_or_none(row.get("temp_c"))
+            raw_time = _strip_or_none(row.get("observation_time"))
+            if not raw_temp or not raw_time:
+                continue
+            try:
+                point_dt = datetime.fromisoformat(raw_time.replace("Z", "+00:00")).astimezone(UTC)
+                temp_c = Decimal(str(raw_temp))
+            except Exception:
+                continue
+            hourly_points.append(
+                _convert_point(ts_utc=point_dt, temp_c=temp_c)
+            )
+            station_name = station_name or _strip_or_none(row.get("station_id")) or _strip_or_none(row.get("raw_text"))
+            latitude = latitude or _strip_or_none(row.get("latitude"))
+            longitude = longitude or _strip_or_none(row.get("longitude"))
+        hourly_points.sort(key=lambda item: item.ts_utc)
+        if not hourly_points:
+            raise ExternalApiUnavailableError(
+                f"aviationweather dataserver returned no METAR observations for {station_id}"
+            )
+        return hourly_points, {
+            "observation_count": len(hourly_points),
+            "station_name": station_name,
+            "latitude": latitude,
+            "longitude": longitude,
+        }
+
+    def _unsupported_snapshot(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        reason: str,
+    ) -> OfficialObservationSnapshot:
+        return OfficialObservationSnapshot(
+            observation_id=(
+                f"obs:unsupported:{request.city_key}:{request.target_date.isoformat()}:"
+                f"{built_at.isoformat()}"
+            ),
+            source_name=str(request.resolution_source.source_name),
+            source_url=request.resolution_source.url,
+            status="unsupported",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            metadata={"reason": reason},
+        )
+
+    def _failed_snapshot(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        reason: str,
+    ) -> OfficialObservationSnapshot:
+        return OfficialObservationSnapshot(
+            observation_id=(
+                f"obs:failed:{request.city_key}:{request.target_date.isoformat()}:"
+                f"{built_at.isoformat()}"
+            ),
+            source_name=str(request.resolution_source.source_name),
+            source_url=request.resolution_source.url,
+            status="failed",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            metadata={"reason": reason},
+        )
+
+
+def _convert_legacy_hourly_point(raw_point) -> object:
+    from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
+
+    return HourlyTemperaturePoint(
+        ts_utc=raw_point.local_time.astimezone(UTC),
+        temp_c=raw_point.temperature_c,
+    )
+
+
+def _convert_point(*, ts_utc: datetime, temp_c: Decimal):
+    from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
+
+    return HourlyTemperaturePoint(
+        ts_utc=ts_utc,
+        temp_c=temp_c,
+    )
+
+
+def _strip_or_none(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _detect_first_pullback(hourly_points):
+    peak_point = None
+    for point in hourly_points:
+        if peak_point is None or point.temp_c > peak_point.temp_c:
+            peak_point = point
+            continue
+        if point.temp_c <= peak_point.temp_c - _PULLBACK_THRESHOLD_C:
+            return peak_point, point
+    return peak_point, None
+
+
+def _round_temperature_bucket(value: Decimal) -> int:
+    return int(value.to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def _observation_finalized(
+    *,
+    request: ForecastRequest,
+    built_at: datetime,
+    first_pullback_seen: bool,
+) -> bool:
+    if first_pullback_seen:
+        return True
+    timezone = ZoneInfo(request.timezone)
+    local_now = built_at.astimezone(timezone)
+    if local_now.date() > request.target_date:
+        return True
+    if local_now.date() < request.target_date:
+        return False
+    if request.latitude is None or request.longitude is None:
+        return False
+    sunset_hour = _approximate_sunset_hour(
+        latitude=request.latitude,
+        target_date=request.target_date,
+    )
+    current_hour = Decimal(str(local_now.hour)) + (Decimal(str(local_now.minute)) / Decimal("60"))
+    return current_hour >= sunset_hour
+
+
+def _approximate_sunset_hour(*, latitude: float, target_date) -> Decimal:
+    day_of_year = target_date.timetuple().tm_yday
+    latitude_radians = math.radians(latitude)
+    declination = math.radians(23.44) * math.sin(2 * math.pi * (284 + day_of_year) / 365)
+    cosine_hour_angle = -math.tan(latitude_radians) * math.tan(declination)
+    if cosine_hour_angle <= -1:
+        daylight_hours = 24.0
+    elif cosine_hour_angle >= 1:
+        daylight_hours = 0.0
+    else:
+        daylight_hours = (2 * math.degrees(math.acos(cosine_hour_angle))) / 15.0
+    sunset = min(24.0, 12.0 + (daylight_hours / 2.0))
+    return Decimal(f"{sunset:.2f}")

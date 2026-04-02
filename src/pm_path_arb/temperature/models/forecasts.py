@@ -24,11 +24,31 @@ class ProviderForecast(TemperatureBaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class OfficialObservationSnapshot(TemperatureBaseModel):
+    observation_id: str
+    source_name: str
+    source_url: str | None = None
+    status: str = "success"
+    target_date: date
+    fetched_at: datetime
+    observed_high_c: Decimal | None = None
+    observed_high_bucket_c: int | None = None
+    latest_observed_temp_c: Decimal | None = None
+    peak_observed_at: datetime | None = None
+    first_pullback_seen: bool = False
+    first_pullback_at: datetime | None = None
+    minutes_since_peak: int | None = None
+    observation_finalized: bool = False
+    hourly_points: list[HourlyTemperaturePoint] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class ForecastSnapshot(TemperatureBaseModel):
     forecast_snapshot_id: str
     city_key: str
     target_date: date
     providers: list[ProviderForecast] = Field(default_factory=list)
+    official_observation: OfficialObservationSnapshot | None = None
     built_at: datetime
     freshness_ok: bool
     provider_disagreement_score: Decimal
@@ -61,4 +81,3 @@ class TemperatureDistribution(TemperatureBaseModel):
         if any(value < 0 for value in self.probabilities_by_temp_c.values()):
             raise ValueError("distribution probabilities must be non-negative")
         return self
-

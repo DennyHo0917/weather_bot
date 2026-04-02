@@ -14,7 +14,12 @@ from pm_path_arb.temperature.forecast.calibration import (
 )
 from pm_path_arb.temperature.forecast.freshness import assess_forecast_freshness
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
-from pm_path_arb.temperature.models.forecasts import ForecastSnapshot, ProviderForecast, TemperatureDistribution
+from pm_path_arb.temperature.models.forecasts import (
+    ForecastSnapshot,
+    OfficialObservationSnapshot,
+    ProviderForecast,
+    TemperatureDistribution,
+)
 from pm_path_arb.temperature.pricing.distribution import discretized_normal_pmf, normalize_distribution
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
@@ -53,6 +58,29 @@ class EnsembleBuildResult(TemperatureBaseModel):
     provider_weights: dict[str, Decimal] = Field(default_factory=dict)
     disagreement_score_c: Decimal = Decimal("0")
     degraded_freshness: bool = False
+
+
+def _apply_official_observation_constraints(
+    *,
+    probabilities_by_temp_c: dict[int, Decimal],
+    observation: OfficialObservationSnapshot,
+) -> dict[int, Decimal]:
+    observed_bucket = observation.observed_high_bucket_c
+    if observation.status != "success" or observed_bucket is None:
+        return probabilities_by_temp_c
+
+    constrained = {
+        temp_c: probability
+        for temp_c, probability in probabilities_by_temp_c.items()
+        if temp_c >= observed_bucket
+    }
+    if observation.first_pullback_seen or observation.observation_finalized:
+        return {observed_bucket: Decimal("1")}
+    if observed_bucket not in constrained:
+        constrained[observed_bucket] = Decimal("0.000001")
+    else:
+        constrained[observed_bucket] = constrained[observed_bucket] * Decimal("1.50")
+    return normalize_distribution(constrained)
 
 
 PROVIDER_PROFILES: dict[str, ProviderProfile] = {
@@ -156,6 +184,7 @@ class TemperatureEnsembleService:
         providers: list[ProviderForecast],
         config: TemperatureForecastConfig,
         built_at: datetime,
+        official_observation: OfficialObservationSnapshot | None = None,
         forecast_snapshot_id: str | None = None,
         distribution_id: str | None = None,
     ) -> EnsembleBuildResult:
@@ -308,6 +337,11 @@ class TemperatureEnsembleService:
             )
 
         normalized_distribution = normalize_distribution(ensemble_distribution)
+        if official_observation is not None:
+            normalized_distribution = _apply_official_observation_constraints(
+                probabilities_by_temp_c=normalized_distribution,
+                observation=official_observation,
+            )
         disagreement = max(mu_values) - min(mu_values) if len(mu_values) > 1 else Decimal("0")
         snapshot = ForecastSnapshot(
             forecast_snapshot_id=forecast_snapshot_id
@@ -315,6 +349,7 @@ class TemperatureEnsembleService:
             city_key=city_key,
             target_date=target_date,
             providers=audited_providers,
+            official_observation=official_observation,
             built_at=built_at,
             freshness_ok=True,
             provider_disagreement_score=disagreement,

@@ -6,6 +6,7 @@ from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.config import TemperatureForecastConfig
 from pm_path_arb.temperature.forecast.base import ForecastRequest
 from pm_path_arb.temperature.forecast.ensemble import EnsembleBuildResult, TemperatureEnsembleService
+from pm_path_arb.temperature.forecast.observations import TemperatureOfficialObservationService
 from pm_path_arb.temperature.forecast.registry import ForecastProviderRegistry
 from pm_path_arb.temperature.models.forecasts import ProviderForecast
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderStatus
@@ -17,9 +18,11 @@ class TemperatureForecastPipelineService:
         *,
         registry: ForecastProviderRegistry,
         ensemble_service: TemperatureEnsembleService | None = None,
+        observation_service: TemperatureOfficialObservationService | None = None,
     ) -> None:
         self._registry = registry
         self._ensemble_service = ensemble_service or TemperatureEnsembleService()
+        self._observation_service = observation_service or TemperatureOfficialObservationService()
 
     def fetch_and_build(
         self,
@@ -29,6 +32,10 @@ class TemperatureForecastPipelineService:
         built_at: datetime | None = None,
     ) -> EnsembleBuildResult:
         fetched_at = built_at or datetime.now(UTC)
+        official_observation = self._observation_service.fetch(
+            request=request,
+            built_at=fetched_at,
+        )
         forecasts: list[ProviderForecast] = []
         for provider in self._registry.require(config.providers):
             try:
@@ -80,6 +87,7 @@ class TemperatureForecastPipelineService:
             city_key=request.city_key,
             target_date=request.target_date,
             providers=forecasts,
+            official_observation=official_observation,
             config=config,
             built_at=fetched_at,
         )

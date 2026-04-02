@@ -213,11 +213,18 @@ def _extract_coordinates(text: str | None) -> tuple[float | None, float | None]:
 
 def _extract_station_id_from_url(url: str) -> str | None:
     parsed = urlparse(url)
+    preferred_keys = ("site", "stid", "station", "stationid", "icao", "iata", "wmo")
+    query_params = parse_qs(parsed.query)
+    for key in preferred_keys:
+        for value in query_params.get(key, []):
+            candidate = value.strip().upper()
+            if _looks_like_station_id(candidate, allow_numeric=True):
+                return candidate
     for segment in reversed([part for part in parsed.path.split("/") if part]):
         candidate = segment.strip().upper()
         if _looks_like_station_id(candidate, allow_numeric=True):
             return candidate
-    for values in parse_qs(parsed.query).values():
+    for values in query_params.values():
         for value in values:
             candidate = value.strip().upper()
             if _looks_like_station_id(candidate, allow_numeric=True):

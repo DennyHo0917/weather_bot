@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal, ROUND_FLOOR
+from zoneinfo import ZoneInfo
 
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
@@ -64,6 +65,10 @@ def _has_station_aligned_provider(forecast_snapshot: ForecastSnapshot) -> bool:
         if alignment_mode in _STATION_ALIGNED_MODES:
             return True
     return False
+
+
+def _is_same_local_day(*, event: TemperatureMarketEvent, now: datetime) -> bool:
+    return now.astimezone(ZoneInfo(event.timezone)).date() == event.target_date
 
 
 class TemperatureCandidateSelector:
@@ -223,6 +228,25 @@ class TemperatureRiskPolicyService:
                     )
                 )
             return batch
+
+        if candidates and _is_same_local_day(event=candidates[0].event, now=now):
+            observation = forecast_snapshot.official_observation
+            if observation is None or observation.status != "success":
+                for envelope in candidates:
+                    batch.rejected.append(
+                        RiskDecision(
+                            candidate_id=envelope.candidate.candidate_id,
+                            token_id=envelope.candidate.token_id,
+                            approved=False,
+                            reason="official_observation_unavailable",
+                            details=(
+                                "same-day temperature markets require a successful official "
+                                "resolution-source observation snapshot"
+                            ),
+                            decided_at=now,
+                        )
+                    )
+                return batch
 
         for envelope in candidates:
             decision = self._evaluate_one(

@@ -8,7 +8,11 @@ from pm_path_arb.temperature.config import (
 )
 from pm_path_arb.temperature.models.common import ResolutionSource
 from pm_path_arb.temperature.models.decisions import TradeCandidate
-from pm_path_arb.temperature.models.forecasts import ForecastSnapshot, ProviderForecast
+from pm_path_arb.temperature.models.forecasts import (
+    ForecastSnapshot,
+    OfficialObservationSnapshot,
+    ProviderForecast,
+)
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
 from pm_path_arb.temperature.risk import (
@@ -378,6 +382,101 @@ def test_temperature_risk_policy_rejects_when_capacity_or_duplicates_are_exhaust
 
     assert locked_result.rejected[0].reason == "event_locked"
     assert cap_result.rejected[0].reason == "cap_exhausted"
+
+
+def test_temperature_risk_policy_rejects_same_day_without_official_observation() -> None:
+    event = _event()
+    event = event.model_copy(update={"target_date": date(2026, 4, 2)})
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-same-day",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=Decimal("0.35"),
+            market_price=Decimal("0.25"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "0.35", "0.06", "0.25"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.25"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot_with_provider_alignment("station_name_aligned"),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 2, 12, tzinfo=UTC),
+    )
+
+    assert result.approved == []
+    assert result.rejected[0].reason == "official_observation_unavailable"
+
+
+def test_temperature_risk_policy_accepts_same_day_with_official_observation() -> None:
+    event = _event()
+    event = event.model_copy(update={"target_date": date(2026, 4, 2)})
+    bucket = event.buckets[1]
+    fair_value = _fair_value("token-2", "0.40", "0.08", "0.27")
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-same-day-ok",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=fair_value.fair_value,
+            market_price=Decimal("0.27"),
+            edge=Decimal("0.13"),
+            ev_net=Decimal("0.08"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=1,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.27"),
+    )
+    snapshot = _snapshot_with_provider_alignment("station_name_aligned").model_copy(
+        update={
+            "official_observation": OfficialObservationSnapshot(
+                observation_id="obs-1",
+                source_name="wunderground.com",
+                status="success",
+                target_date=event.target_date,
+                fetched_at=datetime(2026, 4, 2, 11, tzinfo=UTC),
+                observed_high_c=Decimal("20"),
+                observed_high_bucket_c=20,
+            )
+        }
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=snapshot,
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 2, 12, tzinfo=UTC),
+    )
+
+    assert len(result.approved) == 1
 
 
 def test_temperature_risk_policy_rejects_on_event_churn_limit() -> None:

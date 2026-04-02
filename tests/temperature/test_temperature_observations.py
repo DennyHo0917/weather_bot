@@ -1,0 +1,157 @@
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+import httpx
+
+from pm_path_arb.temperature.forecast import ForecastRequest, TemperatureOfficialObservationService
+from pm_path_arb.temperature.models.common import ResolutionSource
+from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot, ProviderForecast
+from pm_path_arb.temperature.forecast.ensemble import TemperatureEnsembleService
+from pm_path_arb.temperature.config import TemperatureForecastConfig
+from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus, TemperatureMetric
+from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
+
+
+class _FakeResponse:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def raise_for_status(self) -> None:
+        return None
+
+
+class _MappedHttpClient:
+    def __init__(self, payloads: dict[str, str]) -> None:
+        self._payloads = payloads
+
+    def get(self, url: str):
+        return _FakeResponse(self._payloads[url])
+
+
+def test_official_observation_service_builds_wunderground_snapshot_and_detects_pullback() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/cn/taipei/RCTP"
+    hourly_url = "https://www.wunderground.com/hourly/cn/taipei/RCTP/date/2026-04-02"
+    daily_html = (
+        '"calendarDayTemperatureMax":[77],'
+        '"temperatureMax":[77],'
+        '"validTimeLocal":["2026-04-02T07:00:00+0800"]'
+    )
+    hourly_html = (
+        daily_html
+        + '"temperature":[74,77,75],'
+        '"temperatureFeelsLike":[74,77,75],'
+        '"wxPhraseShort":["Sunny","Sunny","Sunny"],'
+        '"validTimeLocal":["2026-04-02T12:00:00+0800","2026-04-02T13:00:00+0800","2026-04-02T14:00:00+0800"]'
+    )
+    provider = WundergroundTemperatureProvider(
+        http_client=_MappedHttpClient({daily_url: daily_html, hourly_url: hourly_html})
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="taipei",
+            display_name="Taipei",
+            timezone="Asia/Taipei",
+            target_date=date(2026, 4, 2),
+            latitude=25.0777,
+            longitude=121.2328,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Taipei",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="RCTP",
+                station_name="Taiwan Taoyuan International Airport",
+                url=daily_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 2, 6, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_bucket_c == 25
+    assert snapshot.first_pullback_seen is True
+    assert snapshot.observation_finalized is True
+    assert snapshot.latest_observed_temp_c == Decimal("23.889")
+
+
+def test_official_observation_service_fetches_weather_gov_via_aviationweather_dataserver() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "aviationweather.gov"
+        assert request.url.params["stationString"] == "RCTP"
+        return httpx.Response(
+            200,
+            text=(
+                "raw_text,station_id,observation_time,latitude,longitude,temp_c\n"
+                "METAR RCTP 020700Z, RCTP, 2026-04-02T07:00:00.000Z, 25.0780, 121.2330, 25\n"
+                "METAR RCTP 020730Z, RCTP, 2026-04-02T07:30:00.000Z, 25.0780, 121.2330, 24\n"
+            ),
+            request=request,
+        )
+
+    service = TemperatureOfficialObservationService(
+        wunderground_provider=WundergroundTemperatureProvider(http_client=_MappedHttpClient({})),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="taipei",
+            display_name="Taipei",
+            timezone="Asia/Taipei",
+            target_date=date(2026, 4, 2),
+            latitude=25.0777,
+            longitude=121.2328,
+            resolution_source=ResolutionSource(
+                source_name="weather.gov",
+                timezone="Asia/Taipei",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="RCTP",
+                url="https://www.weather.gov/wrh/timeseries?site=RCTP",
+            ),
+        ),
+        built_at=datetime(2026, 4, 2, 6, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_bucket_c == 25
+    assert snapshot.first_pullback_seen is True
+    assert snapshot.observation_finalized is True
+    assert snapshot.metadata["adapter"] == "aviationweather_dataserver"
+
+
+def test_ensemble_service_applies_official_observation_constraints() -> None:
+    result = TemperatureEnsembleService().build(
+        city_key="taipei",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-1",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=datetime(2026, 4, 2, 5, 0, tzinfo=UTC),
+                fetched_at=datetime(2026, 4, 2, 5, 0, tzinfo=UTC),
+                high_c=Decimal("27.0"),
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-1",
+            source_name="wunderground.com",
+            target_date=date(2026, 4, 2),
+            fetched_at=datetime(2026, 4, 2, 6, 0, tzinfo=UTC),
+            status="success",
+            observed_high_c=Decimal("25.0"),
+            observed_high_bucket_c=25,
+            first_pullback_seen=True,
+            observation_finalized=True,
+        ),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        built_at=datetime(2026, 4, 2, 6, 0, tzinfo=UTC),
+    )
+
+    assert result.distribution.probabilities_by_temp_c == {25: Decimal("1")}
