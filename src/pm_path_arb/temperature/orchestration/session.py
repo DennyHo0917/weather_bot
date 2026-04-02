@@ -15,6 +15,7 @@ from pm_path_arb.temperature.models import TemperatureMarketEvent, TemperatureRu
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.cities import TemperatureCityProfile
 from pm_path_arb.temperature.orchestration.preparation import TemperatureForecastCycleBuilder
+from pm_path_arb.temperature.orchestration.selection import TemperatureTopKSelectionService
 from pm_path_arb.temperature.orchestration.scheduler import (
     TemperaturePaperBatchResult,
     TemperaturePaperCycleInput,
@@ -104,6 +105,7 @@ class TemperaturePaperSessionService:
         execution_backend=None,
         timeline_planner: TemperaturePaperTimelinePlanner | None = None,
         forecast_cycle_builder: TemperatureForecastCycleBuilder | None = None,
+        top_k_selection_service: TemperatureTopKSelectionService | None = None,
     ) -> None:
         self._decision_log_store = decision_log_store
         self._execution_journal_store = execution_journal_store
@@ -111,6 +113,7 @@ class TemperaturePaperSessionService:
         self._runtime = runtime or TemperaturePaperRuntime(decision_log_store=decision_log_store)
         self._timeline_planner = timeline_planner or TemperaturePaperTimelinePlanner()
         self._forecast_cycle_builder = forecast_cycle_builder
+        self._top_k_selection_service = top_k_selection_service or TemperatureTopKSelectionService()
         resolved_execution_backend = execution_backend or TemperaturePaperExecutionSimulator(
             fill_model=fill_model
         )
@@ -233,8 +236,15 @@ class TemperaturePaperSessionService:
         if not steps:
             raise ValueError("paper session timeline requires at least one step")
         ordered_steps = sorted(steps, key=lambda item: item.at)
+        active_city_keys = strategy_config.universe.target_cities or sorted(
+            {
+                cycle_input.event.city_key
+                for step in ordered_steps
+                for cycle_input in step.cycle_inputs
+            }
+        )
         run, _ = self._runtime.start(
-            active_city_keys=strategy_config.universe.target_cities,
+            active_city_keys=active_city_keys,
             now=ordered_steps[0].at,
             run_id=run_id,
         )
@@ -250,9 +260,21 @@ class TemperaturePaperSessionService:
         )
         step_results: list[TemperaturePaperBatchResult] = []
         for step in ordered_steps:
+            selected_cycle_inputs, _selected_scores = self._top_k_selection_service.filter_cycle_inputs(
+                cycle_inputs=step.cycle_inputs,
+                top_k=strategy_config.universe.global_top_k_buckets,
+                exposure=working_exposure,
+                kill_switch=TemperatureKillSwitchState(),
+                alpha=strategy_config.alpha,
+                pricing=strategy_config.pricing,
+                execution=strategy_config.execution,
+                risk=strategy_config.risk,
+                forecast=strategy_config.forecast,
+                now=step.at,
+            )
             batch_result = self._scheduler.run_batch(
                 run=run,
-                cycle_inputs=step.cycle_inputs,
+                cycle_inputs=selected_cycle_inputs,
                 exposure=working_exposure,
                 kill_switch=TemperatureKillSwitchState(),
                 alpha=strategy_config.alpha,

@@ -14,7 +14,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
 from pm_path_arb.app.temperature_paper_daemon import (
     daemon_report_json,
 )
-from pm_path_arb.common.errors import ConfigurationError, CycleStopRequestedError
+from pm_path_arb.common.errors import CycleStopRequestedError
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.domain.entities.settlement import SettlementReport
 from pm_path_arb.temperature.execution import PaperExecutionLedger
@@ -82,8 +82,6 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._ledger = PaperExecutionLedger()
         self._exposure = TemperatureExposureSnapshot()
         self._exposure_builder = TemperatureExposureBuilder()
-        if self._stack.strategy_config.universe.target_cities == []:
-            raise ConfigurationError("temperature strategy requires at least one target city")
         self._config = TemperatureLiveDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
             cycle_interval_seconds=max(self._stack.strategy_config.execution.t1_seconds, 1),

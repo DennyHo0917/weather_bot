@@ -18,6 +18,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     config = load_temperature_strategy_config(env_settings=settings)
 
     assert config.universe.target_cities == ["Shanghai", "London"]
+    assert config.universe.global_top_k_buckets == 10
     assert config.universe.local_start_time == time(hour=7)
     assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]
     assert config.forecast.min_quorum == 3
@@ -27,6 +28,19 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.execution.t1_seconds == 180
     assert config.risk.max_global_notional_usd == Decimal("120")
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER
+
+
+def test_load_temperature_strategy_config_allows_global_scan_without_target_cities() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_mode="paper",
+        polymarket_temperature_target_cities="",
+        polymarket_temperature_global_top_k_buckets=10,
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.universe.target_cities == []
+    assert config.universe.global_top_k_buckets == 10
 
 
 def test_load_temperature_strategy_config_uses_calibration_table_path() -> None:
@@ -82,6 +96,15 @@ def test_load_temperature_strategy_config_validates_risk_cap_order() -> None:
         polymarket_temperature_target_cities="Shanghai",
         polymarket_temperature_max_order_notional_usd=Decimal("50"),
         polymarket_temperature_max_bucket_notional_usd=Decimal("40"),
+    )
+
+    with pytest.raises(ConfigurationError):
+        load_temperature_strategy_config(env_settings=settings)
+
+
+def test_load_temperature_strategy_config_rejects_non_positive_global_top_k() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_global_top_k_buckets=0,
     )
 
     with pytest.raises(ConfigurationError):

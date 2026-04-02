@@ -95,6 +95,123 @@ class _FakeSearchSource:
         }
 
 
+class _FakeGlobalSearchSource:
+    def list_events(self, *, active_only: bool = True, limit: int = 100, offset: int = 0):
+        assert active_only is True
+        assert offset == 0
+        return [
+            {
+                "id": "event-1",
+                "slug": "london-high-apr-1",
+                "title": "Highest temperature in London on April 1, 2026",
+                "resolutionSource": "https://example.com/weather/51.5072,-0.1276",
+                "endDate": "2026-04-01T18:00:00Z",
+                "markets": [
+                    {
+                        "id": "market-1",
+                        "conditionId": "condition-1",
+                        "question": "21C",
+                        "clobTokenIds": '["yes-token-1","no-token-1"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.20",
+                        "bestAsk": "0.24",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                    {
+                        "id": "market-2",
+                        "conditionId": "condition-2",
+                        "question": "22C or higher",
+                        "clobTokenIds": '["yes-token-2","no-token-2"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.15",
+                        "bestAsk": "0.19",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                ],
+            },
+            {
+                "id": "event-2",
+                "slug": "shanghai-high-apr-1",
+                "title": "Highest temperature in Shanghai on April 1, 2026",
+                "resolutionSource": "https://example.com/weather/31.22222,121.45806",
+                "endDate": "2026-04-01T12:00:00Z",
+                "markets": [
+                    {
+                        "id": "market-3",
+                        "conditionId": "condition-3",
+                        "question": "18C",
+                        "clobTokenIds": '["yes-token-3","no-token-3"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.25",
+                        "bestAsk": "0.29",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                    {
+                        "id": "market-4",
+                        "conditionId": "condition-4",
+                        "question": "19C or higher",
+                        "clobTokenIds": '["yes-token-4","no-token-4"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.18",
+                        "bestAsk": "0.22",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                ],
+            },
+        ]
+
+
+class _FakeGlobalCityResolutionService:
+    def resolve_many(self, requested_names: list[str]) -> list[CityResolutionResult]:
+        assert set(requested_names) == {"London", "Shanghai"}
+        return [
+            CityResolutionResult(
+                requested_name="London",
+                status="resolved",
+                city=ResolvedCity(
+                    city_key="london",
+                    requested_name="London",
+                    display_name="London",
+                    timezone="Europe/London",
+                    latitude=51.5072,
+                    longitude=-0.1276,
+                    country_code="GB",
+                    country="United Kingdom",
+                    admin1="England",
+                    reference_unit="C",
+                    wunderground_url="https://example.com/london",
+                    market_terms=("london",),
+                ),
+            ),
+            CityResolutionResult(
+                requested_name="Shanghai",
+                status="resolved",
+                city=ResolvedCity(
+                    city_key="shanghai",
+                    requested_name="Shanghai",
+                    display_name="Shanghai",
+                    timezone="Asia/Shanghai",
+                    latitude=31.22222,
+                    longitude=121.45806,
+                    country_code="CN",
+                    country="China",
+                    admin1="Shanghai",
+                    reference_unit="C",
+                    wunderground_url="https://example.com/shanghai",
+                    market_terms=("shanghai",),
+                ),
+            ),
+        ]
+
+
 class _SequencedOpenMeteoProvider:
     provider_id = "open_meteo"
     provider_kind = ProviderKind.PRIMARY
@@ -164,3 +281,38 @@ def test_temperature_paper_automation_service_runs_end_to_end() -> None:
     assert result.session_result.step_results[0].outputs[0].cycle_input.forecast_snapshot.providers[0].high_c == Decimal(
         "21.0"
     )
+
+
+def test_temperature_paper_automation_service_prefers_global_scan_when_supported() -> None:
+    provider = _SequencedOpenMeteoProvider(["21.0", "22.0"])
+    service = TemperaturePaperAutomationService(
+        city_resolution_service=_FakeGlobalCityResolutionService(),
+        catalog_service=TemperatureMarketCatalogService(search_source=_FakeGlobalSearchSource()),
+        session_service=TemperaturePaperSessionService(
+            fill_model=PaperFillModel.NO_FILL,
+            forecast_cycle_builder=TemperatureForecastCycleBuilder(
+                forecast_service=TemperatureForecastPipelineService(
+                    registry=ForecastProviderRegistry([provider])
+                )
+            ),
+        ),
+    )
+
+    result = service.run_once(
+        strategy_config=TemperatureStrategyConfig(
+            universe=TemperatureUniverseConfig(target_cities=["ignored-city"], global_top_k_buckets=10),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(),
+            risk=TemperatureRiskConfig(),
+            runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+        ),
+        now=datetime.now(UTC),
+        step_count=1,
+        run_id="automation-global-1",
+        export_replay_dataset=False,
+    )
+
+    assert {city_result.requested_name for city_result in result.city_results} == {"London", "Shanghai"}
+    assert result.eligible_event_count == 2
+    assert len(result.catalog_snapshots) == 2

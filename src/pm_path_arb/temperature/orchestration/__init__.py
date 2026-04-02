@@ -13,6 +13,7 @@ from pm_path_arb.temperature.orchestration.maintenance import (
     TemperatureMaintenanceCycleResult,
 )
 from pm_path_arb.temperature.orchestration.preparation import TemperatureForecastCycleBuilder
+from pm_path_arb.temperature.orchestration.selection import TemperatureTopKSelectionService
 from pm_path_arb.temperature.orchestration.runtime import (
     TemperatureLiveRuntime,
     TemperaturePaperRuntime,
@@ -51,5 +52,6 @@ __all__ = [
     "TemperaturePaperSessionService",
     "TemperaturePaperSessionStep",
     "TemperaturePaperTimelinePlanner",
+    "TemperatureTopKSelectionService",
     "TemperatureRuntimeController",
 ]

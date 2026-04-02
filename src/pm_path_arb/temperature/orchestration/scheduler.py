@@ -47,6 +47,7 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     distribution: TemperatureDistribution
     forecast_snapshot: ForecastSnapshot
     city_profile: TemperatureCityProfile | None = None
+    allowed_token_ids: tuple[str, ...] | None = None
     remaining_t1_cycles: int | None = None
     fee_rate_bps: Decimal = Decimal("0")
 
@@ -120,6 +121,7 @@ class TemperaturePaperScheduler:
                 distribution=cycle_input.distribution,
                 forecast_snapshot=cycle_input.forecast_snapshot,
                 city_profile=cycle_input.city_profile,
+                allowed_token_ids=cycle_input.allowed_token_ids,
                 exposure=working_exposure,
                 kill_switch=kill_switch,
                 alpha=alpha,

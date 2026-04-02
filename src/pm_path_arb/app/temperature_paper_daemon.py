@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pm_path_arb.app.bootstrap import BootstrapContext
 from pm_path_arb.app.live_runtime import LiveRuntimeController
 from pm_path_arb.app.temperature_paper_stack import TemperaturePaperStack, build_temperature_paper_stack
-from pm_path_arb.common.errors import ConfigurationError, CycleStopRequestedError, IllegalStateTransitionError
+from pm_path_arb.common.errors import CycleStopRequestedError, IllegalStateTransitionError
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.common.types import SystemRunState
 from pm_path_arb.temperature.execution import PaperExecutionLedger
@@ -93,8 +93,6 @@ class EnvDrivenTemperaturePaperCycleRunner:
         self._stack = stack or build_temperature_paper_stack(context)
         self._ledger = PaperExecutionLedger()
         self._exposure = TemperatureExposureSnapshot()
-        if self._stack.strategy_config.universe.target_cities == []:
-            raise ConfigurationError("temperature strategy requires at least one target city")
         self._config = TemperaturePaperDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
             cycle_interval_seconds=max(self._stack.strategy_config.execution.t1_seconds, 1),

@@ -88,6 +88,7 @@ class TemperatureEntryCycleService:
         distribution: TemperatureDistribution,
         forecast_snapshot: ForecastSnapshot,
         city_profile: TemperatureCityProfile | None = None,
+        allowed_token_ids: tuple[str, ...] | None = None,
         exposure: TemperatureExposureSnapshot,
         kill_switch: TemperatureKillSwitchState,
         alpha: TemperatureAlphaConfig | None = None,
@@ -143,6 +144,13 @@ class TemperatureEntryCycleService:
             fair_values=fair_values,
             forecast_snapshot=forecast_snapshot,
         )
+        if allowed_token_ids is not None:
+            allowed = set(allowed_token_ids)
+            candidate_envelopes = [
+                envelope
+                for envelope in candidate_envelopes
+                if envelope.candidate.token_id in allowed
+            ]
         risk_batch = self._risk_service.evaluate_candidates(
             candidates=candidate_envelopes,
             exposure=exposure,

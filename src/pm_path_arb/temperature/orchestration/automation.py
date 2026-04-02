@@ -89,6 +89,58 @@ class TemperaturePaperAutomationService:
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
     ) -> TemperaturePaperAutomationResult:
+        city_results: list[TemperatureAutomationCityResult] = []
+        cities_by_key: dict[str, TemperatureCityProfile] = {}
+        snapshots: list[CatalogSnapshot] = []
+        eligible_events = []
+
+        if self._catalog_service.supports_global_scan():
+            (
+                city_results,
+                cities_by_key,
+                snapshots,
+                eligible_events,
+            ) = self._run_global_discovery()
+        else:
+            (
+                city_results,
+                cities_by_key,
+                snapshots,
+                eligible_events,
+            ) = self._run_city_search_discovery(limit_per_type=limit_per_type, strategy_config=strategy_config)
+
+        session_result = None
+        if eligible_events:
+            session_result = self._session_service.run_forecast_t1_session(
+                strategy_config=strategy_config,
+                events=eligible_events,
+                cities_by_key=cities_by_key,
+                now=now,
+                step_count=step_count,
+                run_id=run_id,
+                export_replay_dataset=export_replay_dataset,
+                initial_ledger=initial_ledger,
+                initial_exposure=initial_exposure,
+            )
+
+        return TemperaturePaperAutomationResult(
+            city_results=city_results,
+            catalog_snapshots=snapshots,
+            eligible_event_count=len(eligible_events),
+            session_result=session_result,
+        )
+
+    def _run_city_search_discovery(
+        self,
+        *,
+        limit_per_type: int,
+        strategy_config: TemperatureStrategyConfig,
+    ) -> tuple[
+        list[TemperatureAutomationCityResult],
+        dict[str, TemperatureCityProfile],
+        list[CatalogSnapshot],
+        list,
+    ]:
         resolution_results = self._city_resolution_service.resolve_many(
             strategy_config.universe.target_cities
         )
@@ -118,24 +170,77 @@ class TemperaturePaperAutomationService:
             )
             snapshots.append(snapshot)
             eligible_events.extend(snapshot.eligible_events)
+        return city_results, cities_by_key, snapshots, eligible_events
 
-        session_result = None
-        if eligible_events:
-            session_result = self._session_service.run_forecast_t1_session(
-                strategy_config=strategy_config,
-                events=eligible_events,
-                cities_by_key=cities_by_key,
-                now=now,
-                step_count=step_count,
-                run_id=run_id,
-                export_replay_dataset=export_replay_dataset,
-                initial_ledger=initial_ledger,
-                initial_exposure=initial_exposure,
+    def _run_global_discovery(
+        self,
+    ) -> tuple[
+        list[TemperatureAutomationCityResult],
+        dict[str, TemperatureCityProfile],
+        list[CatalogSnapshot],
+        list,
+    ]:
+        event_payloads = self._catalog_service.scan_active_event_payloads()
+        inferred_city_names_by_event_id: dict[str, str] = {}
+        requested_city_names: list[str] = []
+        for payload in event_payloads:
+            event_id = str(payload.get("id") or payload.get("slug") or "")
+            inferred_city_name = self._catalog_service.infer_city_name(payload)
+            if not event_id or not inferred_city_name:
+                continue
+            inferred_city_names_by_event_id[event_id] = inferred_city_name
+            requested_city_names.append(inferred_city_name)
+
+        deduped_requested_names: list[str] = []
+        seen: set[str] = set()
+        for city_name in requested_city_names:
+            key = city_name.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped_requested_names.append(city_name)
+
+        resolution_results = self._city_resolution_service.resolve_many(deduped_requested_names)
+        city_results: list[TemperatureAutomationCityResult] = []
+        cities_by_requested_name: dict[str, TemperatureCityProfile] = {}
+        cities_by_key: dict[str, TemperatureCityProfile] = {}
+
+        for result in resolution_results:
+            city_profile = None
+            if result.city is not None and result.status == "resolved":
+                city_profile = self._city_mapper.from_resolved_city(result.city)
+                cities_by_requested_name[result.requested_name.casefold()] = city_profile
+                cities_by_key[city_profile.city_key] = city_profile
+            city_results.append(
+                TemperatureAutomationCityResult(
+                    requested_name=result.requested_name,
+                    status=result.status,
+                    warnings=list(result.warnings),
+                    city_profile=city_profile,
+                )
             )
 
-        return TemperaturePaperAutomationResult(
-            city_results=city_results,
-            catalog_snapshots=snapshots,
-            eligible_event_count=len(eligible_events),
-            session_result=session_result,
-        )
+        payloads_by_city_key: dict[str, list[dict]] = {}
+        for payload in event_payloads:
+            event_id = str(payload.get("id") or payload.get("slug") or "")
+            inferred_city_name = inferred_city_names_by_event_id.get(event_id)
+            if not inferred_city_name:
+                continue
+            city = cities_by_requested_name.get(inferred_city_name.casefold())
+            if city is None:
+                continue
+            payloads_by_city_key.setdefault(city.city_key, []).append(payload)
+
+        snapshots: list[CatalogSnapshot] = []
+        eligible_events = []
+        for city in cities_by_key.values():
+            payloads = payloads_by_city_key.get(city.city_key, [])
+            if not payloads:
+                continue
+            snapshot = self._catalog_service.discover_from_event_payloads(
+                self._city_mapper.to_catalog_context(city),
+                payloads,
+            )
+            snapshots.append(snapshot)
+            eligible_events.extend(snapshot.eligible_events)
+        return city_results, cities_by_key, snapshots, eligible_events

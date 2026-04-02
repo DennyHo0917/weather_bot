@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+from datetime import datetime
+
+from pm_path_arb.temperature.alpha import ScoredTemperatureOpportunity
+from pm_path_arb.temperature.config import (
+    TemperatureAlphaConfig,
+    TemperatureExecutionConfig,
+    TemperatureForecastConfig,
+    TemperaturePricingConfig,
+    TemperatureRiskConfig,
+)
+from pm_path_arb.temperature.orchestration.cycle import TemperatureEntryCycleService
+from pm_path_arb.temperature.orchestration.scheduler import TemperaturePaperCycleInput
+from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
+
+
+class TemperatureTopKSelectionService:
+    def __init__(
+        self,
+        *,
+        preview_cycle_service: TemperatureEntryCycleService | None = None,
+    ) -> None:
+        self._preview_cycle_service = preview_cycle_service or TemperatureEntryCycleService()
+
+    def filter_cycle_inputs(
+        self,
+        *,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+        top_k: int,
+        exposure: TemperatureExposureSnapshot,
+        kill_switch: TemperatureKillSwitchState,
+        alpha: TemperatureAlphaConfig | None,
+        pricing: TemperaturePricingConfig,
+        execution: TemperatureExecutionConfig,
+        risk: TemperatureRiskConfig,
+        forecast: TemperatureForecastConfig,
+        now: datetime,
+    ) -> tuple[list[TemperaturePaperCycleInput], list[ScoredTemperatureOpportunity]]:
+        if top_k < 1 or not cycle_inputs:
+            return [], []
+
+        scored_candidates: list[ScoredTemperatureOpportunity] = []
+        for cycle_input in cycle_inputs:
+            preview = self._preview_cycle_service.evaluate_event(
+                event=cycle_input.event,
+                distribution=cycle_input.distribution,
+                forecast_snapshot=cycle_input.forecast_snapshot,
+                city_profile=cycle_input.city_profile,
+                exposure=exposure.model_copy(deep=True),
+                kill_switch=kill_switch,
+                alpha=alpha,
+                pricing=pricing,
+                execution=execution,
+                risk=risk,
+                forecast=forecast,
+                now=now,
+                fee_rate_bps=cycle_input.fee_rate_bps,
+                remaining_t1_cycles=cycle_input.remaining_t1_cycles,
+            )
+            approved_token_ids = {
+                approved.envelope.candidate.token_id
+                for approved in preview.risk_batch.approved
+            }
+            for score in preview.scored_opportunities:
+                if score.token_id not in approved_token_ids:
+                    continue
+                if score.entry_ev_net <= 0:
+                    continue
+                scored_candidates.append(score)
+
+        ranked = sorted(
+            scored_candidates,
+            key=lambda score: (
+                -score.final_score,
+                -score.entry_ev_net,
+                -score.confidence_score,
+                -score.execution_score,
+                score.market_event_id,
+                score.token_id,
+            ),
+        )
+        selected_scores = [
+            score.model_copy(update={"global_rank": index})
+            for index, score in enumerate(ranked[:top_k], start=1)
+        ]
+
+        allowed_token_ids_by_event: dict[str, list[str]] = {}
+        for score in selected_scores:
+            allowed_token_ids_by_event.setdefault(score.market_event_id, []).append(score.token_id)
+
+        filtered_cycle_inputs: list[TemperaturePaperCycleInput] = []
+        for cycle_input in cycle_inputs:
+            event_token_ids = {bucket.token_id for bucket in cycle_input.event.buckets}
+            has_existing_inventory = bool(
+                event_token_ids & (exposure.open_order_token_ids | exposure.open_position_token_ids)
+            )
+            if cycle_input.event.market_event_id in allowed_token_ids_by_event:
+                filtered_cycle_inputs.append(
+                    cycle_input.model_copy(
+                        update={
+                            "allowed_token_ids": tuple(
+                                allowed_token_ids_by_event[cycle_input.event.market_event_id]
+                            )
+                        }
+                    )
+                )
+                continue
+            if has_existing_inventory:
+                filtered_cycle_inputs.append(
+                    cycle_input.model_copy(update={"allowed_token_ids": ()})
+                )
+        return filtered_cycle_inputs, selected_scores

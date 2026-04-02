@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
@@ -14,9 +15,22 @@ from pm_path_arb.temperature.catalog.eligibility import (
     TemperatureMarketEligibilityService,
 )
 from pm_path_arb.temperature.catalog.normalization import TemperatureBucketLabelParser
+from pm_path_arb.temperature.catalog.resolution import TemperatureResolutionContractParser
 from pm_path_arb.temperature.models.common import ResolutionSource, TemperatureBaseModel
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.types import TemperatureMarketState, TemperatureMetric
+
+_TEMPERATURE_EVENT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bhighest temperature in (?P<city>.+?) on\b", re.IGNORECASE),
+    re.compile(r"\bhigh temperature in (?P<city>.+?) on\b", re.IGNORECASE),
+    re.compile(r"\bforecast high in (?P<city>.+?) on\b", re.IGNORECASE),
+    re.compile(r"\btemperature in (?P<city>.+?) on\b", re.IGNORECASE),
+)
+_SLUG_CITY_PATTERN = re.compile(
+    r"^(?P<city>[a-z0-9-]+?)-(?:high|highest)(?:-temperature)?-",
+    re.IGNORECASE,
+)
+_TEMPERATURE_KEYWORDS = ("temperature", "highest temperature", "high temperature", "forecast high")
 
 
 class TemperatureEventSearchSource(Protocol):
@@ -32,6 +46,15 @@ class TemperatureEventSearchSource(Protocol):
         search_profiles: bool = False,
         optimized: bool = False,
     ) -> dict[str, Any]:
+        ...
+
+    def list_events(
+        self,
+        *,
+        active_only: bool = True,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         ...
 
 
@@ -70,10 +93,74 @@ class TemperatureMarketCatalogService:
         search_source: TemperatureEventSearchSource | None = None,
         bucket_parser: TemperatureBucketLabelParser | None = None,
         eligibility_service: TemperatureMarketEligibilityService | None = None,
+        resolution_parser: TemperatureResolutionContractParser | None = None,
     ) -> None:
         self._search_source = search_source
         self._bucket_parser = bucket_parser or TemperatureBucketLabelParser()
         self._eligibility_service = eligibility_service or TemperatureMarketEligibilityService()
+        self._resolution_parser = resolution_parser or TemperatureResolutionContractParser()
+
+    def scan_active_event_payloads(
+        self,
+        *,
+        page_size: int = 200,
+        max_pages: int = 5,
+    ) -> list[dict[str, Any]]:
+        if self._search_source is None:
+            raise ConfigurationError("search_source is required for live catalog discovery")
+        list_events = getattr(self._search_source, "list_events", None)
+        if not callable(list_events):
+            raise ConfigurationError("search_source does not support global event listing")
+
+        deduped_events: dict[str, dict[str, Any]] = {}
+        for page_index in range(max_pages):
+            offset = page_index * page_size
+            payload = list_events(
+                active_only=True,
+                limit=page_size,
+                offset=offset,
+            )
+            if not isinstance(payload, list):
+                raise TypeError("global event listing must return a list payload")
+            if not payload:
+                break
+            for event_payload in payload:
+                if not isinstance(event_payload, dict):
+                    continue
+                if not self._looks_like_temperature_event(event_payload):
+                    continue
+                event_key = str(event_payload.get("id") or event_payload.get("slug") or "")
+                if not event_key:
+                    continue
+                deduped_events[event_key] = self._enrich_event_payload(event_payload)
+            if len(payload) < page_size:
+                break
+        return list(deduped_events.values())
+
+    def infer_city_name(self, event_payload: dict[str, Any]) -> str | None:
+        for raw_value in (
+            event_payload.get("title"),
+            event_payload.get("question"),
+            event_payload.get("description"),
+        ):
+            text = str(raw_value or "").strip()
+            if not text:
+                continue
+            for pattern in _TEMPERATURE_EVENT_PATTERNS:
+                match = pattern.search(text)
+                if match is None:
+                    continue
+                city = _clean_city_name(match.group("city"))
+                if city:
+                    return city
+        slug = str(event_payload.get("slug") or "").strip()
+        if slug:
+            match = _SLUG_CITY_PATTERN.search(slug)
+            if match is not None:
+                city = _clean_city_name(match.group("city").replace("-", " "))
+                if city:
+                    return city
+        return None
 
     def discover_city_events(
         self,
@@ -100,8 +187,13 @@ class TemperatureMarketCatalogService:
                     continue
                 event_key = str(event.get("id") or event.get("slug") or "")
                 if event_key:
-                    deduped_events[event_key] = event
+                    deduped_events[event_key] = self._enrich_event_payload(event)
         return self.discover_from_event_payloads(city, deduped_events.values())
+
+    def supports_global_scan(self) -> bool:
+        if self._search_source is None:
+            return False
+        return callable(getattr(self._search_source, "list_events", None))
 
     def discover_from_event_payloads(
         self,
@@ -149,9 +241,25 @@ class TemperatureMarketCatalogService:
 
         normalized_buckets: list[TemperatureBucketMarket] = []
         target_date = self._infer_target_date(event_payload, city.timezone)
-        resolution_source_text = str(
-            event_payload.get("resolutionSource") or event_payload.get("resolution_source") or ""
-        ).strip()
+        resolution_source = self._resolution_parser.build_resolution_source(
+            timezone=city.timezone,
+            metric=TemperatureMetric.DAILY_HIGH,
+            text_candidates=(
+                event_payload.get("resolutionSource"),
+                event_payload.get("resolution_source"),
+                event_payload.get("description"),
+                event_payload.get("rules"),
+                event_payload.get("title"),
+                event_payload.get("question"),
+            ),
+        )
+        if resolution_source is None:
+            return MarketRejectionRecord(
+                market_event_id=f"{city.city_key}:{event_id or 'unknown'}",
+                city_key=city.city_key,
+                reason=MarketRejectionReason.UNPARSEABLE_RESOLUTION_SOURCE,
+                details="could not parse a resolution contract from event payload",
+            )
 
         for market_payload in markets:
             if not isinstance(market_payload, dict):
@@ -206,12 +314,7 @@ class TemperatureMarketCatalogService:
             event_id=event_id or f"{city.city_key}:{title.casefold()}",
             event_slug=str(event_payload.get("slug") or event_id or title.casefold().replace(" ", "-")),
             metric=TemperatureMetric.DAILY_HIGH,
-            resolution_source=ResolutionSource(
-                source_name=resolution_source_text or "unknown_resolution_source",
-                timezone=city.timezone,
-                metric=TemperatureMetric.DAILY_HIGH,
-                url=resolution_source_text or None,
-            ),
+            resolution_source=resolution_source,
             state=TemperatureMarketState.NORMALIZED,
             buckets=sorted(
                 normalized_buckets,
@@ -251,8 +354,43 @@ class TemperatureMarketCatalogService:
             return end_date.astimezone(ZoneInfo(timezone_name)).date()
         return end_date.date()
 
+    def _enrich_event_payload(self, event_payload: dict[str, Any]) -> dict[str, Any]:
+        if self._search_source is None:
+            return event_payload
+        event_id = str(event_payload.get("id") or "").strip()
+        if not event_id:
+            return event_payload
+        detail_getter = getattr(self._search_source, "get_event", None)
+        if not callable(detail_getter):
+            return event_payload
+        try:
+            detailed_payload = detail_getter(event_id)
+        except Exception:
+            return event_payload
+        if not isinstance(detailed_payload, dict):
+            return event_payload
+        merged = dict(event_payload)
+        merged.update(detailed_payload)
+        return merged
+
+    @staticmethod
+    def _looks_like_temperature_event(event_payload: dict[str, Any]) -> bool:
+        haystacks = [
+            str(event_payload.get("title") or ""),
+            str(event_payload.get("question") or ""),
+            str(event_payload.get("slug") or ""),
+        ]
+        lowered = " | ".join(haystacks).casefold()
+        return any(keyword in lowered for keyword in _TEMPERATURE_KEYWORDS)
+
 
 def _parse_optional_decimal(value: Any) -> Any:
     if value in (None, ""):
         return None
     return parse_decimal(value)
+
+
+def _clean_city_name(value: str) -> str | None:
+    cleaned = value.strip(" ,.;:-")
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned or None
