@@ -29,13 +29,13 @@
 
 - `scripts/run_temperature_paper.py`
   - 新温度引擎的一次性 paper 入口
-  - 会执行：城市解析 -> 市场发现 -> forecast 拉取 -> `t1` 纸面 session
+  - 会执行：全市场温度事件扫描 -> 城市推断/解析 -> forecast 拉取 -> 全局 top-K bucket 预选 -> `t1` 纸面 session
 - `scripts/run_temperature_paper_daemon.py`
   - 新温度引擎的持续 paper 入口
   - 轮询周期当前默认跟 `POLYMARKET_TEMPERATURE_T1_SECONDS` 对齐
 - `scripts/run_temperature_live.py`
   - 新温度引擎的一次性 live 入口
-  - 会执行：城市解析 -> 市场发现 -> forecast 拉取 -> 实际 maker 下单/撤单/改价
+  - 会执行：全市场温度事件扫描 -> 城市推断/解析 -> forecast 拉取 -> 全局 top-K bucket 预选 -> 实际 maker 下单/撤单/改价
 - `scripts/run_temperature_live_daemon.py`
   - 新温度引擎的持续 live 入口
   - 当前轮询周期默认仍跟 `POLYMARKET_TEMPERATURE_T1_SECONDS` 对齐
@@ -80,10 +80,13 @@ legacy 脚本仍然保留，但不应再把它们视为 rewrite 主路径。
   - legacy weather 配置继续存在，仅供兼容
   - 新温度策略配置使用 `POLYMARKET_TEMPERATURE_*`
   - 运行新温度 paper 入口时，至少需要：
-    - `POLYMARKET_TEMPERATURE_TARGET_CITIES`
     - `POLYMARKET_TEMPERATURE_FORECAST_PROVIDERS`
     - `POLYMARKET_TEMPERATURE_T1_SECONDS`
     - `POLYMARKET_TEMPERATURE_SESSION_STEP_COUNT`
+    - `POLYMARKET_TEMPERATURE_GLOBAL_TOP_K_BUCKETS`
+  - `POLYMARKET_TEMPERATURE_TARGET_CITIES`
+    - 现在是可选兼容过滤器，不再驱动主 discovery universe
+    - 留空时，主路径会直接扫描全部活跃温度市场
   - 如果启用扩展 forecast source 或校准：
     - `POLYMARKET_TOMORROW_API_KEY`
     - `POLYMARKET_OPENWEATHER_API_KEY`

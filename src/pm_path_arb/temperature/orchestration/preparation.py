@@ -5,14 +5,24 @@ from decimal import Decimal
 
 from pm_path_arb.common.errors import ConfigurationError
 from pm_path_arb.temperature.config import TemperatureForecastConfig
-from pm_path_arb.temperature.forecast import ForecastRequest, TemperatureForecastPipelineService
+from pm_path_arb.temperature.forecast import (
+    ForecastRequest,
+    TemperatureForecastAlignmentService,
+    TemperatureForecastPipelineService,
+)
 from pm_path_arb.temperature.models import TemperatureCityProfile, TemperatureMarketEvent
 from pm_path_arb.temperature.orchestration.scheduler import TemperaturePaperCycleInput
 
 
 class TemperatureForecastCycleBuilder:
-    def __init__(self, *, forecast_service: TemperatureForecastPipelineService) -> None:
+    def __init__(
+        self,
+        *,
+        forecast_service: TemperatureForecastPipelineService,
+        alignment_service: TemperatureForecastAlignmentService | None = None,
+    ) -> None:
         self._forecast_service = forecast_service
+        self._alignment_service = alignment_service or TemperatureForecastAlignmentService()
 
     def build_cycle_input(
         self,
@@ -25,14 +35,21 @@ class TemperatureForecastCycleBuilder:
         fee_rate_bps: Decimal = Decimal("0"),
     ) -> TemperaturePaperCycleInput:
         self._validate_city_alignment(event=event, city=city)
+        alignment = self._alignment_service.resolve(
+            city=city,
+            resolution_source=event.resolution_source,
+        )
         ensemble_result = self._forecast_service.fetch_and_build(
             request=ForecastRequest(
                 city_key=city.city_key,
                 display_name=city.display_name,
                 timezone=city.timezone,
                 target_date=event.target_date,
-                latitude=city.latitude,
-                longitude=city.longitude,
+                latitude=alignment.latitude,
+                longitude=alignment.longitude,
+                resolution_source=event.resolution_source,
+                contract_alignment_mode=alignment.contract_alignment_mode,
+                alignment_metadata=alignment.metadata,
                 metadata={
                     "market_event_id": event.market_event_id,
                     "event_slug": event.event_slug,

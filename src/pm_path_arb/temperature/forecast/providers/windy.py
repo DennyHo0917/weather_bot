@@ -25,6 +25,7 @@ class WindyReferenceProvider:
             provider_name="Windy",
             request=request,
             reason="reference_surface_only",
+            contract_alignment_mode="reference_surface_only",
             metadata={
                 "reference_url": f"https://www.windy.com/{coordinates}".rstrip("/"),
                 "city_query": request.display_name,

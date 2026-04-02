@@ -43,6 +43,7 @@ class NoaaCdoCalibrationProvider:
                 provider_name="NOAA CDO",
                 request=request,
                 reason="missing_api_token",
+                contract_alignment_mode="historical_reference_only",
                 metadata={"endpoint_path": "/cdo-web/api/v2/datasets"},
                 fetched_at=fetched_at,
             )
@@ -67,6 +68,7 @@ class NoaaCdoCalibrationProvider:
             fetched_at=fetched_at,
             high_c=None,
             hourly_points=[],
+            contract_alignment_mode="historical_reference_only",
             metadata={
                 "endpoint_path": "/cdo-web/api/v2/datasets",
                 "role": "historical_calibration",

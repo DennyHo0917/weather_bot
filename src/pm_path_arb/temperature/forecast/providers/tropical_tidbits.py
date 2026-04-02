@@ -22,6 +22,7 @@ class TropicalTidbitsReferenceProvider:
             provider_name="Tropical Tidbits",
             request=request,
             reason="reference_surface_only",
+            contract_alignment_mode="reference_surface_only",
             metadata={
                 "reference_url": "https://www.tropicaltidbits.com/analysis/models/",
                 "city_query": request.display_name,

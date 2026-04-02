@@ -37,6 +37,25 @@ Every forecast provider adapter must return a normalized record with:
 - optional hourly highs in Celsius
 - optional model spread or confidence metadata
 - raw-source trace metadata
+- resolution-contract trace metadata
+
+Resolution-contract trace metadata must include:
+
+- whether a parsed resolution contract was present,
+- resolution source name and URL when available,
+- station id and station name when available,
+- contract alignment mode.
+
+Supported phase-1 alignment modes:
+
+- `station_id_aligned`
+- `station_name_aligned`
+- `station_coordinates_aligned`
+- `official_station_aligned`
+- `city_coordinates_fallback`
+- `reference_surface_only`
+- `historical_reference_only`
+- `fetch_failed_before_alignment`
 
 ## Forecast Ensemble Contract
 
@@ -47,6 +66,8 @@ The ensemble builder must produce:
 - provider disagreement metrics
 - final probability distribution over integer Celsius outcomes
 - audit metadata describing how the distribution was produced
+
+If the market resolves to a specific station and no provider reports a station-level alignment mode, downstream risk evaluation must reject the candidate as `resolution_contract_unaligned`.
 
 ## Alpha Artifact Contract
 

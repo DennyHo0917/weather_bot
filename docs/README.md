@@ -93,12 +93,14 @@ These replace the old assumption that `scripts/run_live*.py` are the main rewrit
 - Only trade daily city temperature events that expose multiple temperature outcomes.
 - Only buy `YES`.
 - Early exit before settlement is allowed.
-- Only trade cities explicitly listed in `.env`.
+- Discovery is global-scan driven.
+- `.env` 里的 `POLYMARKET_TEMPERATURE_TARGET_CITIES` 只作为可选兼容过滤器，不再驱动主 universe。
 - Forecasting must be multi-model, not single-source.
 - Execution is maker-only.
 - Order maintenance uses a fixed `t1` check; if not filled, quote may be raised passively based on the order book.
 - Position sizing uses a fixed risk cap, not Kelly sizing.
 - The new system must support both replay/backtest and live/paper workflows.
+- The live/paper entry path ranks all eligible buckets globally and only advances the top-K into new-entry evaluation.
 - Market eligibility is the wide version:
   - exact buckets, bounded ranges, and open-ended buckets are all allowed when they belong to the same city/day temperature event.
 

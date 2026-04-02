@@ -20,10 +20,11 @@ class ResolutionSource(TemperatureBaseModel):
     station_id: str | None = None
     station_name: str | None = None
     url: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class HourlyTemperaturePoint(TemperatureBaseModel):
     ts_utc: datetime
     temp_c: Decimal
-

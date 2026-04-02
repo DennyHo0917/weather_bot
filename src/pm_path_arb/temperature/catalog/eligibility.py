@@ -16,6 +16,7 @@ class MarketRejectionReason(str, Enum):
     INACTIVE_BUCKET = "inactive_bucket"
     MISSING_ORDER_BOOK = "missing_order_book"
     MISSING_RESOLUTION_SOURCE = "missing_resolution_source"
+    UNPARSEABLE_RESOLUTION_SOURCE = "unparseable_resolution_source"
     INVALID_STATE = "invalid_state"
 
 
@@ -69,6 +70,22 @@ class TemperatureMarketEligibilityService:
                 eligible=False,
                 reason=MarketRejectionReason.MISSING_RESOLUTION_SOURCE,
                 details="resolution source must be present",
+            )
+        if event.resolution_source.metadata.get("parse_status") != "parsed":
+            return EligibilityDecision(
+                eligible=False,
+                reason=MarketRejectionReason.UNPARSEABLE_RESOLUTION_SOURCE,
+                details="resolution source must be parseable into a settlement contract",
+            )
+        if (
+            event.resolution_source.url is None
+            and event.resolution_source.station_name is None
+            and event.resolution_source.station_id is None
+        ):
+            return EligibilityDecision(
+                eligible=False,
+                reason=MarketRejectionReason.UNPARSEABLE_RESOLUTION_SOURCE,
+                details="resolution source must include a url or station identifier",
             )
         for bucket in event.buckets:
             if not bucket.active:

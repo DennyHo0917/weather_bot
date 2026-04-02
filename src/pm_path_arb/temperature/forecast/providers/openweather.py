@@ -15,6 +15,7 @@ from pm_path_arb.temperature.forecast.normalization import (
     build_hourly_points,
     build_provider_forecast,
     require_coordinates,
+    request_contract_alignment_mode,
 )
 from pm_path_arb.temperature.models.forecasts import ProviderForecast
 from pm_path_arb.temperature.types import ProviderKind
@@ -48,6 +49,7 @@ class OpenWeatherForecastProvider:
                 provider_name="OpenWeather",
                 request=request,
                 reason="missing_api_key",
+                contract_alignment_mode=request_contract_alignment_mode(request=request),
                 metadata={"endpoint_path": "/data/3.0/onecall"},
                 fetched_at=fetched_at,
             )
@@ -94,6 +96,7 @@ class OpenWeatherForecastProvider:
             fetched_at=fetched_at,
             high_c=daily_high,
             hourly_points=hourly_points,
+            contract_alignment_mode=request_contract_alignment_mode(request=request),
             metadata={
                 "endpoint_path": "/data/3.0/onecall",
                 "timezone": str(payload.get("timezone") or request.timezone),

@@ -2,7 +2,11 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from pm_path_arb.temperature.config import TemperatureForecastConfig
-from pm_path_arb.temperature.forecast import ForecastProviderRegistry, TemperatureForecastPipelineService
+from pm_path_arb.temperature.forecast import (
+    ForecastProviderRegistry,
+    StationAlignmentResolution,
+    TemperatureForecastPipelineService,
+)
 from pm_path_arb.temperature.models import (
     ProviderForecast,
     ResolutionSource,
@@ -25,7 +29,11 @@ class StaticOpenMeteoProvider:
     provider_id = "open_meteo"
     provider_kind = ProviderKind.PRIMARY
 
+    def __init__(self) -> None:
+        self.last_request = None
+
     def fetch(self, request):
+        self.last_request = request
         now = datetime.now(UTC)
         return ProviderForecast(
             provider_forecast_id=f"open_meteo:{request.city_key}:{request.target_date.isoformat()}",
@@ -38,6 +46,19 @@ class StaticOpenMeteoProvider:
             fetched_at=now,
             high_c=Decimal("21.4"),
         )
+
+
+class FixedAlignmentService:
+    def __init__(self, *, latitude: float, longitude: float, contract_alignment_mode: str) -> None:
+        self._resolution = StationAlignmentResolution(
+            latitude=latitude,
+            longitude=longitude,
+            contract_alignment_mode=contract_alignment_mode,
+            metadata={"alignment_source": "test_double"},
+        )
+
+    def resolve(self, *, city: TemperatureCityProfile, resolution_source: ResolutionSource | None):
+        return self._resolution
 
 
 def _event() -> TemperatureMarketEvent:
@@ -89,8 +110,9 @@ def _city() -> TemperatureCityProfile:
 
 
 def test_temperature_forecast_cycle_builder_creates_cycle_input_from_city_and_event() -> None:
+    provider = StaticOpenMeteoProvider()
     service = TemperatureForecastPipelineService(
-        registry=ForecastProviderRegistry([StaticOpenMeteoProvider()])
+        registry=ForecastProviderRegistry([provider])
     )
     builder = TemperatureForecastCycleBuilder(forecast_service=service)
     now = datetime.now(UTC)
@@ -108,3 +130,34 @@ def test_temperature_forecast_cycle_builder_creates_cycle_input_from_city_and_ev
     assert cycle_input.forecast_snapshot.providers[0].high_c == Decimal("21.4")
     assert cycle_input.distribution.support_min_c <= 21 <= cycle_input.distribution.support_max_c
     assert cycle_input.remaining_t1_cycles == 3
+    assert provider.last_request is not None
+    assert provider.last_request.resolution_source is not None
+    assert provider.last_request.resolution_source.source_name == "official_station"
+
+
+def test_temperature_forecast_cycle_builder_uses_alignment_service_coordinates() -> None:
+    provider = StaticOpenMeteoProvider()
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([provider])
+    )
+    builder = TemperatureForecastCycleBuilder(
+        forecast_service=service,
+        alignment_service=FixedAlignmentService(
+            latitude=51.4706,
+            longitude=-0.4619,
+            contract_alignment_mode="station_name_aligned",
+        ),
+    )
+
+    builder.build_cycle_input(
+        event=_event(),
+        city=_city(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=datetime.now(UTC),
+    )
+
+    assert provider.last_request is not None
+    assert provider.last_request.latitude == 51.4706
+    assert provider.last_request.longitude == -0.4619
+    assert provider.last_request.contract_alignment_mode == "station_name_aligned"
+    assert provider.last_request.alignment_metadata["alignment_source"] == "test_double"

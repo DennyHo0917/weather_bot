@@ -1,3 +1,9 @@
+from pm_path_arb.temperature.forecast.alignment import (
+    OpenMeteoStationGeocoder,
+    StationAlignmentResolution,
+    StationGeocoderCandidate,
+    TemperatureForecastAlignmentService,
+)
 from pm_path_arb.temperature.forecast.base import ForecastRequest, TemperatureForecastProvider
 from pm_path_arb.temperature.forecast.calibration import (
     CalibrationAdjustment,
@@ -28,7 +34,11 @@ __all__ = [
     "FreshnessAssessment",
     "JsonTemperatureCalibrator",
     "NullTemperatureCalibrator",
+    "OpenMeteoStationGeocoder",
+    "StationAlignmentResolution",
+    "StationGeocoderCandidate",
     "TemperatureEnsembleService",
+    "TemperatureForecastAlignmentService",
     "TemperatureForecastPipelineService",
     "TemperatureForecastProvider",
     "WeightedProviderForecast",

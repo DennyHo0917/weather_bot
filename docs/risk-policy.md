@@ -54,6 +54,7 @@ Do not trade when any of the following are true:
 - order book is missing,
 - tick size or min order size is invalid,
 - market is near resolution and quote lifecycle is too short,
+- the event resolves to a specific station but no successful provider is aligned to that station-level contract,
 - forecast providers disagree beyond a configured tolerance,
 - provider timestamps exceed freshness limits.
 
@@ -62,6 +63,12 @@ Phase-1 defaults:
 - max provider disagreement for new entries: `2.5C`
 - soft staleness threshold: `90 minutes`
 - hard staleness threshold: `180 minutes`
+
+Station-alignment rule:
+
+- if `resolution_source.station_id` or `resolution_source.station_name` is present, at least one successful or stale provider forecast must report a station-level `contract_alignment_mode`;
+- `city_coordinates_fallback`, `reference_surface_only`, `historical_reference_only`, and failed pre-alignment fetches are not sufficient for live or paper entry approval;
+- this gate sits before normal cap sizing and duplicate-inventory checks.
 
 ## Kill Switches
 

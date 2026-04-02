@@ -53,7 +53,9 @@ def run_env_temperature_live(
             "step_count": effective_step_count,
             "t1_seconds": temperature_stack.strategy_config.execution.t1_seconds,
             "mode": temperature_stack.strategy_config.runtime.mode.value,
-            "target_cities": temperature_stack.strategy_config.universe.target_cities,
+            "discovery_mode": "global_scan",
+            "configured_city_filter": temperature_stack.strategy_config.universe.target_cities,
+            "global_top_k_buckets": temperature_stack.strategy_config.universe.global_top_k_buckets,
             "api_credentials_loaded": temperature_stack.trading_client.load_api_credentials() is not None,
             "portfolio_reconciliation": reconciliation_snapshot,
         }

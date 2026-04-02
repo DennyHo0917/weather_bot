@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from pm_path_arb.common.errors import ConfigurationError, ExternalApiUnavailableError
 from pm_path_arb.temperature.forecast.base import ForecastRequest
-from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
+from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, ResolutionSource
 from pm_path_arb.temperature.models.forecasts import ProviderForecast
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
@@ -16,6 +16,13 @@ def require_coordinates(*, request: ForecastRequest, provider_id: str) -> tuple[
     if request.latitude is None or request.longitude is None:
         raise ConfigurationError(f"{provider_id} forecast requests require latitude and longitude")
     return request.latitude, request.longitude
+
+
+def request_contract_alignment_mode(
+    *,
+    request: ForecastRequest,
+) -> str:
+    return str(request.contract_alignment_mode or "city_coordinates_fallback")
 
 
 def build_hourly_points(
@@ -143,10 +150,23 @@ def build_provider_forecast(
     high_c: Decimal | None,
     hourly_points: list[HourlyTemperaturePoint],
     metadata: dict[str, Any] | None = None,
+    contract_alignment_mode: str | None = None,
     lifecycle_state: ForecastLifecycleState = ForecastLifecycleState.NORMALIZED,
     status: ProviderStatus = ProviderStatus.SUCCESS,
     provider_timestamp: datetime | None = None,
 ) -> ProviderForecast:
+    payload = {
+        **_resolution_contract_metadata(
+            resolution_source=request.resolution_source,
+            alignment_mode=(
+                contract_alignment_mode
+                if contract_alignment_mode is not None
+                else request_contract_alignment_mode(request=request)
+            ),
+            alignment_metadata=request.alignment_metadata,
+        ),
+        **(metadata or {}),
+    }
     return ProviderForecast(
         provider_forecast_id=(
             f"{provider_id}:{request.city_key}:{request.target_date.isoformat()}:{fetched_at.isoformat()}"
@@ -160,7 +180,7 @@ def build_provider_forecast(
         fetched_at=fetched_at,
         high_c=high_c,
         hourly_points=hourly_points,
-        metadata=metadata or {},
+        metadata=payload,
     )
 
 
@@ -172,10 +192,23 @@ def build_disabled_provider_forecast(
     request: ForecastRequest,
     reason: str,
     metadata: dict[str, Any] | None = None,
+    contract_alignment_mode: str | None = None,
     fetched_at: datetime | None = None,
 ) -> ProviderForecast:
     effective_fetched_at = fetched_at or datetime.now(UTC)
-    payload = {"reason": reason, **(metadata or {})}
+    payload = {
+        "reason": reason,
+        **_resolution_contract_metadata(
+            resolution_source=request.resolution_source,
+            alignment_mode=(
+                contract_alignment_mode
+                if contract_alignment_mode is not None
+                else request_contract_alignment_mode(request=request)
+            ),
+            alignment_metadata=request.alignment_metadata,
+        ),
+        **(metadata or {}),
+    }
     return ProviderForecast(
         provider_forecast_id=(
             f"{provider_id}:{request.city_key}:{request.target_date.isoformat()}:{effective_fetched_at.isoformat()}:disabled"
@@ -190,6 +223,33 @@ def build_disabled_provider_forecast(
         high_c=None,
         metadata=payload,
     )
+
+
+def _resolution_contract_metadata(
+    *,
+    resolution_source: ResolutionSource | None,
+    alignment_mode: str,
+    alignment_metadata: dict[str, object],
+) -> dict[str, Any]:
+    if resolution_source is None:
+        return {
+            "resolution_contract_present": False,
+            "contract_alignment_mode": "missing_contract",
+            "alignment_metadata": alignment_metadata,
+        }
+    return {
+        "resolution_contract_present": True,
+        "contract_alignment_mode": alignment_mode,
+        "resolution_source_name": resolution_source.source_name,
+        "resolution_source_url": resolution_source.url,
+        "resolution_station_id": resolution_source.station_id,
+        "resolution_station_name": resolution_source.station_name,
+        "resolution_station_latitude": resolution_source.latitude,
+        "resolution_station_longitude": resolution_source.longitude,
+        "resolution_metric": resolution_source.metric.value,
+        "resolution_timezone": resolution_source.timezone,
+        "alignment_metadata": alignment_metadata,
+    }
 
 
 def _to_decimal(value: Any) -> Decimal | None:

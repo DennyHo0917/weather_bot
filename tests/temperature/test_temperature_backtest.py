@@ -118,6 +118,17 @@ def _strategy_config() -> TemperatureStrategyConfig:
     )
 
 
+def _global_scan_strategy_config() -> TemperatureStrategyConfig:
+    return TemperatureStrategyConfig(
+        universe=TemperatureUniverseConfig(target_cities=[]),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(),
+        risk=TemperatureRiskConfig(),
+        runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.BACKTEST),
+    )
+
+
 def test_temperature_backtest_simulator_reports_positive_pnl_for_winning_bucket() -> None:
     result = TemperatureBacktestSimulator().run(
         strategy_config=_strategy_config(),
@@ -183,3 +194,23 @@ def test_temperature_backtest_carries_inventory_across_steps() -> None:
     assert result.report.filled_entry_count == 1
     assert len(result.step_results) == 2
     assert result.step_results[1].outputs[0].cycle_result.risk_batch.rejected[0].reason == "duplicate_inventory"
+
+
+def test_temperature_backtest_derives_active_city_keys_when_global_scan_config_is_empty() -> None:
+    result = TemperatureBacktestSimulator().run(
+        strategy_config=_global_scan_strategy_config(),
+        backtest_input=TemperatureBacktestInput(
+            cycles=[
+                TemperaturePaperCycleInput(
+                    event=_event(),
+                    distribution=_distribution(),
+                    forecast_snapshot=_forecast_snapshot(),
+                )
+            ],
+            resolution_payouts_by_token={"token-1": Decimal("1.0")},
+        ),
+        now=datetime.now(UTC),
+        run_id="backtest-global-scan-1",
+    )
+
+    assert result.run.active_city_keys == ["london"]

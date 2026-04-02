@@ -34,7 +34,9 @@ class TemperaturePaperCycleReport(BaseModel):
     started_at: str
     finished_at: str
     step_count: int
-    requested_city_count: int
+    discovery_mode: str
+    configured_city_filter_count: int
+    global_top_k_buckets: int
     resolved_city_count: int
     eligible_event_count: int
     rejected_event_count: int
@@ -146,7 +148,9 @@ class EnvDrivenTemperaturePaperCycleRunner:
             started_at=started_at.isoformat(),
             finished_at=finished_at.isoformat(),
             step_count=self._config.step_count,
-            requested_city_count=len(self._stack.strategy_config.universe.target_cities),
+            discovery_mode="global_scan",
+            configured_city_filter_count=len(self._stack.strategy_config.universe.target_cities),
+            global_top_k_buckets=self._stack.strategy_config.universe.global_top_k_buckets,
             resolved_city_count=sum(1 for city_result in result.city_results if city_result.status == "resolved"),
             eligible_event_count=result.eligible_event_count,
             rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),

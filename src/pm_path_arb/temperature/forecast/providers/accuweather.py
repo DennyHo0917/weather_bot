@@ -15,6 +15,7 @@ from pm_path_arb.temperature.forecast.normalization import (
     build_hourly_points,
     build_provider_forecast,
     require_coordinates,
+    request_contract_alignment_mode,
 )
 from pm_path_arb.temperature.models.forecasts import ProviderForecast
 from pm_path_arb.temperature.types import ProviderKind
@@ -48,6 +49,7 @@ class AccuWeatherForecastProvider:
                 provider_name="AccuWeather",
                 request=request,
                 reason="missing_api_key",
+                contract_alignment_mode=request_contract_alignment_mode(request=request),
                 metadata={"location_endpoint": "/locations/v1/cities/geoposition/search"},
                 fetched_at=fetched_at,
             )
@@ -98,6 +100,7 @@ class AccuWeatherForecastProvider:
             fetched_at=fetched_at,
             high_c=daily_high,
             hourly_points=hourly_points,
+            contract_alignment_mode=request_contract_alignment_mode(request=request),
             metadata={
                 "location_endpoint": "/locations/v1/cities/geoposition/search",
                 "daily_endpoint": f"/forecasts/v1/daily/1day/{location_key}",

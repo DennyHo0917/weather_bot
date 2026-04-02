@@ -1,0 +1,194 @@
+from datetime import date
+
+import httpx
+
+from pm_path_arb.temperature.catalog.resolution import TemperatureResolutionContractParser
+from pm_path_arb.temperature.forecast import TemperatureForecastAlignmentService
+from pm_path_arb.temperature.models import ResolutionSource, TemperatureCityProfile
+from pm_path_arb.temperature.types import TemperatureMetric
+
+
+def _city() -> TemperatureCityProfile:
+    return TemperatureCityProfile(
+        city_key="london",
+        requested_name="London",
+        display_name="London",
+        timezone="Europe/London",
+        latitude=51.5072,
+        longitude=-0.1276,
+        country_code="GB",
+        country="United Kingdom",
+        admin1="England",
+    )
+
+
+def test_resolution_parser_extracts_coordinates_from_source_url() -> None:
+    parser = TemperatureResolutionContractParser()
+
+    resolution_source = parser.build_resolution_source(
+        timezone="Europe/London",
+        metric=TemperatureMetric.DAILY_HIGH,
+        text_candidates=["https://www.wunderground.com/weather/51.4706,-0.4619"],
+    )
+
+    assert resolution_source is not None
+    assert resolution_source.latitude == 51.4706
+    assert resolution_source.longitude == -0.4619
+
+
+def test_alignment_service_uses_resolution_contract_coordinates() -> None:
+    service = TemperatureForecastAlignmentService()
+
+    resolution = service.resolve(
+        city=_city(),
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_name="Heathrow",
+            latitude=51.4706,
+            longitude=-0.4619,
+        ),
+    )
+
+    assert resolution.latitude == 51.4706
+    assert resolution.longitude == -0.4619
+    assert resolution.contract_alignment_mode == "station_coordinates_aligned"
+
+
+def test_alignment_service_geocodes_station_name_when_needed() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/search"
+        assert request.url.params["name"] == "Heathrow London"
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "name": "Heathrow Airport",
+                        "latitude": 51.4706,
+                        "longitude": -0.4619,
+                        "country_code": "GB",
+                        "timezone": "Europe/London",
+                        "feature_code": "AIRP",
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    service = TemperatureForecastAlignmentService(
+        geocoder=_HttpStationGeocoder(
+            httpx.Client(
+                base_url="https://geocoding-api.open-meteo.com",
+                transport=httpx.MockTransport(handler),
+            )
+        )
+    )
+
+    resolution = service.resolve(
+        city=_city(),
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_name="Heathrow",
+        ),
+    )
+
+    assert resolution.latitude == 51.4706
+    assert resolution.longitude == -0.4619
+    assert resolution.contract_alignment_mode == "station_name_aligned"
+    assert resolution.metadata["matched_name"] == "Heathrow Airport"
+
+
+def test_alignment_service_falls_back_when_station_name_cannot_be_matched() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "name": "London",
+                        "latitude": 51.5072,
+                        "longitude": -0.1276,
+                        "country_code": "GB",
+                        "timezone": "Europe/London",
+                        "feature_code": "PPLC",
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    service = TemperatureForecastAlignmentService(
+        geocoder=_HttpStationGeocoder(
+            httpx.Client(
+                base_url="https://geocoding-api.open-meteo.com",
+                transport=httpx.MockTransport(handler),
+            )
+        )
+    )
+
+    resolution = service.resolve(
+        city=_city(),
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_name="Heathrow",
+        ),
+    )
+
+    assert resolution.latitude == 51.5072
+    assert resolution.longitude == -0.1276
+    assert resolution.contract_alignment_mode == "city_coordinates_fallback"
+
+
+class _HttpStationGeocoder:
+    def __init__(self, client: httpx.Client) -> None:
+        self._client = client
+
+    def search(self, *, query: str, country_code: str | None = None):
+        params = {"name": query}
+        if country_code is not None:
+            params["countryCode"] = country_code
+        response = self._client.get("/v1/search", params=params)
+        payload = response.json()
+        results = payload.get("results", [])
+        return [
+            _Candidate(
+                name=item["name"],
+                latitude=item["latitude"],
+                longitude=item["longitude"],
+                country_code=item.get("country_code"),
+                admin1=item.get("admin1"),
+                admin2=item.get("admin2"),
+                timezone=item.get("timezone"),
+                feature_code=item.get("feature_code"),
+            )
+            for item in results
+        ]
+
+
+class _Candidate:
+    def __init__(
+        self,
+        *,
+        name: str,
+        latitude: float,
+        longitude: float,
+        country_code: str | None = None,
+        admin1: str | None = None,
+        admin2: str | None = None,
+        timezone: str | None = None,
+        feature_code: str | None = None,
+    ) -> None:
+        self.name = name
+        self.latitude = latitude
+        self.longitude = longitude
+        self.country_code = country_code
+        self.admin1 = admin1
+        self.admin2 = admin2
+        self.timezone = timezone
+        self.feature_code = feature_code

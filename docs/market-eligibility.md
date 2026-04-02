@@ -8,11 +8,12 @@ This document defines which Polymarket events belong to the temperature strategy
 
 An event is eligible only if all of the following are true:
 
-- it belongs to a city listed in configuration,
+- it can be resolved to one known city profile,
 - it resolves on a single city-day temperature metric,
 - it exposes multiple mutually exclusive temperature outcomes,
 - it has active tradable token ids,
 - it has a parseable resolution source,
+- its resolution source is specific enough to audit the official source or station contract,
 - it is early enough before resolution for maker quoting to be meaningful.
 
 ## Supported Market Families
@@ -87,6 +88,11 @@ The implementation must know:
 - how to interpret inclusive bucket boundaries at resolution time.
 
 If any of these are unclear, the event is rejected.
+
+Eligibility only answers whether the market rule can be interpreted. It does not guarantee the current forecast set is aligned enough to trade.
+
+- If a market specifies a concrete station, the market may still be catalog-eligible but trade-ineligible until forecast data reports station-level contract alignment.
+- `city_coordinates_fallback` is considered interpretable for research and audit, but not sufficient for entry approval when the market resolves to a named or identified station.
 
 ## Eligibility Output
 

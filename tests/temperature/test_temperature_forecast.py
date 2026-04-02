@@ -12,6 +12,7 @@ from pm_path_arb.temperature.forecast import (
     TemperatureForecastPipelineService,
     assess_forecast_freshness,
 )
+from pm_path_arb.temperature.models.common import ResolutionSource
 from pm_path_arb.temperature.forecast.providers import (
     AccuWeatherForecastProvider,
     ClimateReanalyzerReferenceProvider,
@@ -91,6 +92,12 @@ def _request() -> ForecastRequest:
         target_date=date(2026, 4, 1),
         latitude=51.5072,
         longitude=-0.1276,
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            station_name="Heathrow",
+            url="https://example.com/heathrow-station",
+        ),
     )
 
 
@@ -364,6 +371,9 @@ def test_open_meteo_family_forecast_providers_fetch_daily_high_and_hourly_points
     assert len(forecast.hourly_points) == 3
     assert forecast.hourly_points[-1].temp_c == Decimal("18.2")
     assert forecast.metadata["endpoint_path"] == path
+    assert forecast.metadata["contract_alignment_mode"] == "city_coordinates_fallback"
+    assert forecast.metadata["resolution_source_name"] == "official_station"
+    assert forecast.metadata["resolution_station_name"] == "Heathrow"
     assert forecast.metadata["wind_speed_max"] == "14.0"
     assert forecast.metadata["humidity_avg"] == "70"
     assert forecast.metadata["cloud_cover_avg"] == "50"
@@ -381,6 +391,7 @@ def test_tomorrow_io_provider_fetches_daily_high_and_hourly_points() -> None:
     assert forecast.high_c == Decimal("18.6")
     assert len(forecast.hourly_points) == 3
     assert forecast.metadata["endpoint_path"] == "/v4/weather/forecast"
+    assert forecast.metadata["contract_alignment_mode"] == "city_coordinates_fallback"
     assert forecast.metadata["wind_speed_max"] == "14.0"
     assert forecast.metadata["pressure_trend_3h"] == "0.5"
 
@@ -396,6 +407,7 @@ def test_openweather_provider_fetches_daily_high_and_hourly_points() -> None:
     assert forecast.high_c == Decimal("18.6")
     assert len(forecast.hourly_points) == 3
     assert forecast.metadata["endpoint_path"] == "/data/3.0/onecall"
+    assert forecast.metadata["contract_alignment_mode"] == "city_coordinates_fallback"
     assert forecast.metadata["precip_probability_max"] == "60.0"
     assert forecast.metadata["dew_point_avg_c"] == "6.0"
 
@@ -414,6 +426,7 @@ def test_accuweather_provider_fetches_daily_high_and_hourly_points() -> None:
     assert forecast.high_c == Decimal("18.6")
     assert len(forecast.hourly_points) == 3
     assert forecast.metadata["daily_endpoint"] == "/forecasts/v1/daily/1day/328328"
+    assert forecast.metadata["contract_alignment_mode"] == "city_coordinates_fallback"
     assert forecast.metadata["wind_gust_max"] == "22.0"
     assert forecast.metadata["pressure_avg"] == "1013.166666666666666666666667"
 
@@ -443,6 +456,9 @@ def test_paid_and_reference_forecast_providers_can_return_disabled_records() -> 
     assert disabled[0].provider_kind is ProviderKind.PRIMARY
     assert disabled[3].provider_kind is ProviderKind.REFERENCE_SURFACE
     assert disabled[-1].provider_kind is ProviderKind.HISTORICAL_CALIBRATION
+    assert disabled[0].metadata["contract_alignment_mode"] == "city_coordinates_fallback"
+    assert disabled[3].metadata["contract_alignment_mode"] == "reference_surface_only"
+    assert disabled[-1].metadata["contract_alignment_mode"] == "historical_reference_only"
 
 
 def test_forecast_provider_requires_coordinates() -> None:
@@ -499,7 +515,9 @@ def test_forecast_pipeline_service_builds_distribution_and_keeps_failed_provider
     failed = next(provider for provider in result.forecast_snapshot.providers if provider.provider_id == "icon")
     assert failed.status is ProviderStatus.FAILED
     assert "icon unavailable" in str(failed.metadata["error"])
+    assert failed.metadata["contract_alignment_mode"] == "fetch_failed_before_alignment"
     reference = next(
         provider for provider in result.forecast_snapshot.providers if provider.provider_id == "tropical_tidbits"
     )
     assert reference.status is ProviderStatus.DISABLED
+    assert reference.metadata["contract_alignment_mode"] == "reference_surface_only"

@@ -20,9 +20,21 @@ from pm_path_arb.temperature.risk.limits import (
     RiskDecision,
     RiskEvaluationBatch,
 )
-from pm_path_arb.temperature.types import CandidateRiskStatus, CandidateState, TemperatureBucketShape, TemperatureMarketState
+from pm_path_arb.temperature.types import (
+    CandidateRiskStatus,
+    CandidateState,
+    ProviderStatus,
+    TemperatureBucketShape,
+    TemperatureMarketState,
+)
 
 _OPEN_BUCKET_PENALTY_WIDTH = 10_000
+_STATION_ALIGNED_MODES = {
+    "station_id_aligned",
+    "station_name_aligned",
+    "station_coordinates_aligned",
+    "official_station_aligned",
+}
 
 
 def _bucket_width(bucket: TemperatureBucketMarket) -> int:
@@ -35,6 +47,23 @@ def _bucket_width(bucket: TemperatureBucketMarket) -> int:
 
 def _expected_entry_price(fair_value: BucketFairValue) -> Decimal:
     return fair_value.explanation.entry_price_assumption or fair_value.entry_price_target
+
+
+def _requires_station_alignment(candidates: list[CandidateEnvelope]) -> bool:
+    if not candidates:
+        return False
+    resolution_source = candidates[0].event.resolution_source
+    return bool(resolution_source.station_id or resolution_source.station_name)
+
+
+def _has_station_aligned_provider(forecast_snapshot: ForecastSnapshot) -> bool:
+    for provider in forecast_snapshot.providers:
+        if provider.status not in {ProviderStatus.SUCCESS, ProviderStatus.STALE}:
+            continue
+        alignment_mode = str(provider.metadata.get("contract_alignment_mode") or "")
+        if alignment_mode in _STATION_ALIGNED_MODES:
+            return True
+    return False
 
 
 class TemperatureCandidateSelector:
@@ -170,6 +199,25 @@ class TemperatureRiskPolicyService:
                         details=(
                             f"provider disagreement {forecast_snapshot.provider_disagreement_score} "
                             f"exceeds {forecast.max_disagreement_c}"
+                        ),
+                        decided_at=now,
+                    )
+                )
+            return batch
+
+        if _requires_station_alignment(candidates) and not _has_station_aligned_provider(
+            forecast_snapshot
+        ):
+            for envelope in candidates:
+                batch.rejected.append(
+                    RiskDecision(
+                        candidate_id=envelope.candidate.candidate_id,
+                        token_id=envelope.candidate.token_id,
+                        approved=False,
+                        reason="resolution_contract_unaligned",
+                        details=(
+                            "event resolves to a specific station but no forecast provider "
+                            "reported station-level contract alignment"
                         ),
                         decided_at=now,
                     )

@@ -2,14 +2,14 @@
 
 ## Purpose
 
-This document describes the end-to-end runtime path for one city/day trading cycle. It is the quickest way for an engineer to understand how information moves through the system.
+This document describes the end-to-end runtime path for the global temperature-market scanner. It is the quickest way for an engineer to understand how information moves through the system.
 
 ## One-Cycle Overview
 
 ```text
 .env/config
-  -> city/day schedule
-  -> market discovery
+  -> global market discovery
+  -> city inference and resolution
   -> market normalization
   -> forecast ingestion
   -> forecast normalization
@@ -40,7 +40,7 @@ Inputs:
 Outputs:
 
 - `RunContext`
-- enabled city list
+- optional city whitelist
 - provider registry
 - risk and execution parameters
 
@@ -54,7 +54,6 @@ Rules:
 
 Inputs:
 
-- enabled city list,
 - Polymarket Gamma market/event payloads.
 
 Outputs:
@@ -66,6 +65,7 @@ Rules:
 
 - raw market payloads are parsed only inside adapters,
 - only same-city, same-date, multi-outcome temperature events survive,
+- city inference happens from market metadata and then resolves into internal city profiles,
 - each bucket is normalized into Celsius bounds.
 
 Persistence:
@@ -97,7 +97,8 @@ Persistence:
 
 Inputs:
 
-- city key,
+- resolved city profile,
+- parsed resolution contract,
 - target date,
 - provider registry.
 

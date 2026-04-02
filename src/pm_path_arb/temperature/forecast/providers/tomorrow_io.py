@@ -15,6 +15,7 @@ from pm_path_arb.temperature.forecast.normalization import (
     build_hourly_points,
     build_provider_forecast,
     require_coordinates,
+    request_contract_alignment_mode,
 )
 from pm_path_arb.temperature.models.forecasts import ProviderForecast
 from pm_path_arb.temperature.types import ProviderKind
@@ -60,6 +61,7 @@ class TomorrowIoForecastProvider:
                 provider_name="Tomorrow.io",
                 request=request,
                 reason="missing_api_key",
+                contract_alignment_mode=request_contract_alignment_mode(request=request),
                 metadata={"endpoint_path": "/v4/weather/forecast"},
                 fetched_at=fetched_at,
             )
@@ -106,6 +108,7 @@ class TomorrowIoForecastProvider:
             fetched_at=fetched_at,
             high_c=daily_high,
             hourly_points=hourly_points,
+            contract_alignment_mode=request_contract_alignment_mode(request=request),
             metadata={
                 "endpoint_path": "/v4/weather/forecast",
                 "timezone": request.timezone,

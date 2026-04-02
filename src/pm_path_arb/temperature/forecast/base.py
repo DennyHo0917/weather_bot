@@ -5,7 +5,7 @@ from typing import Protocol
 
 from pydantic import Field
 
-from pm_path_arb.temperature.models.common import TemperatureBaseModel
+from pm_path_arb.temperature.models.common import ResolutionSource, TemperatureBaseModel
 from pm_path_arb.temperature.models.forecasts import ProviderForecast
 from pm_path_arb.temperature.types import ProviderKind
 
@@ -17,7 +17,10 @@ class ForecastRequest(TemperatureBaseModel):
     target_date: date
     latitude: float | None = None
     longitude: float | None = None
-    metadata: dict[str, str] = Field(default_factory=dict)
+    resolution_source: ResolutionSource | None = None
+    contract_alignment_mode: str = "city_coordinates_fallback"
+    alignment_metadata: dict[str, object] = Field(default_factory=dict)
+    metadata: dict[str, object] = Field(default_factory=dict)
 
 
 class TemperatureForecastProvider(Protocol):

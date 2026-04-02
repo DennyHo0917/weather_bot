@@ -48,7 +48,31 @@ class TemperatureForecastPipelineService:
                         provider_timestamp=None,
                         fetched_at=fetched_at,
                         high_c=None,
-                        metadata={"error": str(exc)},
+                        metadata={
+                            "error": str(exc),
+                            "resolution_contract_present": request.resolution_source is not None,
+                            "resolution_source_name": (
+                                None
+                                if request.resolution_source is None
+                                else request.resolution_source.source_name
+                            ),
+                            "resolution_source_url": (
+                                None if request.resolution_source is None else request.resolution_source.url
+                            ),
+                            "resolution_station_id": (
+                                None
+                                if request.resolution_source is None
+                                else request.resolution_source.station_id
+                            ),
+                            "resolution_station_name": (
+                                None
+                                if request.resolution_source is None
+                                else request.resolution_source.station_name
+                            ),
+                            "contract_alignment_mode": "fetch_failed_before_alignment",
+                            "requested_contract_alignment_mode": request.contract_alignment_mode,
+                            "alignment_metadata": request.alignment_metadata,
+                        },
                     )
                 )
 

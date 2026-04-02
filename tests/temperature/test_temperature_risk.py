@@ -8,7 +8,7 @@ from pm_path_arb.temperature.config import (
 )
 from pm_path_arb.temperature.models.common import ResolutionSource
 from pm_path_arb.temperature.models.decisions import TradeCandidate
-from pm_path_arb.temperature.models.forecasts import ForecastSnapshot
+from pm_path_arb.temperature.models.forecasts import ForecastSnapshot, ProviderForecast
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
 from pm_path_arb.temperature.risk import (
@@ -21,6 +21,9 @@ from pm_path_arb.temperature.risk.limits import CandidateEnvelope
 from pm_path_arb.temperature.types import (
     CandidateRiskStatus,
     CandidateState,
+    ForecastLifecycleState,
+    ProviderKind,
+    ProviderStatus,
     TemperatureBucketShape,
     TemperatureMarketState,
     TemperatureMetric,
@@ -65,7 +68,12 @@ def _fair_value(token_id: str, probability: str, ev_net: str, entry_price: str) 
     )
 
 
-def _event(state: TemperatureMarketState = TemperatureMarketState.ELIGIBLE) -> TemperatureMarketEvent:
+def _event(
+    state: TemperatureMarketState = TemperatureMarketState.ELIGIBLE,
+    *,
+    station_id: str | None = None,
+    station_name: str | None = None,
+) -> TemperatureMarketEvent:
     return TemperatureMarketEvent(
         market_event_id="event-1",
         city_key="london",
@@ -79,6 +87,8 @@ def _event(state: TemperatureMarketState = TemperatureMarketState.ELIGIBLE) -> T
             source_name="official_station",
             timezone="Europe/London",
             metric=TemperatureMetric.DAILY_HIGH,
+            station_id=station_id,
+            station_name=station_name,
         ),
         state=state,
         buckets=[
@@ -97,6 +107,29 @@ def _snapshot(disagreement: str = "1.0", freshness_ok: bool = True) -> ForecastS
         built_at=datetime.now(UTC),
         freshness_ok=freshness_ok,
         provider_disagreement_score=Decimal(disagreement),
+    )
+
+
+def _snapshot_with_provider_alignment(alignment_mode: str) -> ForecastSnapshot:
+    return ForecastSnapshot(
+        forecast_snapshot_id="forecast-1",
+        city_key="london",
+        target_date=date(2026, 4, 1),
+        built_at=datetime.now(UTC),
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("1.0"),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-1",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                fetched_at=datetime.now(UTC),
+                metadata={"contract_alignment_mode": alignment_mode},
+            )
+        ],
     )
 
 
@@ -208,6 +241,87 @@ def test_temperature_risk_policy_rejects_on_disagreement_and_kill_switch() -> No
     assert disagreement_reject.approved == []
     assert disagreement_reject.rejected[0].reason == "forecast_disagreement"
     assert kill_switch_reject.rejected[0].reason == "kill_switch_active"
+
+
+def test_temperature_risk_policy_rejects_station_contract_without_station_aligned_provider() -> None:
+    event = _event(station_name="Heathrow")
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-unaligned",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=Decimal("0.35"),
+            market_price=Decimal("0.25"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "0.35", "0.06", "0.25"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.25"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot_with_provider_alignment("city_coordinates_fallback"),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert result.approved == []
+    assert result.rejected[0].reason == "resolution_contract_unaligned"
+
+
+def test_temperature_risk_policy_approves_station_contract_when_provider_is_station_aligned() -> None:
+    event = _event(station_name="Heathrow")
+    bucket = event.buckets[1]
+    fair_value = _fair_value("token-2", "0.40", "0.08", "0.27")
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-aligned",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=fair_value.fair_value,
+            market_price=Decimal("0.27"),
+            edge=Decimal("0.13"),
+            ev_net=Decimal("0.08"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=1,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.27"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot_with_provider_alignment("station_name_aligned"),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert len(result.approved) == 1
+    assert result.rejected == []
 
 
 def test_temperature_risk_policy_rejects_when_capacity_or_duplicates_are_exhausted() -> None:

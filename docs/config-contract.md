@@ -41,8 +41,15 @@ These remain the canonical source for shared infrastructure:
 
 - `POLYMARKET_TEMPERATURE_TARGET_CITIES`
   - CSV
-  - required in `paper` and `live`
+  - optional
+  - compatibility whitelist for narrowing the discovered universe during testing
   - deduplicated case-insensitively
+
+- `POLYMARKET_TEMPERATURE_GLOBAL_TOP_K_BUCKETS`
+  - integer
+  - required in `paper` and `live`
+  - minimum `1`
+  - limits how many globally ranked buckets may enter fresh risk/execution on one cycle
 
 - `POLYMARKET_TEMPERATURE_EVENT_METRIC`
   - enum
@@ -248,7 +255,7 @@ These are not implemented yet, but they are the intended config contract for the
 
 - invalid config fails fast before any trading loop begins,
 - all decimals must parse cleanly into the internal money type,
-- city lists must resolve to known city metadata,
+- configured city filters must resolve to known city metadata,
 - provider ids must map to known adapters,
 - `POLYMARKET_TEMPERATURE_FORECAST_MIN_QUORUM` must be less than or equal to the enabled primary provider count, not merely the raw provider count,
 - `live` mode requires explicit paths for decision logs and snapshot storage,

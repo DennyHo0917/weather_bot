@@ -14,6 +14,7 @@ from pm_path_arb.temperature.catalog.normalization import (
     ParsedBucketLabel,
     TemperatureBucketLabelParser,
 )
+from pm_path_arb.temperature.catalog.resolution import TemperatureResolutionContractParser
 
 __all__ = [
     "CatalogCityContext",
@@ -22,6 +23,7 @@ __all__ = [
     "MarketRejectionReason",
     "MarketRejectionRecord",
     "ParsedBucketLabel",
+    "TemperatureResolutionContractParser",
     "TemperatureBucketLabelParser",
     "TemperatureEventSearchSource",
     "TemperatureMarketCatalogService",

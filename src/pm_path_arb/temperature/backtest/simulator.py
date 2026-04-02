@@ -58,7 +58,10 @@ class TemperatureBacktestSimulator:
         run_id: str | None = None,
     ) -> TemperatureBacktestBatchResult:
         run, _ = self._runtime.start(
-            active_city_keys=strategy_config.universe.target_cities,
+            active_city_keys=self._active_city_keys(
+                strategy_config=strategy_config,
+                backtest_input=backtest_input,
+            ),
             now=now,
             run_id=run_id or f"backtest-{uuid4().hex[:10]}",
         )
@@ -149,6 +152,27 @@ class TemperatureBacktestSimulator:
             gross_exit_proceeds_usd=gross_exit_proceeds,
             settlement_value_usd=settlement_value,
             net_pnl_usd=net_pnl,
+        )
+
+    @staticmethod
+    def _active_city_keys(
+        *,
+        strategy_config: TemperatureStrategyConfig,
+        backtest_input: TemperatureBacktestInput,
+    ) -> list[str]:
+        if strategy_config.universe.target_cities:
+            return strategy_config.universe.target_cities
+        steps = (
+            backtest_input.steps
+            if backtest_input.steps
+            else [TemperatureBacktestStep(at=datetime.min, cycles=backtest_input.cycles)]
+        )
+        return sorted(
+            {
+                cycle.event.city_key
+                for step in steps
+                for cycle in step.cycles
+            }
         )
 
     @staticmethod

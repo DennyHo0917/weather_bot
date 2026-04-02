@@ -60,6 +60,9 @@ def test_run_env_temperature_paper_uses_env_step_count_default() -> None:
     assert payload["step_count"] == 4
     assert payload["mode"] == "paper"
     assert payload["t1_seconds"] == 180
+    assert payload["discovery_mode"] == "global_scan"
+    assert payload["configured_city_filter"] == ["london"]
+    assert payload["global_top_k_buckets"] == 10
     assert automation_service.calls[0]["step_count"] == 4
     assert automation_service.calls[0]["export_replay_dataset"] is False
 
