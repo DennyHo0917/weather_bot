@@ -36,6 +36,7 @@ class TemperatureBaseConfig(BaseModel):
 class TemperatureUniverseConfig(TemperatureBaseConfig):
     target_cities: list[str] = Field(default_factory=list)
     global_top_k_buckets: int = 10
+    max_days_ahead: int = 0
     event_metric: TemperatureMetric = TemperatureMetric.DAILY_HIGH
     local_start_time: time = time(hour=7)
 
@@ -43,6 +44,8 @@ class TemperatureUniverseConfig(TemperatureBaseConfig):
     def validate_target_cities(self) -> Self:
         if self.global_top_k_buckets < 1:
             raise ConfigurationError("temperature strategy requires global_top_k_buckets >= 1")
+        if self.max_days_ahead < 0:
+            raise ConfigurationError("temperature strategy requires max_days_ahead >= 0")
         return self
 
 
@@ -175,6 +178,7 @@ def load_temperature_strategy_config(
         universe=TemperatureUniverseConfig(
             target_cities=settings.polymarket_temperature_target_city_names,
             global_top_k_buckets=settings.polymarket_temperature_global_top_k_buckets,
+            max_days_ahead=settings.polymarket_temperature_max_days_ahead,
             event_metric=TemperatureMetric(settings.polymarket_temperature_event_metric),
             local_start_time=settings.polymarket_temperature_local_start_time_value,
         ),

@@ -132,6 +132,7 @@ class EnvSettings(BaseSettings):
 
     polymarket_temperature_target_cities: str | None = None
     polymarket_temperature_global_top_k_buckets: int = 10
+    polymarket_temperature_max_days_ahead: int = 0
     polymarket_temperature_event_metric: str = "daily_high"
     polymarket_temperature_local_start_time: str = "07:00"
     polymarket_temperature_t1_seconds: int = 180

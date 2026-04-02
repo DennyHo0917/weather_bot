@@ -274,7 +274,7 @@ def test_temperature_paper_automation_service_runs_end_to_end() -> None:
 
     result = service.run_once(
         strategy_config=_strategy_config(),
-        now=datetime.now(UTC),
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
         step_count=2,
         run_id="automation-paper-1",
         export_replay_dataset=False,
@@ -314,7 +314,7 @@ def test_temperature_paper_automation_service_prefers_global_scan_when_supported
             risk=TemperatureRiskConfig(),
             runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
         ),
-        now=datetime.now(UTC),
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
         step_count=1,
         run_id="automation-global-1",
         export_replay_dataset=False,
@@ -323,3 +323,62 @@ def test_temperature_paper_automation_service_prefers_global_scan_when_supported
     assert {city_result.requested_name for city_result in result.city_results} == {"London", "Shanghai"}
     assert result.eligible_event_count == 2
     assert len(result.catalog_snapshots) == 2
+
+
+def test_temperature_paper_automation_service_filters_out_future_events_by_default() -> None:
+    provider = _SequencedOpenMeteoProvider(["21.0", "22.0"])
+    service = TemperaturePaperAutomationService(
+        city_resolution_service=_FakeGlobalCityResolutionService(),
+        catalog_service=TemperatureMarketCatalogService(search_source=_FakeGlobalSearchSource()),
+        session_service=TemperaturePaperSessionService(
+            fill_model=PaperFillModel.NO_FILL,
+            forecast_cycle_builder=TemperatureForecastCycleBuilder(
+                forecast_service=TemperatureForecastPipelineService(
+                    registry=ForecastProviderRegistry([provider])
+                )
+            ),
+        ),
+    )
+
+    result = service.run_once(
+        strategy_config=TemperatureStrategyConfig(
+            universe=TemperatureUniverseConfig(
+                target_cities=["ignored-city"],
+                global_top_k_buckets=10,
+                max_days_ahead=0,
+            ),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(),
+            risk=TemperatureRiskConfig(),
+            runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+        ),
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+        step_count=1,
+        run_id="automation-global-same-day",
+        export_replay_dataset=False,
+    )
+
+    assert result.eligible_event_count == 2
+
+    result = service.run_once(
+        strategy_config=TemperatureStrategyConfig(
+            universe=TemperatureUniverseConfig(
+                target_cities=["ignored-city"],
+                global_top_k_buckets=10,
+                max_days_ahead=0,
+            ),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(),
+            risk=TemperatureRiskConfig(),
+            runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+        ),
+        now=datetime(2026, 4, 2, 0, 0, tzinfo=UTC),
+        step_count=1,
+        run_id="automation-global-same-day-future",
+        export_replay_dataset=False,
+    )
+
+    assert result.eligible_event_count == 0
+    assert result.session_result is None

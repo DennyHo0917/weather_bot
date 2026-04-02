@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
@@ -110,6 +111,12 @@ class TemperaturePaperAutomationService:
             ) = self._run_city_search_discovery(limit_per_type=limit_per_type, strategy_config=strategy_config)
 
         session_result = None
+        if eligible_events:
+            eligible_events = self._filter_events_for_universe(
+                eligible_events=eligible_events,
+                now=now,
+                strategy_config=strategy_config,
+            )
         if eligible_events:
             session_result = self._session_service.run_forecast_t1_session(
                 strategy_config=strategy_config,
@@ -244,3 +251,22 @@ class TemperaturePaperAutomationService:
             snapshots.append(snapshot)
             eligible_events.extend(snapshot.eligible_events)
         return city_results, cities_by_key, snapshots, eligible_events
+
+    @staticmethod
+    def _filter_events_for_universe(
+        *,
+        eligible_events: list,
+        now: datetime,
+        strategy_config: TemperatureStrategyConfig,
+    ) -> list:
+        max_days_ahead = strategy_config.universe.max_days_ahead
+        filtered_events = []
+        for event in eligible_events:
+            local_today = now.astimezone(ZoneInfo(event.timezone)).date()
+            days_ahead = (event.target_date - local_today).days
+            if days_ahead < 0:
+                continue
+            if days_ahead > max_days_ahead:
+                continue
+            filtered_events.append(event)
+        return filtered_events

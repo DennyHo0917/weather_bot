@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import math
 import csv
 import io
-from datetime import UTC, datetime
+import math
+from datetime import UTC, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,7 @@ from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
 _WUNDERGROUND_HOSTS = {"wunderground.com"}
 _WEATHER_GOV_HOSTS = {"weather.gov", "noaa.gov"}
 _PULLBACK_THRESHOLD_C = Decimal("0.2")
+_PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=12, minute=30)
 
 
 class TemperatureOfficialObservationService:
@@ -107,7 +108,10 @@ class TemperatureOfficialObservationService:
         hourly_points.sort(key=lambda item: item.ts_utc)
         observed_high_c = max((point.temp_c for point in hourly_points), default=reference.high_c)
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
-        peak_point, pullback_point = _detect_first_pullback(hourly_points)
+        peak_point, pullback_point = _detect_first_pullback(
+            hourly_points,
+            timezone_name=request.timezone,
+        )
         observed_high_bucket_c = (
             _round_temperature_bucket(observed_high_c) if observed_high_c is not None else None
         )
@@ -185,7 +189,10 @@ class TemperatureOfficialObservationService:
             _round_temperature_bucket(observed_high_c) if observed_high_c is not None else None
         )
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
-        peak_point, pullback_point = _detect_first_pullback(hourly_points)
+        peak_point, pullback_point = _detect_first_pullback(
+            hourly_points,
+            timezone_name=request.timezone,
+        )
         minutes_since_peak = None
         if peak_point is not None:
             minutes_since_peak = max(0, int((built_at - peak_point.ts_utc).total_seconds() // 60))
@@ -337,11 +344,15 @@ def _strip_or_none(value: object) -> str | None:
     return text or None
 
 
-def _detect_first_pullback(hourly_points):
+def _detect_first_pullback(hourly_points, *, timezone_name: str):
     peak_point = None
+    timezone = ZoneInfo(timezone_name)
     for point in hourly_points:
         if peak_point is None or point.temp_c > peak_point.temp_c:
             peak_point = point
+            continue
+        local_time = point.ts_utc.astimezone(timezone).time()
+        if local_time < _PULLBACK_EFFECTIVE_LOCAL_TIME:
             continue
         if point.temp_c <= peak_point.temp_c - _PULLBACK_THRESHOLD_C:
             return peak_point, point

@@ -122,6 +122,53 @@ def test_official_observation_service_fetches_weather_gov_via_aviationweather_da
     assert snapshot.metadata["adapter"] == "aviationweather_dataserver"
 
 
+def test_official_observation_service_ignores_pullbacks_before_local_1230() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "aviationweather.gov"
+        return httpx.Response(
+            200,
+            text=(
+                "raw_text,station_id,observation_time,latitude,longitude,temp_c\n"
+                "METAR LTFM 012220Z, LTFM, 2026-04-01T22:20:00.000Z, 41.2620, 28.7400, 9\n"
+                "METAR LTFM 012250Z, LTFM, 2026-04-01T22:50:00.000Z, 41.2620, 28.7400, 10\n"
+                "METAR LTFM 020020Z, LTFM, 2026-04-02T00:20:00.000Z, 41.2620, 28.7400, 9\n"
+                "METAR LTFM 020820Z, LTFM, 2026-04-02T08:20:00.000Z, 41.2620, 28.7400, 13\n"
+                "METAR LTFM 021120Z, LTFM, 2026-04-02T11:20:00.000Z, 41.2620, 28.7400, 13\n"
+            ),
+            request=request,
+        )
+
+    service = TemperatureOfficialObservationService(
+        wunderground_provider=WundergroundTemperatureProvider(http_client=_MappedHttpClient({})),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Istanbul",
+            display_name="Istanbul",
+            timezone="Europe/Istanbul",
+            target_date=date(2026, 4, 2),
+            latitude=41.2620,
+            longitude=28.7400,
+            resolution_source=ResolutionSource(
+                source_name="weather.gov",
+                timezone="Europe/Istanbul",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="LTFM",
+                url="https://www.weather.gov/wrh/timeseries?site=LTFM",
+            ),
+        ),
+        built_at=datetime(2026, 4, 2, 11, 52, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_bucket_c == 13
+    assert snapshot.first_pullback_seen is False
+    assert snapshot.observation_finalized is False
+
+
 def test_ensemble_service_applies_official_observation_constraints() -> None:
     result = TemperatureEnsembleService().build(
         city_key="taipei",

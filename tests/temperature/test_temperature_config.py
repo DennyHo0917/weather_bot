@@ -19,6 +19,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
 
     assert config.universe.target_cities == ["Shanghai", "London"]
     assert config.universe.global_top_k_buckets == 10
+    assert config.universe.max_days_ahead == 0
     assert config.universe.local_start_time == time(hour=7)
     assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]
     assert config.forecast.min_quorum == 3
@@ -41,6 +42,17 @@ def test_load_temperature_strategy_config_allows_global_scan_without_target_citi
 
     assert config.universe.target_cities == []
     assert config.universe.global_top_k_buckets == 10
+
+
+def test_load_temperature_strategy_config_uses_max_days_ahead() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_mode="paper",
+        polymarket_temperature_max_days_ahead=1,
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.universe.max_days_ahead == 1
 
 
 def test_load_temperature_strategy_config_uses_calibration_table_path() -> None:
@@ -105,6 +117,15 @@ def test_load_temperature_strategy_config_validates_risk_cap_order() -> None:
 def test_load_temperature_strategy_config_rejects_non_positive_global_top_k() -> None:
     settings = EnvSettings(
         polymarket_temperature_global_top_k_buckets=0,
+    )
+
+    with pytest.raises(ConfigurationError):
+        load_temperature_strategy_config(env_settings=settings)
+
+
+def test_load_temperature_strategy_config_rejects_negative_max_days_ahead() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_max_days_ahead=-1,
     )
 
     with pytest.raises(ConfigurationError):
