@@ -30,6 +30,21 @@ def test_temperature_bucket_label_parser_supports_celsius_and_fahrenheit() -> No
     assert open_low.bucket_shape is TemperatureBucketShape.OPEN_LOW
 
 
+def test_temperature_bucket_label_parser_supports_full_market_questions() -> None:
+    parser = TemperatureBucketLabelParser()
+
+    exact = parser.parse("Will the highest temperature in London be 12°C on April 2?")
+    open_low = parser.parse("Will the highest temperature in London be 8°C or below on April 2?")
+    open_high = parser.parse("Will the highest temperature in London be 18°C or higher on April 2?")
+
+    assert exact.bucket_shape is TemperatureBucketShape.EXACT
+    assert exact.lower_bound_c == Decimal("12")
+    assert open_low.bucket_shape is TemperatureBucketShape.OPEN_LOW
+    assert open_low.upper_bound_c == Decimal("8")
+    assert open_high.bucket_shape is TemperatureBucketShape.OPEN_HIGH
+    assert open_high.lower_bound_c == Decimal("18")
+
+
 def test_temperature_market_eligibility_requires_multiple_visible_buckets() -> None:
     event = TemperatureMarketEvent(
         market_event_id="market-1",
