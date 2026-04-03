@@ -15,6 +15,8 @@ from pm_path_arb.temperature.types import ExecutionIntentAction, PositionState, 
 
 _BUY_NO_SAME_DAY_REASON = "buy_no_same_day_breakout_entry"
 _BUY_NO_NEXT_DAY_REASON = "buy_no_next_day_band_entry"
+_EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
+_EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
 
 
 def _floor_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
@@ -35,6 +37,20 @@ def _book_is_invalid(bucket: TemperatureBucketMarket) -> bool:
     if bucket.tick_size <= 0 or bucket.min_order_size <= 0:
         return True
     return False
+
+
+def _meets_passive_exit_inventory_threshold(
+    *,
+    position: PositionThesis,
+    configured_order_shares: Decimal | None,
+) -> bool:
+    if configured_order_shares is None or configured_order_shares <= 0:
+        return False
+    tolerance = max(
+        _EXIT_ORDER_SHARES_TOLERANCE_FLOOR,
+        configured_order_shares * _EXIT_ORDER_SHARES_TOLERANCE_RATIO,
+    )
+    return position.open_size >= max(Decimal("0"), configured_order_shares - tolerance)
 
 
 class TemperatureExecutionPlanner:
@@ -171,6 +187,7 @@ class TemperatureExecutionPlanner:
         execution: TemperatureExecutionConfig,
         now: datetime,
         has_pending_exit_order: bool = False,
+        configured_order_shares: Decimal | None = None,
     ) -> ExecutionIntent:
         if position.status in {PositionState.CLOSED, PositionState.SETTLED}:
             return ExecutionIntent(
@@ -199,7 +216,11 @@ class TemperatureExecutionPlanner:
                 reason="invalid_book",
                 created_at=now,
             )
-        if not position.exit_required and fair_value.ev_net_exit <= 0:
+        threshold_reached = _meets_passive_exit_inventory_threshold(
+            position=position,
+            configured_order_shares=configured_order_shares,
+        )
+        if not threshold_reached and not position.exit_required and fair_value.ev_net_exit <= 0:
             return ExecutionIntent(
                 intent_id=f"{position.position_id}:hold",
                 action=ExecutionIntentAction.HOLD,
@@ -413,6 +434,7 @@ class TemperatureExecutionPlanner:
         fair_value: BucketFairValue,
         execution: TemperatureExecutionConfig,
         now: datetime,
+        configured_order_shares: Decimal | None = None,
     ) -> ExecutionIntent:
         if order.status not in {TemperatureOrderState.RESTING, TemperatureOrderState.PARTIAL_FILL}:
             return ExecutionIntent(
@@ -466,7 +488,11 @@ class TemperatureExecutionPlanner:
                 reason="residual_below_min_order_size",
                 created_at=now,
             )
-        if not position.exit_required and fair_value.ev_net_exit <= 0:
+        threshold_reached = _meets_passive_exit_inventory_threshold(
+            position=position,
+            configured_order_shares=configured_order_shares,
+        )
+        if not threshold_reached and not position.exit_required and fair_value.ev_net_exit <= 0:
             return ExecutionIntent(
                 intent_id=f"{order.order_id}:cancel",
                 action=ExecutionIntentAction.CANCEL,

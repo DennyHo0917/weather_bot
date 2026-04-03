@@ -147,6 +147,7 @@ class TemperaturePaperScheduler:
                 ledger=pre_cycle_ledger,
                 execution=execution,
                 now=now,
+                configured_order_shares=risk.order_shares,
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
                 cancel_stale_next_day_buy_no_orders=cycle_result.next_day_no_anchor_shift_confirmed,
             )

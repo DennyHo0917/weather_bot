@@ -10,6 +10,7 @@ from pm_path_arb.temperature.execution import (
 )
 from pm_path_arb.temperature.models.decisions import ExecutionIntent
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket
+from pm_path_arb.temperature.models.orders import TemperatureOrder
 from pm_path_arb.temperature.models.positions import PositionThesis
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
 from pm_path_arb.temperature.types import (
@@ -59,7 +60,12 @@ def _fair_value(*, entry_target: str = "0.23", exit_target: str = "0.56", ev_net
     )
 
 
-def _position(*, exit_required: bool = False, status: PositionState = PositionState.OPEN) -> PositionThesis:
+def _position(
+    *,
+    exit_required: bool = False,
+    status: PositionState = PositionState.OPEN,
+    open_size: str = "10",
+) -> PositionThesis:
     now = datetime.now(UTC)
     return PositionThesis(
         position_id="pos:token-1",
@@ -72,8 +78,24 @@ def _position(*, exit_required: bool = False, status: PositionState = PositionSt
         latest_distribution_id="dist-latest",
         entry_price=Decimal("0.21"),
         current_price=Decimal("0.23"),
-        open_size=Decimal("10"),
+        open_size=Decimal(open_size),
         exit_required=exit_required,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _resting_exit_order() -> TemperatureOrder:
+    now = datetime.now(UTC)
+    return TemperatureOrder(
+        order_id="order-1",
+        token_id="token-1",
+        side=Side.SELL,
+        status=TemperatureOrderState.RESTING,
+        position_id="pos:token-1",
+        price=Decimal("0.59"),
+        original_size=Decimal("14.91"),
+        open_size=Decimal("14.91"),
         created_at=now,
         updated_at=now,
     )
@@ -109,6 +131,40 @@ def test_build_exit_intent_holds_when_hold_is_preferred() -> None:
 
     assert intent.action is ExecutionIntentAction.HOLD
     assert intent.reason == "hold_preferred"
+
+
+def test_build_exit_intent_lists_sell_when_position_is_near_order_shares() -> None:
+    planner = TemperatureExecutionPlanner()
+
+    intent = planner.build_exit_intent(
+        position=_position(exit_required=False, open_size="14.91"),
+        bucket=_bucket(best_bid="0.55", best_ask="0.60"),
+        fair_value=_fair_value(exit_target="0.56", ev_net_exit="-0.01"),
+        execution=TemperatureExecutionConfig(),
+        now=datetime.now(UTC),
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert intent.action is ExecutionIntentAction.EXIT
+    assert intent.side is Side.SELL
+    assert intent.size == Decimal("14.91")
+
+
+def test_review_resting_exit_keeps_sell_when_position_is_near_order_shares() -> None:
+    planner = TemperatureExecutionPlanner()
+
+    intent = planner.review_resting_exit(
+        position=_position(exit_required=False, open_size="14.91", status=PositionState.OPEN),
+        order=_resting_exit_order(),
+        bucket=_bucket(best_bid="0.55", best_ask="0.60"),
+        fair_value=_fair_value(exit_target="0.56", ev_net_exit="-0.01"),
+        execution=TemperatureExecutionConfig(),
+        now=datetime.now(UTC),
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert intent.action is not ExecutionIntentAction.CANCEL
+    assert intent.reason != "hold_preferred"
 
 
 def test_order_lifecycle_and_entry_fill_open_position() -> None:

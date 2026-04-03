@@ -15,6 +15,7 @@ from pm_path_arb.temperature.execution import (
 )
 from pm_path_arb.temperature.models import (
     ForecastSnapshot,
+    PositionThesis,
     ProviderForecast,
     ResolutionSource,
     TemperatureBucketMarket,
@@ -33,8 +34,10 @@ from pm_path_arb.temperature.persistence import FileDecisionLogStore, FileExecut
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
 from pm_path_arb.temperature.types import (
     ForecastLifecycleState,
+    PositionState,
     ProviderKind,
     ProviderStatus,
+    ResolutionState,
     TemperatureBucketShape,
     TemperatureMetric,
     TemperatureMarketState,
@@ -266,3 +269,60 @@ def test_temperature_inventory_maintenance_cancels_stale_next_day_buy_no_orders_
     assert len(result.execution_intents) == 1
     assert result.execution_intents[0].action.value == "cancel"
     assert result.execution_intents[0].reason == "forecast_anchor_shifted"
+
+
+def test_temperature_inventory_maintenance_lists_passive_exit_when_position_nears_order_shares() -> None:
+    now = datetime.now(UTC)
+    ledger = PaperExecutionLedger(
+        positions={
+            "token-exit": PositionThesis(
+                position_id="pos:token-exit",
+                token_id="token-exit",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("0.40"),
+                latest_fair_value=Decimal("0.39"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.21"),
+                current_price=Decimal("0.23"),
+                open_size=Decimal("14.91"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+    fair_values = [
+        BucketFairValue(
+            pricing_id="pricing-exit",
+            token_id="token-exit",
+            bucket_probability=Decimal("0.40"),
+            fair_value=Decimal("0.40"),
+            entry_price_target=Decimal("0.23"),
+            exit_price_target=Decimal("0.56"),
+            ev_net_entry=Decimal("0.02"),
+            ev_net_exit=Decimal("-0.01"),
+            explanation=PricingExplanation(
+                provider_ids=["open_meteo"],
+                fee_cost=Decimal("0"),
+                fill_penalty=Decimal("0.01"),
+                stale_penalty=Decimal("0"),
+                entry_price_assumption=Decimal("0.21"),
+                exit_price_assumption=Decimal("0.55"),
+            ),
+        )
+    ]
+
+    result = TemperatureInventoryMaintenanceService().review_event(
+        event=_event("event-exit", "token-exit", "london"),
+        fair_values=fair_values,
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert len(result.execution_intents) == 1
+    assert result.execution_intents[0].action.value == "exit"
+    assert result.execution_intents[0].reason == "passive_exit"
+    assert result.execution_intents[0].size == Decimal("14.91")

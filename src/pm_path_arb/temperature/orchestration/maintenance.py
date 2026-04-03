@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
 from pydantic import Field
 
@@ -29,6 +30,7 @@ class TemperatureInventoryMaintenanceService:
         ledger: PaperExecutionLedger,
         execution: TemperatureExecutionConfig,
         now: datetime,
+        configured_order_shares: Decimal | None = None,
         remaining_t1_cycles: int | None = None,
         cancel_stale_next_day_buy_no_orders: bool = False,
     ) -> TemperatureMaintenanceCycleResult:
@@ -96,6 +98,7 @@ class TemperatureInventoryMaintenanceService:
                         fair_value=fair_value,
                         execution=execution,
                         now=now,
+                        configured_order_shares=configured_order_shares,
                     )
                 )
                 continue
@@ -126,6 +129,7 @@ class TemperatureInventoryMaintenanceService:
                     execution=execution,
                     now=now,
                     has_pending_exit_order=False,
+                    configured_order_shares=configured_order_shares,
                 )
             )
 
