@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
@@ -138,18 +138,41 @@ def _bucket_intersects_band(
     unit: str,
 ) -> bool:
     if unit.upper() == "F":
-        bucket_lower = int(bucket.lower_bound_ref) if bucket.lower_bound_ref is not None else None
-        bucket_upper = int(bucket.upper_bound_ref) if bucket.upper_bound_ref is not None else None
+        bucket_lower = (
+            int(bucket.lower_bound_ref.to_integral_value(rounding=ROUND_CEILING))
+            if bucket.lower_bound_ref is not None
+            else None
+        )
+        bucket_upper = (
+            int(bucket.upper_bound_ref.to_integral_value(rounding=ROUND_FLOOR))
+            if bucket.upper_bound_ref is not None
+            else None
+        )
     else:
-        bucket_lower = int(bucket.lower_bound_c) if bucket.lower_bound_c is not None else None
-        bucket_upper = int(bucket.upper_bound_c) if bucket.upper_bound_c is not None else None
+        bucket_lower = (
+            int(bucket.lower_bound_c.to_integral_value(rounding=ROUND_CEILING))
+            if bucket.lower_bound_c is not None
+            else None
+        )
+        bucket_upper = (
+            int(bucket.upper_bound_c.to_integral_value(rounding=ROUND_FLOOR))
+            if bucket.upper_bound_c is not None
+            else None
+        )
     if bucket_lower is None and bucket_upper is None:
         return True
+    if bucket_lower is not None and bucket_upper is not None and bucket_lower > bucket_upper:
+        return False
     if bucket_lower is None:
         return bucket_upper is not None and bucket_upper >= lower_bound
     if bucket_upper is None:
         return bucket_lower <= upper_bound
-    return not (bucket_upper < lower_bound or bucket_lower > upper_bound)
+    # For next-day buy_no, skip a bucket as soon as it contains any discrete
+    # temperature inside the protected band.
+    return any(
+        bucket_lower <= temperature <= bucket_upper
+        for temperature in range(lower_bound, upper_bound + 1)
+    )
 
 
 def _build_buy_no_candidate(

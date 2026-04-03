@@ -907,6 +907,27 @@ def test_temperature_entry_cycle_skips_open_low_bucket_that_intersects_fahrenhei
         state=TemperatureMarketState.ELIGIBLE,
         buckets=[
             TemperatureBucketMarket(
+                bucket_market_id="bucket-52-53",
+                token_id="yes-token-52-53",
+                yes_token_id="yes-token-52-53",
+                no_token_id="no-token-52-53",
+                condition_id="condition-52-53",
+                raw_label="Will the highest temperature in Chicago be between 52-53°F on April 4?",
+                bucket_label="11C to 12C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("52"),
+                upper_bound_ref=Decimal("53"),
+                lower_bound_c=Decimal("11"),
+                upper_bound_c=Decimal("12"),
+                best_bid=Decimal("0.10"),
+                best_ask=Decimal("0.12"),
+                no_best_bid=Decimal("0.88"),
+                no_best_ask=Decimal("0.90"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
                 bucket_market_id="bucket-57-below",
                 token_id="yes-token-57-below",
                 yes_token_id="yes-token-57-below",
@@ -1060,6 +1081,7 @@ def test_temperature_entry_cycle_skips_open_low_bucket_that_intersects_fahrenhei
     )
 
     planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
+    assert "no-token-52-53" in planned_token_ids
     assert "no-token-57-below" not in planned_token_ids
     assert "no-token-58-59" not in planned_token_ids
     assert "no-token-60-61" not in planned_token_ids
