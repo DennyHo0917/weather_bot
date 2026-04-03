@@ -415,6 +415,7 @@ class TemperaturePaperDaemonConfig:
     failure_backoff_max_seconds: int
     max_consecutive_failures: int
     step_count: int
+    align_start_to_hour: bool = False
 
 
 class TemperaturePaperCycleRunner(Protocol):
@@ -455,6 +456,7 @@ class EnvDrivenTemperaturePaperCycleRunner:
                 1,
             ),
             step_count=1,
+            align_start_to_hour=False,
         )
 
     @property
@@ -580,6 +582,25 @@ class TemperaturePaperDaemonService:
         errors: list[str] = []
         consecutive_failures = 0
         override_wait_seconds: int | None = None
+
+        startup_wait_seconds = self._initial_start_wait_seconds()
+        if startup_wait_seconds > 0:
+            if self._logger is not None:
+                self._logger.info(
+                    "当前非整点，等待到 %s 后启动",
+                    _format_next_run_time(wait_seconds=startup_wait_seconds),
+                )
+            self._write_heartbeat(
+                run_id=str(system_run.run_id),
+                status=system_run.status.value,
+                cycles=cycles,
+                errors=errors,
+                phase="startup_waiting",
+                active_cycle_number=1,
+            )
+            if self._stop_event.wait(startup_wait_seconds):
+                if self._stop_reason is None:
+                    self._stop_reason = "manual_stop"
 
         while not self._stop_event.is_set():
             if max_cycles is not None and len(cycles) >= max_cycles:
@@ -789,6 +810,14 @@ class TemperaturePaperDaemonService:
         if backoff_override_seconds is not None:
             return max(backoff_override_seconds, 0)
         return _seconds_until_next_hour(utc_now())
+
+    def _initial_start_wait_seconds(self) -> int:
+        if not getattr(self._cycle_runner.config, "align_start_to_hour", False):
+            return 0
+        now = utc_now().astimezone()
+        if now.minute == 0 and now.second == 0 and now.microsecond == 0:
+            return 0
+        return _seconds_until_next_hour(now)
 
     def _retry_wait_seconds_for(self, exc: Exception, consecutive_failures: int) -> int:
         base = max(self._cycle_runner.config.failure_backoff_seconds, 0)

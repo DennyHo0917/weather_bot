@@ -181,6 +181,26 @@ def test_temperature_paper_daemon_runs_multiple_cycles_and_stops_at_max_cycles(m
     assert report.cycle_count == 2
 
 
+def test_temperature_paper_daemon_does_not_wait_for_next_hour_on_start(monkeypatch) -> None:
+    stop_event = _FakeStopEvent()
+    daemon = TemperaturePaperDaemonService(cycle_runner=_FakeRunner(), stop_event=stop_event)
+
+    monkeypatch.setattr(
+        TemperaturePaperDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 0,
+    )
+    monkeypatch.setattr(
+        "pm_path_arb.app.temperature_paper_daemon.utc_now",
+        lambda: datetime(2026, 4, 3, 10, 58, 55, tzinfo=UTC),
+    )
+
+    report = daemon.run(max_cycles=1)
+
+    assert report.cycle_count == 1
+    assert stop_event.waits == []
+
+
 def test_temperature_paper_daemon_applies_exponential_backoff_for_failures() -> None:
     stop_event = _FakeStopEvent()
     daemon = TemperaturePaperDaemonService(cycle_runner=_AlwaysFailRunner(), stop_event=stop_event)

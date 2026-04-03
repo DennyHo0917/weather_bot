@@ -51,6 +51,7 @@ class _FakeLiveRunner:
             failure_backoff_max_seconds=30,
             max_consecutive_failures=2,
             step_count=1,
+            align_start_to_hour=True,
         )
         self._stop_reason = stop_reason
 
@@ -72,6 +73,22 @@ class _FakeLiveRunner:
             session_run_id="temperature-live-daemon-1",
             warnings=[],
         )
+
+
+class _FakeStopEvent:
+    def __init__(self) -> None:
+        self.waits = []
+        self._is_set = False
+
+    def is_set(self) -> bool:
+        return self._is_set
+
+    def set(self) -> None:
+        self._is_set = True
+
+    def wait(self, timeout=None) -> bool:
+        self.waits.append(timeout)
+        return False
 
 
 class _FakeAutomationService:
@@ -230,6 +247,11 @@ def test_temperature_live_daemon_runs_multiple_cycles_and_stops_at_max_cycles(mo
         "_next_wait_seconds",
         lambda self, *, backoff_override_seconds=None: 0,
     )
+    monkeypatch.setattr(
+        TemperatureLiveDaemonService,
+        "_initial_start_wait_seconds",
+        lambda self: 0,
+    )
     daemon = TemperatureLiveDaemonService(cycle_runner=_FakeLiveRunner())
 
     report = daemon.run(max_cycles=2)
@@ -237,6 +259,28 @@ def test_temperature_live_daemon_runs_multiple_cycles_and_stops_at_max_cycles(mo
     assert report.final_status == "STOPPED"
     assert report.stop_reason == "max_cycles_reached"
     assert report.cycle_count == 2
+
+
+def test_temperature_live_daemon_waits_for_next_hour_on_start(monkeypatch) -> None:
+    from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperDaemonService
+
+    stop_event = _FakeStopEvent()
+    daemon = TemperatureLiveDaemonService(cycle_runner=_FakeLiveRunner(), stop_event=stop_event)
+
+    monkeypatch.setattr(
+        TemperaturePaperDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 0,
+    )
+    monkeypatch.setattr(
+        "pm_path_arb.app.temperature_paper_daemon.utc_now",
+        lambda: datetime(2026, 4, 3, 10, 58, 55, tzinfo=UTC),
+    )
+
+    report = daemon.run(max_cycles=1)
+
+    assert report.cycle_count == 1
+    assert stop_event.waits[:1] == [65]
 
 
 def test_env_driven_temperature_live_cycle_runner_uses_hourly_interval() -> None:

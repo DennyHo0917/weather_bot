@@ -74,6 +74,7 @@ class TemperatureLiveDaemonConfig:
     max_consecutive_failures: int
     step_count: int
     auto_redeem: bool
+    align_start_to_hour: bool = True
 
 
 class EnvDrivenTemperatureLiveCycleRunner:
@@ -106,6 +107,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             ),
             step_count=1,
             auto_redeem=context.env_settings.polymarket_automation_auto_redeem_enabled,
+            align_start_to_hour=True,
         )
 
     @property
