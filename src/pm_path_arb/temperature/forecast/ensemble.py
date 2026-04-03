@@ -13,7 +13,6 @@ from pm_path_arb.temperature.forecast.calibration import (
     TemperatureCalibrator,
 )
 from pm_path_arb.temperature.forecast.freshness import assess_forecast_freshness
-from pm_path_arb.temperature.forecast.observations import _detect_first_pullback
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.forecasts import (
     ForecastSnapshot,
@@ -65,7 +64,6 @@ def _apply_official_observation_constraints(
     *,
     probabilities_by_temp_c: dict[int, Decimal],
     observation: OfficialObservationSnapshot,
-    providers: list[ProviderForecast],
 ) -> dict[int, Decimal]:
     observed_bucket = observation.observed_high_bucket_c
     if observation.status != "success" or observed_bucket is None:
@@ -78,10 +76,7 @@ def _apply_official_observation_constraints(
     }
     if observed_bucket not in constrained:
         constrained[observed_bucket] = Decimal("0.000001")
-    pullback_source_count = _pullback_consensus_source_count(
-        observation=observation,
-        providers=providers,
-    )
+    pullback_source_count = 1 if observation.first_pullback_seen else 0
     bucket_boost = _observed_bucket_boost(pullback_source_count)
     tail_decay = _tail_decay_multiplier(pullback_source_count)
     adjusted: dict[int, Decimal] = {}
@@ -92,33 +87,6 @@ def _apply_official_observation_constraints(
         distance = temp_c - observed_bucket
         adjusted[temp_c] = probability * (tail_decay ** Decimal(distance))
     return normalize_distribution(adjusted)
-
-
-def _pullback_consensus_source_count(
-    *,
-    observation: OfficialObservationSnapshot,
-    providers: list[ProviderForecast],
-) -> int:
-    count = 1 if observation.first_pullback_seen else 0
-    for provider in providers:
-        if provider.status not in {ProviderStatus.SUCCESS, ProviderStatus.STALE}:
-            continue
-        if not provider.hourly_points:
-            continue
-        timezone_name = str(
-            provider.metadata.get("resolution_timezone")
-            or provider.metadata.get("timezone")
-            or ""
-        ).strip()
-        if not timezone_name:
-            continue
-        _peak_point, pullback_point = _detect_first_pullback(
-            provider.hourly_points,
-            timezone_name=timezone_name,
-        )
-        if pullback_point is not None:
-            count += 1
-    return count
 
 
 def _observed_bucket_boost(pullback_source_count: int) -> Decimal:
@@ -400,7 +368,6 @@ class TemperatureEnsembleService:
             normalized_distribution = _apply_official_observation_constraints(
                 probabilities_by_temp_c=normalized_distribution,
                 observation=official_observation,
-                providers=providers,
             )
         disagreement = max(mu_values) - min(mu_values) if len(mu_values) > 1 else Decimal("0")
         snapshot = ForecastSnapshot(

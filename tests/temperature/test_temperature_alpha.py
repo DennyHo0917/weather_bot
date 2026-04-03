@@ -291,7 +291,7 @@ def test_alpha_scoring_service_ranks_tighter_book_ahead_of_wider_book() -> None:
     assert scored[1].rank_within_event == 2
 
 
-def test_alpha_scoring_service_applies_pullback_consensus_bonus_only_to_observed_bucket() -> None:
+def test_alpha_scoring_service_uses_only_official_pullback_for_observed_bucket_bonus() -> None:
     now = datetime(2026, 4, 1, 14, 0, tzinfo=UTC)
     snapshot = _snapshot(now).model_copy(
         update={
@@ -377,7 +377,7 @@ def test_alpha_scoring_service_applies_pullback_consensus_bonus_only_to_observed
         created_at=now,
     )
 
-    assert scored[0].token_id == "token-b"
-    assert scored[0].observation_pullback_sources == 3
-    assert scored[0].observation_score_multiplier > Decimal("1")
-    assert scored[0].final_score > scored[1].final_score
+    observed_bucket_score = next(score for score in scored if score.token_id == "token-b")
+
+    assert observed_bucket_score.observation_pullback_sources == 1
+    assert observed_bucket_score.observation_score_multiplier == Decimal("1")

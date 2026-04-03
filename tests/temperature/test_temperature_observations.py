@@ -76,6 +76,100 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
     assert snapshot.latest_observed_temp_c == Decimal("23.889")
 
 
+def test_wunderground_same_day_observation_ignores_future_hourly_points() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
+    hourly_url = "https://www.wunderground.com/hourly/us/ga/atlanta/KATL/date/2026-04-03"
+    daily_html = (
+        '"calendarDayTemperatureMax":[83],'
+        '"temperatureMax":[83],'
+        '"validTimeLocal":["2026-04-03T07:00:00-0400"]'
+    )
+    hourly_html = (
+        daily_html
+        + '"temperature":[71,72,83,80],'
+        '"temperatureFeelsLike":[71,72,83,80],'
+        '"wxPhraseShort":["Sunny","Sunny","Sunny","Sunny"],'
+        '"validTimeLocal":["2026-04-03T10:00:00-0400","2026-04-03T11:00:00-0400","2026-04-03T16:00:00-0400","2026-04-03T17:00:00-0400"]'
+    )
+    provider = WundergroundTemperatureProvider(
+        http_client=_MappedHttpClient({daily_url: daily_html, hourly_url: hourly_html})
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Atlanta",
+            display_name="Atlanta",
+            timezone="America/New_York",
+            target_date=date(2026, 4, 3),
+            latitude=33.6407,
+            longitude=-84.4277,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/New_York",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KATL",
+                station_name="Hartsfield-Jackson Atlanta International Airport",
+                url=daily_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 3, 15, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("22.222")
+    assert snapshot.observed_high_bucket_c == 22
+    assert snapshot.latest_observed_temp_c == Decimal("22.222")
+    assert snapshot.first_pullback_seen is False
+    assert snapshot.observation_finalized is False
+
+
+def test_wunderground_same_day_observation_fails_when_only_future_points_exist() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
+    hourly_url = "https://www.wunderground.com/hourly/us/ga/atlanta/KATL/date/2026-04-03"
+    daily_html = (
+        '"calendarDayTemperatureMax":[83],'
+        '"temperatureMax":[83],'
+        '"validTimeLocal":["2026-04-03T07:00:00-0400"]'
+    )
+    hourly_html = (
+        daily_html
+        + '"temperature":[83,80],'
+        '"temperatureFeelsLike":[83,80],'
+        '"wxPhraseShort":["Sunny","Sunny"],'
+        '"validTimeLocal":["2026-04-03T16:00:00-0400","2026-04-03T17:00:00-0400"]'
+    )
+    provider = WundergroundTemperatureProvider(
+        http_client=_MappedHttpClient({daily_url: daily_html, hourly_url: hourly_html})
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Atlanta",
+            display_name="Atlanta",
+            timezone="America/New_York",
+            target_date=date(2026, 4, 3),
+            latitude=33.6407,
+            longitude=-84.4277,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/New_York",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KATL",
+                station_name="Hartsfield-Jackson Atlanta International Airport",
+                url=daily_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 3, 15, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "failed"
+    assert snapshot.metadata["reason"] == "wunderground_observation_not_yet_available"
+
+
 def test_official_observation_service_fetches_weather_gov_via_aviationweather_dataserver() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "aviationweather.gov"
@@ -253,7 +347,7 @@ def test_ensemble_service_applies_official_observation_constraints() -> None:
     assert result.distribution.probabilities_by_temp_c[25] < Decimal("1")
 
 
-def test_ensemble_service_boosts_observed_bucket_when_multiple_sources_show_pullback() -> None:
+def test_ensemble_service_uses_only_official_pullback_for_observation_constraints() -> None:
     result = TemperatureEnsembleService().build(
         city_key="madrid",
         target_date=date(2026, 4, 2),
@@ -308,4 +402,7 @@ def test_ensemble_service_boosts_observed_bucket_when_multiple_sources_show_pull
         built_at=datetime(2026, 4, 2, 6, 0, tzinfo=UTC),
     )
 
-    assert result.distribution.probabilities_by_temp_c[25] > result.distribution.probabilities_by_temp_c[26]
+    assert 24 not in result.distribution.probabilities_by_temp_c
+    assert result.distribution.probabilities_by_temp_c[25] > Decimal("0")
+    assert any(temp_c > 25 for temp_c in result.distribution.probabilities_by_temp_c)
+    assert result.distribution.probabilities_by_temp_c[25] < Decimal("1")

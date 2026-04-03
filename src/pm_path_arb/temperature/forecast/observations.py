@@ -99,15 +99,30 @@ class TemperatureOfficialObservationService:
                 reason=str(exc),
             )
 
+        timezone = ZoneInfo(request.timezone)
+        local_today = built_at.astimezone(timezone).date()
+        same_local_day = request.target_date == local_today
+
         hourly_points = [
             point
             for point in (
                 _convert_legacy_hourly_point(raw_point) for raw_point in reference.hourly_points
             )
-            if point.ts_utc.astimezone(ZoneInfo(request.timezone)).date() == request.target_date
+            if point.ts_utc.astimezone(timezone).date() == request.target_date
+            and (not same_local_day or point.ts_utc <= built_at)
         ]
         hourly_points.sort(key=lambda item: item.ts_utc)
-        observed_high_c = max((point.temp_c for point in hourly_points), default=reference.high_c)
+        if same_local_day and not hourly_points:
+            return self._failed_snapshot(
+                request=request,
+                built_at=built_at,
+                reason="wunderground_observation_not_yet_available",
+            )
+
+        observed_high_c = max(
+            (point.temp_c for point in hourly_points),
+            default=None if same_local_day else reference.high_c,
+        )
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
         latest_observed_bucket_c = (
             _round_temperature_bucket(latest_observed_temp_c)

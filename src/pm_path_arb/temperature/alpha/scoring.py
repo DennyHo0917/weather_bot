@@ -7,11 +7,9 @@ from pm_path_arb.temperature.alpha.models import (
     CorrectedTemperatureEstimate,
     ScoredTemperatureOpportunity,
 )
-from pm_path_arb.temperature.forecast.observations import _detect_first_pullback
 from pm_path_arb.temperature.models import ForecastSnapshot, TemperatureBucketMarket
 from pm_path_arb.temperature.models.markets import TemperatureMarketEvent
 from pm_path_arb.temperature.models.pricing import BucketFairValue
-from pm_path_arb.temperature.types import ProviderStatus
 
 
 class TemperatureAlphaScoringService:
@@ -149,22 +147,4 @@ def _pullback_consensus_sources(
         and observation.first_pullback_seen
     ):
         sources.append(f"official:{observation.source_name}")
-    for provider in forecast_snapshot.providers:
-        if provider.status not in {ProviderStatus.SUCCESS, ProviderStatus.STALE}:
-            continue
-        if not provider.hourly_points:
-            continue
-        timezone_name = str(
-            provider.metadata.get("resolution_timezone")
-            or provider.metadata.get("timezone")
-            or ""
-        ).strip()
-        if not timezone_name:
-            continue
-        _peak_point, pullback_point = _detect_first_pullback(
-            provider.hourly_points,
-            timezone_name=timezone_name,
-        )
-        if pullback_point is not None:
-            sources.append(provider.provider_id)
     return len(sources), sources
