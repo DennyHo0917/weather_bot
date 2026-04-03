@@ -6,7 +6,7 @@ import threading
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Protocol
@@ -43,6 +43,10 @@ class TemperatureIntentLogRow(BaseModel):
     bucket_label: str
     price: str
     shares: str
+    model_probability: str = ""
+    market_probability: str = ""
+    official_temperature: str = ""
+    predicted_temperature: str = ""
 
 
 def _display_width(text: str) -> int:
@@ -63,6 +67,20 @@ def _format_decimal(value: Decimal) -> str:
     return format(normalized, "f")
 
 
+def _to_fahrenheit(value_c: Decimal) -> Decimal:
+    return (value_c * Decimal("9") / Decimal("5")) + Decimal("32")
+
+
+def _format_probability(value: Decimal | None) -> str:
+    if value is None:
+        return ""
+    percentage = (value * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    normalized = percentage.normalize()
+    if normalized == normalized.to_integral_value():
+        return f"{int(normalized)}%"
+    return f"{format(normalized, 'f')}%"
+
+
 def _format_local_time(timestamp: datetime, timezone_name: str) -> str:
     try:
         local_time = timestamp.astimezone(ZoneInfo(timezone_name))
@@ -78,6 +96,15 @@ def _format_temperature_number(value: Decimal | None) -> str | None:
     if normalized == normalized.to_integral_value():
         return str(int(normalized))
     return format(normalized, "f")
+
+
+def _format_temperature_value(value_c: Decimal | None, unit: str) -> str:
+    if value_c is None:
+        return ""
+    unit_normalized = unit.upper()
+    display_value = _to_fahrenheit(value_c) if unit_normalized == "F" else value_c
+    rounded = display_value.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return f"{int(rounded)}°{unit_normalized}"
 
 
 def _render_bucket_label(bucket: TemperatureBucketMarket) -> str:
@@ -107,6 +134,22 @@ def _format_market_name(event: TemperatureMarketEvent) -> str:
     return f"{event.display_name} {event.target_date.isoformat()}"
 
 
+def _predicted_temperature_text(
+    distribution,
+    *,
+    unit: str,
+) -> str:
+    probabilities = distribution.probabilities_by_temp_c
+    if not probabilities:
+        return ""
+    total_probability = sum(probabilities.values(), Decimal("0"))
+    if total_probability <= 0:
+        return ""
+    weighted_sum = sum(Decimal(temp_c) * probability for temp_c, probability in probabilities.items())
+    mean_temp_c = weighted_sum / total_probability
+    return _format_temperature_value(mean_temp_c, unit)
+
+
 def build_temperature_intent_rows(
     session_result: TemperaturePaperSessionResult,
 ) -> list[TemperatureIntentLogRow]:
@@ -125,6 +168,14 @@ def build_temperature_intent_rows(
             candidate = approved.envelope.candidate
             event = approved.envelope.event
             bucket = approved.envelope.bucket
+            fair_value = approved.envelope.fair_value
+            official_observation = output.cycle_input.forecast_snapshot.official_observation
+            current_official_temp_c = None
+            if official_observation is not None:
+                current_official_temp_c = (
+                    official_observation.latest_observed_temp_c
+                    or official_observation.observed_high_c
+                )
             rows.append(
                 TemperatureIntentLogRow(
                     market_name=_format_market_name(event),
@@ -133,6 +184,29 @@ def build_temperature_intent_rows(
                     bucket_label=_render_bucket_label(bucket),
                     price=_format_decimal(intent.price),
                     shares=_format_decimal(intent.size),
+                    model_probability=(
+                        _format_probability(fair_value.bucket_probability)
+                        if candidate.side == "buy_yes"
+                        else ""
+                    ),
+                    market_probability=(
+                        _format_probability(candidate.market_price)
+                        if candidate.side == "buy_yes"
+                        else ""
+                    ),
+                    official_temperature=(
+                        _format_temperature_value(current_official_temp_c, bucket.reference_unit)
+                        if candidate.side == "buy_yes"
+                        else ""
+                    ),
+                    predicted_temperature=(
+                        _predicted_temperature_text(
+                            output.cycle_input.distribution,
+                            unit=bucket.reference_unit,
+                        )
+                        if candidate.side == "buy_no"
+                        else ""
+                    ),
                 )
             )
     return rows
@@ -158,7 +232,18 @@ def _format_cycle_intent_table(cycle) -> str | None:
     if not rows:
         return None
 
-    headers = ["市场名称", "当地时间", "方向", "下单温度", "下单价格", "下单股数"]
+    headers = [
+        "市场名称",
+        "当地时间",
+        "方向",
+        "下单温度",
+        "下单价格",
+        "下单股数",
+        "模型预测概率",
+        "盘口概率",
+        "当前结算源温度",
+        "预测温度",
+    ]
     table_rows = [
         [
             row.market_name.replace("|", "/"),
@@ -167,6 +252,10 @@ def _format_cycle_intent_table(cycle) -> str | None:
             row.bucket_label.replace("|", "/"),
             row.price.replace("|", "/"),
             row.shares.replace("|", "/"),
+            row.model_probability.replace("|", "/"),
+            row.market_probability.replace("|", "/"),
+            row.official_temperature.replace("|", "/"),
+            row.predicted_temperature.replace("|", "/"),
         ]
         for row in rows
     ]

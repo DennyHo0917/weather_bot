@@ -212,6 +212,10 @@ def test_temperature_paper_daemon_logs_intent_table() -> None:
 
     intent_log = next(message for message in logger.messages if "本轮下单意图" in message)
     assert "市场名称" in intent_log
+    assert "模型预测概率" in intent_log
+    assert "盘口概率" in intent_log
+    assert "当前结算源温度" in intent_log
+    assert "预测温度" in intent_log
     assert "+----------------" in intent_log
     assert "London 2026-04-03" in intent_log
     assert "买YES" in intent_log
