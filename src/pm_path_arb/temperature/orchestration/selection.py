@@ -15,6 +15,18 @@ from pm_path_arb.temperature.orchestration.cycle import TemperatureEntryCycleSer
 from pm_path_arb.temperature.orchestration.scheduler import TemperaturePaperCycleInput
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
 
+_FORCED_BUY_NO_DECISION_REASONS = {
+    "next_day_prediction_outside_range_no",
+    "official_new_high_invalidated_lower_exact_bucket",
+}
+
+
+def _should_force_keep_buy_no(candidate: object) -> bool:
+    return (
+        getattr(candidate, "side", None) == "buy_no"
+        and getattr(candidate, "decision_reason", None) in _FORCED_BUY_NO_DECISION_REASONS
+    )
+
 
 class TemperatureTopKSelectionService:
     def __init__(
@@ -69,11 +81,7 @@ class TemperatureTopKSelectionService:
             }
             for approved in preview.risk_batch.approved:
                 candidate = approved.envelope.candidate
-                if (
-                    getattr(candidate, "side", None) == "buy_no"
-                    and getattr(candidate, "decision_reason", None)
-                    == "next_day_prediction_outside_range_no"
-                ):
+                if _should_force_keep_buy_no(candidate):
                     forced_token_ids_by_event.setdefault(
                         cycle_input.event.market_event_id, []
                     ).append(candidate.token_id)
