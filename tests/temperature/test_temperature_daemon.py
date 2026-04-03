@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import UTC, datetime
 from threading import Event, Thread
 from types import SimpleNamespace
 
@@ -11,6 +12,8 @@ from pm_path_arb.app.temperature_paper_daemon import (
     TemperaturePaperDaemonConfig,
     TemperaturePaperDaemonService,
     TemperatureIntentLogRow,
+    _format_next_run_time,
+    _seconds_until_next_hour,
 )
 from pm_path_arb.common.errors import CycleStopRequestedError
 from pm_path_arb.config.settings import EnvSettings
@@ -163,7 +166,12 @@ def _strategy_config() -> TemperatureStrategyConfig:
     )
 
 
-def test_temperature_paper_daemon_runs_multiple_cycles_and_stops_at_max_cycles() -> None:
+def test_temperature_paper_daemon_runs_multiple_cycles_and_stops_at_max_cycles(monkeypatch) -> None:
+    monkeypatch.setattr(
+        TemperaturePaperDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 0,
+    )
     daemon = TemperaturePaperDaemonService(cycle_runner=_FakeRunner())
 
     report = daemon.run(max_cycles=2)
@@ -223,6 +231,27 @@ def test_temperature_paper_daemon_logs_intent_table() -> None:
     assert "买NO" in intent_log
 
 
+def test_temperature_paper_daemon_logs_next_run_time(monkeypatch) -> None:
+    logger = _FakeLogger()
+    stop_event = _FakeStopEvent()
+    daemon = TemperaturePaperDaemonService(cycle_runner=_FakeRunner(), logger=logger, stop_event=stop_event)
+
+    monkeypatch.setattr(
+        TemperaturePaperDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 65,
+    )
+    monkeypatch.setattr(
+        "pm_path_arb.app.temperature_paper_daemon.utc_now",
+        lambda: datetime(2026, 4, 3, 10, 58, 55, tzinfo=UTC),
+    )
+
+    daemon.run(max_cycles=2)
+
+    assert any("下次运行时间 19:00:00" in message for message in logger.messages)
+    assert stop_event.waits[:1] == [65]
+
+
 def test_temperature_paper_daemon_can_stop_mid_cycle_without_force_kill() -> None:
     stop_event = Event()
     daemon = TemperaturePaperDaemonService(cycle_runner=_CooperativeRunner(stop_event), stop_event=stop_event)
@@ -241,7 +270,7 @@ def test_temperature_paper_daemon_can_stop_mid_cycle_without_force_kill() -> Non
     assert result["report"].stop_reason == "signal:2"
 
 
-def test_env_driven_temperature_paper_cycle_runner_uses_t1_interval() -> None:
+def test_env_driven_temperature_paper_cycle_runner_uses_hourly_interval() -> None:
     automation_service = _FakeAutomationService()
     stack = SimpleNamespace(
         strategy_config=_strategy_config(),
@@ -254,7 +283,18 @@ def test_env_driven_temperature_paper_cycle_runner_uses_t1_interval() -> None:
     runner = EnvDrivenTemperaturePaperCycleRunner(context, stack=stack)
     report = runner.run_cycle(1)
 
-    assert runner.config.cycle_interval_seconds == 180
+    assert runner.config.cycle_interval_seconds == 3600
     assert report.step_count == 1
     assert report.eligible_event_count == 3
     assert automation_service.calls[0]["step_count"] == 1
+
+
+def test_temperature_paper_daemon_waits_until_next_hour(monkeypatch) -> None:
+    daemon = TemperaturePaperDaemonService(cycle_runner=_FakeRunner())
+    fixed_now = datetime(2026, 4, 3, 10, 15, 30, tzinfo=UTC)
+
+    monkeypatch.setattr("pm_path_arb.app.temperature_paper_daemon.utc_now", lambda: fixed_now)
+
+    assert _seconds_until_next_hour(fixed_now) == 2670
+    assert daemon._next_wait_seconds() == 2670
+    assert _format_next_run_time(wait_seconds=2670, now=fixed_now) == "19:00:00"

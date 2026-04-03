@@ -12,6 +12,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
     TemperaturePaperDaemonService as TemperatureLiveDaemonService,
 )
 from pm_path_arb.app.temperature_paper_daemon import (
+    _HOURLY_CYCLE_INTERVAL_SECONDS,
     TemperatureIntentLogRow,
     build_temperature_intent_rows,
     daemon_report_json,
@@ -92,7 +93,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._tracked_events_by_id: dict[str, TemperatureMarketEvent] = {}
         self._config = TemperatureLiveDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
-            cycle_interval_seconds=max(self._stack.strategy_config.execution.t1_seconds, 1),
+            cycle_interval_seconds=_HOURLY_CYCLE_INTERVAL_SECONDS,
             cycle_jitter_seconds=max(context.env_settings.polymarket_automation_cycle_jitter_seconds, 0),
             failure_backoff_seconds=max(context.env_settings.polymarket_automation_failure_backoff_seconds, 0),
             failure_backoff_max_seconds=max(

@@ -224,7 +224,12 @@ def _strategy_config() -> TemperatureStrategyConfig:
     )
 
 
-def test_temperature_live_daemon_runs_multiple_cycles_and_stops_at_max_cycles() -> None:
+def test_temperature_live_daemon_runs_multiple_cycles_and_stops_at_max_cycles(monkeypatch) -> None:
+    monkeypatch.setattr(
+        TemperatureLiveDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 0,
+    )
     daemon = TemperatureLiveDaemonService(cycle_runner=_FakeLiveRunner())
 
     report = daemon.run(max_cycles=2)
@@ -234,7 +239,7 @@ def test_temperature_live_daemon_runs_multiple_cycles_and_stops_at_max_cycles() 
     assert report.cycle_count == 2
 
 
-def test_env_driven_temperature_live_cycle_runner_uses_t1_interval() -> None:
+def test_env_driven_temperature_live_cycle_runner_uses_hourly_interval() -> None:
     automation_service = _FakeAutomationService()
     reconciliation_service = _FakeLiveReconciliationService()
     settlement_service = _FakeSettlementService()
@@ -252,7 +257,7 @@ def test_env_driven_temperature_live_cycle_runner_uses_t1_interval() -> None:
     runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
     report = runner.run_cycle(1)
 
-    assert runner.config.cycle_interval_seconds == 180
+    assert runner.config.cycle_interval_seconds == 3600
     assert report.step_count == 1
     assert report.eligible_event_count == 2
     assert report.reconciliation_healthy is True

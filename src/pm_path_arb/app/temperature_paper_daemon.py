@@ -5,7 +5,7 @@ import random
 import threading
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -28,6 +28,8 @@ from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResul
 from pm_path_arb.temperature.orchestration.session import TemperaturePaperSessionResult
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
 from pm_path_arb.temperature.types import TemperatureBucketShape
+
+_HOURLY_CYCLE_INTERVAL_SECONDS = 3600
 
 
 def _write_json(path: Path, payload: dict[str, object]) -> None:
@@ -353,6 +355,18 @@ def _format_cycle_failure(*, cycle_number: int, exc: Exception, retry_in_seconds
     return f"第 {cycle_number} 轮失败：{type(exc).__name__}: {exc}"
 
 
+def _seconds_until_next_hour(now: datetime) -> int:
+    local_now = now.astimezone()
+    next_hour = local_now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    return max(int((next_hour - local_now).total_seconds()), 0)
+
+
+def _format_next_run_time(*, wait_seconds: int, now: datetime | None = None) -> str:
+    base_time = (now or utc_now()).astimezone()
+    next_run = base_time + timedelta(seconds=max(wait_seconds, 0))
+    return next_run.strftime("%H:%M:%S")
+
+
 class TemperaturePaperCycleReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -429,7 +443,7 @@ class EnvDrivenTemperaturePaperCycleRunner:
         self._tracked_events_by_id: dict[str, TemperatureMarketEvent] = {}
         self._config = TemperaturePaperDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
-            cycle_interval_seconds=max(self._stack.strategy_config.execution.t1_seconds, 1),
+            cycle_interval_seconds=_HOURLY_CYCLE_INTERVAL_SECONDS,
             cycle_jitter_seconds=max(context.env_settings.polymarket_automation_cycle_jitter_seconds, 0),
             failure_backoff_seconds=max(context.env_settings.polymarket_automation_failure_backoff_seconds, 0),
             failure_backoff_max_seconds=max(
@@ -702,6 +716,8 @@ class TemperaturePaperDaemonService:
                 )
 
             wait_seconds = self._next_wait_seconds(backoff_override_seconds=override_wait_seconds)
+            if wait_seconds > 0 and self._logger is not None and not self._stop_event.is_set():
+                self._logger.info("下次运行时间 %s", _format_next_run_time(wait_seconds=wait_seconds))
             if wait_seconds > 0 and self._stop_event.wait(wait_seconds):
                 if self._stop_reason is None:
                     self._stop_reason = "manual_stop"
@@ -772,11 +788,7 @@ class TemperaturePaperDaemonService:
     def _next_wait_seconds(self, *, backoff_override_seconds: int | None = None) -> int:
         if backoff_override_seconds is not None:
             return max(backoff_override_seconds, 0)
-        interval = max(self._cycle_runner.config.cycle_interval_seconds, 0)
-        jitter_max = max(self._cycle_runner.config.cycle_jitter_seconds, 0)
-        if jitter_max <= 0:
-            return interval
-        return interval + self._random.randint(0, jitter_max)
+        return _seconds_until_next_hour(utc_now())
 
     def _retry_wait_seconds_for(self, exc: Exception, consecutive_failures: int) -> int:
         base = max(self._cycle_runner.config.failure_backoff_seconds, 0)
