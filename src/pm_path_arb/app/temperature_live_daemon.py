@@ -19,6 +19,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
 from pm_path_arb.common.errors import CycleStopRequestedError
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.domain.entities.settlement import SettlementReport
+from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
@@ -225,6 +226,7 @@ def build_env_temperature_live_daemon(context: BootstrapContext) -> TemperatureL
             if context.env_settings.polymarket_automation_heartbeat_json
             else None
         ),
+        telegram_notifier=build_env_telegram_notifier(context.env_settings, logger=context.logger),
     )
 
 

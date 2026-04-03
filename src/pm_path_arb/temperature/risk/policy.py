@@ -37,6 +37,7 @@ _STATION_ALIGNED_MODES = {
     "official_station_aligned",
 }
 _NEXT_DAY_BAND_NO_REASON = "next_day_prediction_outside_range_no"
+_SAME_DAY_BREAKOUT_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 
 
 def _bucket_width(bucket: TemperatureBucketMarket) -> int:
@@ -74,6 +75,33 @@ def _is_same_local_day(*, event: TemperatureMarketEvent, now: datetime) -> bool:
 
 def _is_next_day_band_no_candidate(candidate: TradeCandidate) -> bool:
     return candidate.side == "buy_no" and candidate.decision_reason == _NEXT_DAY_BAND_NO_REASON
+
+
+def _is_same_day_breakout_no_candidate(candidate: TradeCandidate) -> bool:
+    return candidate.side == "buy_no" and candidate.decision_reason == _SAME_DAY_BREAKOUT_NO_REASON
+
+
+def _buy_no_size_limit(
+    *,
+    candidate: TradeCandidate,
+    bucket: TemperatureBucketMarket,
+    forecast_snapshot: ForecastSnapshot,
+    configured_order_shares: Decimal | None,
+) -> Decimal | None:
+    if candidate.side != "buy_no" or configured_order_shares is None:
+        return None
+    if _is_next_day_band_no_candidate(candidate):
+        return configured_order_shares
+    if not _is_same_day_breakout_no_candidate(candidate):
+        return configured_order_shares
+    observation = forecast_snapshot.official_observation
+    observed_high_bucket_c = observation.observed_high_bucket_c if observation is not None else None
+    bucket_temperature_c = bucket.upper_bound_c
+    if observed_high_bucket_c is None or bucket_temperature_c is None:
+        return configured_order_shares
+    if Decimal(observed_high_bucket_c) > bucket_temperature_c:
+        return configured_order_shares * Decimal("2")
+    return configured_order_shares
 
 
 class TemperatureCandidateSelector:
@@ -266,6 +294,7 @@ class TemperatureRiskPolicyService:
                 exposure=exposure,
                 risk=risk,
                 execution=execution,
+                forecast_snapshot=forecast_snapshot,
                 now=now,
             )
             if decision.approved:
@@ -293,6 +322,7 @@ class TemperatureRiskPolicyService:
         exposure: TemperatureExposureSnapshot,
         risk: TemperatureRiskConfig,
         execution: TemperatureExecutionConfig,
+        forecast_snapshot: ForecastSnapshot,
         now: datetime,
     ) -> RiskDecision:
         candidate = envelope.candidate
@@ -317,13 +347,35 @@ class TemperatureRiskPolicyService:
                 details="new entries are blocked once an event is locked",
                 decided_at=now,
             )
-        if candidate.token_id in exposure.open_position_token_ids or candidate.token_id in exposure.open_order_token_ids:
+        token_active_size = exposure.active_size(candidate.token_id)
+        buy_no_size_cap = _buy_no_size_limit(
+            candidate=candidate,
+            bucket=bucket,
+            forecast_snapshot=forecast_snapshot,
+            configured_order_shares=risk.order_shares,
+        )
+        if (
+            candidate.token_id in exposure.open_position_token_ids
+            or candidate.token_id in exposure.open_order_token_ids
+        ) and (candidate.side != "buy_no" or buy_no_size_cap is None):
             return RiskDecision(
                 candidate_id=candidate.candidate_id,
                 token_id=candidate.token_id,
                 approved=False,
                 reason="duplicate_inventory",
                 details="token already has open inventory or resting order",
+                decided_at=now,
+            )
+        if buy_no_size_cap is not None and token_active_size >= buy_no_size_cap:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="buy_no_size_limit_reached",
+                details=(
+                    f"buy_no active size {token_active_size} already reached configured limit "
+                    f"{buy_no_size_cap}"
+                ),
                 decided_at=now,
             )
         if (
@@ -387,7 +439,13 @@ class TemperatureRiskPolicyService:
             )
 
         if risk.order_shares is not None:
-            size = risk.order_shares.quantize(Decimal("1.000000"))
+            requested_size = risk.order_shares
+            if buy_no_size_cap is not None:
+                requested_size = min(
+                    requested_size,
+                    max(buy_no_size_cap - token_active_size, Decimal("0")),
+                )
+            size = requested_size.quantize(Decimal("1.000000"))
         else:
             size = (allowed_notional / expected_price).quantize(
                 Decimal("1.000000"),
@@ -434,6 +492,7 @@ class TemperatureRiskPolicyService:
         event_id = envelope.event.market_event_id
         city_day_key = exposure.city_day_key(envelope.event.city_key, envelope.event.target_date)
         token_id = envelope.candidate.token_id
+        was_already_active = token_id in exposure.open_position_token_ids or token_id in exposure.open_order_token_ids
 
         exposure.bucket_notionals[token_id] = exposure.bucket_notional(token_id) + reserved_notional
         exposure.event_notionals[event_id] = exposure.event_notional(event_id) + reserved_notional
@@ -443,4 +502,8 @@ class TemperatureRiskPolicyService:
         exposure.global_notional_usd += reserved_notional
         exposure.open_order_reserved_collateral_usd += reserved_notional
         exposure.open_order_token_ids.add(token_id)
-        exposure.active_bucket_count_by_event[event_id] = exposure.event_bucket_count(event_id) + 1
+        exposure.open_order_sizes_by_token[token_id] = (
+            exposure.open_order_size(token_id) + (decision.proposed_size or Decimal("0"))
+        )
+        if not was_already_active:
+            exposure.active_bucket_count_by_event[event_id] = exposure.event_bucket_count(event_id) + 1

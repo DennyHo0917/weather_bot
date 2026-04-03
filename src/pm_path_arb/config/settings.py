@@ -178,6 +178,10 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_alpha_min_confidence_score: Decimal = Decimal("0.35")
     polymarket_temperature_alpha_force_baseline_only: bool = False
     polymarket_temperature_kill_switch_file: str | None = None
+    polymarket_telegram_enabled: bool = False
+    polymarket_telegram_bot_token: SecretStr | None = None
+    polymarket_telegram_chat_id: str | None = None
+    polymarket_telegram_api_host: str = "https://api.telegram.org"
 
     @property
     def polymarket_live_kill_switch_path(self) -> Path | None:

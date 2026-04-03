@@ -21,6 +21,7 @@ from pm_path_arb.app.temperature_paper_stack import TemperaturePaperStack, build
 from pm_path_arb.common.errors import CycleStopRequestedError, IllegalStateTransitionError
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.common.types import SystemRunState
+from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
@@ -466,6 +467,7 @@ class TemperaturePaperDaemonService:
         random_source: random.Random | None = None,
         report_path: Path | None = None,
         heartbeat_path: Path | None = None,
+        telegram_notifier=None,
     ) -> None:
         self._cycle_runner = cycle_runner
         self._runtime_controller = runtime_controller or LiveRuntimeController()
@@ -475,6 +477,7 @@ class TemperaturePaperDaemonService:
         self._stop_reason: str | None = None
         self._report_path = report_path
         self._heartbeat_path = heartbeat_path
+        self._telegram_notifier = telegram_notifier
 
     def request_stop(self, reason: str = "manual_stop") -> None:
         self._stop_reason = reason
@@ -516,6 +519,17 @@ class TemperaturePaperDaemonService:
                     intent_table = _format_cycle_intent_table(cycle_report)
                     if intent_table is not None:
                         self._logger.info(intent_table)
+                else:
+                    intent_table = _format_cycle_intent_table(cycle_report)
+                if self._telegram_notifier is not None:
+                    try:
+                        self._telegram_notifier.send_cycle_update(
+                            summary=_format_cycle_summary(cycle_report),
+                            table=intent_table,
+                        )
+                    except Exception as exc:  # pragma: no cover - network dependent
+                        if self._logger is not None:
+                            self._logger.warning("telegram 推送失败：%s", exc)
                 if system_run.status in {SystemRunState.DEGRADED, SystemRunState.PAUSED}:
                     system_run, recovered = self._runtime_controller.transition(
                         system_run,
@@ -736,6 +750,7 @@ def build_env_temperature_paper_daemon(context: BootstrapContext) -> Temperature
             if context.env_settings.polymarket_automation_heartbeat_json
             else None
         ),
+        telegram_notifier=build_env_telegram_notifier(context.env_settings, logger=context.logger),
     )
 
 

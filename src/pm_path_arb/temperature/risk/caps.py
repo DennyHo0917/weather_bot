@@ -17,6 +17,8 @@ class TemperatureExposureSnapshot(TemperatureBaseModel):
     bucket_notionals: dict[str, Decimal] = Field(default_factory=dict)
     event_notionals: dict[str, Decimal] = Field(default_factory=dict)
     city_day_notionals: dict[str, Decimal] = Field(default_factory=dict)
+    open_order_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
+    open_position_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
     global_notional_usd: Decimal = Decimal("0")
     open_order_reserved_collateral_usd: Decimal = Decimal("0")
     realized_pnl_usd: Decimal = Decimal("0")
@@ -39,6 +41,15 @@ class TemperatureExposureSnapshot(TemperatureBaseModel):
 
     def city_day_notional(self, city_key: str, target_date: date) -> Decimal:
         return self.city_day_notionals.get(self.city_day_key(city_key, target_date), Decimal("0"))
+
+    def open_order_size(self, token_id: str) -> Decimal:
+        return self.open_order_sizes_by_token.get(token_id, Decimal("0"))
+
+    def open_position_size(self, token_id: str) -> Decimal:
+        return self.open_position_sizes_by_token.get(token_id, Decimal("0"))
+
+    def active_size(self, token_id: str) -> Decimal:
+        return self.open_order_size(token_id) + self.open_position_size(token_id)
 
     def event_bucket_count(self, market_event_id: str) -> int:
         return self.active_bucket_count_by_event.get(market_event_id, 0)
@@ -177,6 +188,7 @@ class TemperatureExposureBuilder:
             token_id=order.token_id,
             notional=order.price * order.open_size,
             count_as_open_order=True,
+            size=order.open_size,
         )
 
     def _accumulate_order_record(
@@ -194,6 +206,7 @@ class TemperatureExposureBuilder:
             token_id=record.token_id,
             notional=record.price * record.open_size,
             count_as_open_order=True,
+            size=record.open_size,
         )
 
     def _accumulate_position(
@@ -212,6 +225,7 @@ class TemperatureExposureBuilder:
             token_id=position.token_id,
             notional=mark_price * position.open_size,
             count_as_open_position=True,
+            size=position.open_size,
         )
 
     @staticmethod
@@ -222,6 +236,7 @@ class TemperatureExposureBuilder:
         event: TemperatureMarketEvent,
         token_id: str,
         notional: Decimal,
+        size: Decimal = Decimal("0"),
         count_as_open_order: bool = False,
         count_as_open_position: bool = False,
     ) -> None:
@@ -235,8 +250,10 @@ class TemperatureExposureBuilder:
         if count_as_open_order:
             snapshot.open_order_reserved_collateral_usd += notional
             snapshot.open_order_token_ids.add(token_id)
+            snapshot.open_order_sizes_by_token[token_id] = snapshot.open_order_size(token_id) + size
         if count_as_open_position:
             snapshot.open_position_token_ids.add(token_id)
+            snapshot.open_position_sizes_by_token[token_id] = snapshot.open_position_size(token_id) + size
 
 
 _TERMINAL_ORDER_STATES = {
