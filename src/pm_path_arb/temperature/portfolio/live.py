@@ -7,14 +7,14 @@ from typing import Any
 from pm_path_arb.domain.entities.live_portfolio import LivePortfolioSnapshot
 from pm_path_arb.state_machines.temperature_sm import TemperatureOrderStateMachine
 from pm_path_arb.temperature.execution import PaperExecutionLedger
-from pm_path_arb.temperature.models import ObservedPortfolioState, TemperatureOrder
+from pm_path_arb.temperature.models import ObservedPortfolioState, PositionThesis, TemperatureOrder
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.persistence import FileExecutionJournalStore
 from pm_path_arb.temperature.portfolio.reconciliation import (
     PortfolioReconciliationResult,
     TemperaturePortfolioReconciliationService,
 )
-from pm_path_arb.temperature.types import TemperatureOrderState
+from pm_path_arb.temperature.types import PositionState, TemperatureOrderState
 
 
 def _string_or_none(value: Any) -> str | None:
@@ -117,11 +117,11 @@ class TemperatureLivePortfolioReconciliationService:
 
         updated_ledger = ledger.model_copy(deep=True)
         updated_ledger.open_orders = {order.order_id: order for order in updated_orders}
-        updated_ledger.positions = {
-            position.token_id: position
-            for position in reconciliation.positions
-            if position.open_size > 0
-        }
+        updated_ledger.positions = self._sync_positions_from_observed(
+            positions=reconciliation.positions,
+            observed=observed,
+            now=now,
+        )
         return TemperatureLivePortfolioReconciliationResult(
             observed=observed,
             reconciliation=reconciliation,
@@ -158,3 +158,45 @@ class TemperatureLivePortfolioReconciliationService:
                 continue
             updated_orders.append(order.model_copy(update={"updated_at": now}))
         return updated_orders
+
+    @staticmethod
+    def _sync_positions_from_observed(
+        *,
+        positions: list[PositionThesis],
+        observed: ObservedPortfolioState,
+        now: datetime,
+    ) -> dict[str, PositionThesis]:
+        positions_by_token = {position.token_id: position for position in positions if position.open_size > 0}
+
+        for token_id, observed_size in observed.position_sizes_by_token.items():
+            if observed_size <= 0:
+                positions_by_token.pop(token_id, None)
+                continue
+
+            existing = positions_by_token.get(token_id)
+            if existing is None:
+                positions_by_token[token_id] = PositionThesis(
+                    position_id=f"pos:{token_id}",
+                    token_id=token_id,
+                    status=PositionState.ORPHANED_NEEDS_RECONCILE,
+                    entry_fair_value=Decimal("0"),
+                    latest_fair_value=Decimal("0"),
+                    entry_distribution_id="live_observed_reconcile",
+                    latest_distribution_id="live_observed_reconcile",
+                    entry_price=Decimal("0"),
+                    current_price=None,
+                    open_size=observed_size,
+                    created_at=now,
+                    updated_at=now,
+                )
+                continue
+
+            if existing.open_size != observed_size or existing.updated_at != now:
+                positions_by_token[token_id] = existing.model_copy(
+                    update={
+                        "open_size": observed_size,
+                        "updated_at": now,
+                    }
+                )
+
+        return positions_by_token

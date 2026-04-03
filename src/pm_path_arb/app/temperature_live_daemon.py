@@ -21,6 +21,7 @@ from pm_path_arb.common.time import utc_now
 from pm_path_arb.domain.entities.settlement import SettlementReport
 from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.models import TemperatureMarketEvent
 from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
 
@@ -88,6 +89,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._ledger = PaperExecutionLedger()
         self._exposure = TemperatureExposureSnapshot()
         self._exposure_builder = TemperatureExposureBuilder()
+        self._tracked_events_by_id: dict[str, TemperatureMarketEvent] = {}
         self._config = TemperatureLiveDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
             cycle_interval_seconds=max(self._stack.strategy_config.execution.t1_seconds, 1),
@@ -140,6 +142,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 output.cycle_input.event
                 for output in result.session_result.batch_result.outputs
             ]
+            for event in current_events:
+                self._tracked_events_by_id[event.market_event_id] = event
             reconciliation = self._stack.live_reconciliation_service.reconcile(
                 ledger=self._ledger,
                 now=started_at,
@@ -161,7 +165,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._ledger = feedback.ledger
         self._exposure = self._exposure_builder.from_ledger(
             ledger=self._ledger,
-            events=current_events,
+            events=list(self._tracked_events_by_id.values()),
             previous=self._exposure,
         )
         finished_at = utc_now()

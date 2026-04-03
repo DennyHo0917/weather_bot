@@ -8,12 +8,12 @@ from pm_path_arb.infra.notify.telegram import TelegramNotifier, build_env_telegr
 
 
 def test_telegram_notifier_resolves_chat_id_and_sends_summary_and_table() -> None:
-    requests: list[tuple[str, dict]] = []
+    requests: list[tuple[str, str, bytes]] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content.decode("utf-8")) if request.content else {}
-        requests.append((str(request.url), body))
         if request.url.path.endswith("/getUpdates"):
+            body = json.loads(request.content.decode("utf-8")) if request.content else {}
+            requests.append((str(request.url), request.headers.get("content-type", ""), request.content))
             return httpx.Response(
                 200,
                 json={
@@ -30,6 +30,7 @@ def test_telegram_notifier_resolves_chat_id_and_sends_summary_and_table() -> Non
                     ],
                 },
             )
+        requests.append((str(request.url), request.headers.get("content-type", ""), request.content))
         return httpx.Response(200, json={"ok": True, "result": {"message_id": 99}})
 
     client = httpx.Client(transport=httpx.MockTransport(_handler))
@@ -45,11 +46,12 @@ def test_telegram_notifier_resolves_chat_id_and_sends_summary_and_table() -> Non
 
     assert requests[0][0].endswith("/getUpdates")
     assert requests[1][0].endswith("/sendMessage")
-    assert requests[1][1]["chat_id"] == "123456"
-    assert requests[1][1]["text"] == "第 1 轮完成：NO 下单 2 条"
-    assert requests[2][0].endswith("/sendMessage")
-    assert requests[2][1]["parse_mode"] == "HTML"
-    assert "<pre>" in requests[2][1]["text"]
+    message_body = json.loads(requests[1][2].decode("utf-8"))
+    assert message_body["chat_id"] == "123456"
+    assert message_body["text"] == "第 1 轮完成：NO 下单 2 条"
+    assert requests[2][0].endswith("/sendPhoto")
+    assert "multipart/form-data" in requests[2][1]
+    assert b"temperature-intents.png" in requests[2][2]
 
 
 def test_build_env_telegram_notifier_returns_none_when_disabled() -> None:

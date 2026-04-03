@@ -1,9 +1,19 @@
 from __future__ import annotations
 
-from html import escape
+from io import BytesIO
 from typing import Any
 
 import httpx
+from PIL import Image, ImageDraw, ImageFont
+
+_MONO_FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+_FONT_SIZE = 18
+_LINE_SPACING = 8
+_PADDING_X = 24
+_PADDING_Y = 20
+_BACKGROUND = "#f7f8fb"
+_FOREGROUND = "#111827"
+_BORDER = "#d1d5db"
 
 
 class TelegramNotifier:
@@ -29,7 +39,7 @@ class TelegramNotifier:
         self._send_plain_text(chat_id, summary)
         if table:
             for chunk in self._chunk_preformatted(table):
-                self._send_html(chat_id, f"<pre>{escape(chunk)}</pre>")
+                self._send_photo(chat_id, chunk)
 
     def _resolve_chat_id(self) -> str | None:
         if self._chat_id:
@@ -62,16 +72,17 @@ class TelegramNotifier:
             },
         )
 
-    def _send_html(self, chat_id: str, html_text: str) -> None:
-        self._request(
-            "sendMessage",
-            payload={
-                "chat_id": chat_id,
-                "text": html_text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            },
+    def _send_photo(self, chat_id: str, text: str) -> None:
+        image_bytes = self._render_text_image(text)
+        response = self._client.post(
+            f"{self._api_host}/bot{self._bot_token}/sendPhoto",
+            data={"chat_id": chat_id},
+            files={"photo": ("temperature-intents.png", image_bytes, "image/png")},
         )
+        response.raise_for_status()
+        body = response.json()
+        if not body.get("ok", False):
+            raise RuntimeError(f"telegram api error: {body}")
 
     def _request(self, method: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         response = self._client.post(
@@ -114,6 +125,35 @@ class TelegramNotifier:
         if current:
             chunks.append("\n".join(current))
         return chunks
+
+    @staticmethod
+    def _render_text_image(text: str) -> bytes:
+        font = ImageFont.truetype(_MONO_FONT_PATH, _FONT_SIZE)
+        lines = text.splitlines() or [""]
+        probe = Image.new("RGB", (1, 1), _BACKGROUND)
+        draw = ImageDraw.Draw(probe)
+
+        max_width = 0
+        line_heights: list[int] = []
+        for line in lines:
+            left, top, right, bottom = draw.textbbox((0, 0), line, font=font)
+            max_width = max(max_width, right - left)
+            line_heights.append(bottom - top)
+        content_height = sum(line_heights) + (_LINE_SPACING * max(len(lines) - 1, 0))
+        width = max_width + (_PADDING_X * 2)
+        height = content_height + (_PADDING_Y * 2)
+
+        image = Image.new("RGB", (max(width, 200), max(height, 80)), _BACKGROUND)
+        draw = ImageDraw.Draw(image)
+        y = _PADDING_Y
+        for line, line_height in zip(lines, line_heights, strict=True):
+            draw.text((_PADDING_X, y), line, font=font, fill=_FOREGROUND)
+            y += line_height + _LINE_SPACING
+        draw.rectangle((0, 0, image.width - 1, image.height - 1), outline=_BORDER, width=1)
+
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
 
 
 def build_env_telegram_notifier(env_settings, *, logger=None) -> TelegramNotifier | None:

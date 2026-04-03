@@ -4,13 +4,13 @@ from decimal import Decimal
 from pm_path_arb.common.types import Side
 from pm_path_arb.domain.entities.live_portfolio import LivePortfolioSnapshot, LivePositionSnapshot
 from pm_path_arb.temperature.execution import PaperExecutionLedger
-from pm_path_arb.temperature.models import TemperatureOrder
+from pm_path_arb.temperature.models import PositionThesis, TemperatureOrder
 from pm_path_arb.temperature.persistence import FileExecutionJournalStore
 from pm_path_arb.temperature.portfolio import (
     TemperatureLivePortfolioObserver,
     TemperatureLivePortfolioReconciliationService,
 )
-from pm_path_arb.temperature.types import TemperatureOrderState
+from pm_path_arb.temperature.types import PositionState, TemperatureOrderState
 
 
 class _FakePortfolioService:
@@ -95,3 +95,73 @@ def test_temperature_live_reconciliation_restores_ambiguous_order_from_observed_
     assert result.reconciliation.snapshot.healthy is True
     order_records = journal_store.load_order_records()
     assert order_records[0].trigger == "reconciled_live_order"
+
+
+def test_temperature_live_reconciliation_synthesizes_missing_observed_position() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    service = TemperatureLivePortfolioReconciliationService(
+        portfolio_service=_FakePortfolioService(
+            LivePortfolioSnapshot(
+                funder_address="0xabc",
+                api_credentials_loaded=True,
+                current_positions=[LivePositionSnapshot(asset="token-1", size=Decimal("45"))],
+                closed_positions=[],
+                recent_activity=[],
+                open_orders=[],
+                generated_at=now,
+            )
+        ),
+    )
+
+    result = service.reconcile(
+        ledger=PaperExecutionLedger(),
+        now=now,
+        tracked_token_ids={"token-1"},
+    )
+
+    assert result.ledger.positions["token-1"].open_size == Decimal("45")
+    assert result.ledger.positions["token-1"].status is PositionState.ORPHANED_NEEDS_RECONCILE
+
+
+def test_temperature_live_reconciliation_updates_internal_position_size_to_observed() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    service = TemperatureLivePortfolioReconciliationService(
+        portfolio_service=_FakePortfolioService(
+            LivePortfolioSnapshot(
+                funder_address="0xabc",
+                api_credentials_loaded=True,
+                current_positions=[LivePositionSnapshot(asset="token-1", size=Decimal("45"))],
+                closed_positions=[],
+                recent_activity=[],
+                open_orders=[],
+                generated_at=now,
+            )
+        ),
+    )
+    ledger = PaperExecutionLedger(
+        positions={
+            "token-1": PositionThesis(
+                position_id="pos:token-1",
+                token_id="token-1",
+                status=PositionState.OPEN,
+                entry_fair_value=Decimal("0.2"),
+                latest_fair_value=Decimal("0.2"),
+                entry_distribution_id="dist-1",
+                latest_distribution_id="dist-1",
+                entry_price=Decimal("0.2"),
+                current_price=Decimal("0.2"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+
+    result = service.reconcile(
+        ledger=ledger,
+        now=now,
+        tracked_token_ids={"token-1"},
+    )
+
+    assert result.ledger.positions["token-1"].open_size == Decimal("45")
+    assert result.ledger.positions["token-1"].status is PositionState.ORPHANED_NEEDS_RECONCILE

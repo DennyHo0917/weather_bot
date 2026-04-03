@@ -26,7 +26,7 @@ from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
 from pm_path_arb.temperature.orchestration.session import TemperaturePaperSessionResult
-from pm_path_arb.temperature.risk import TemperatureExposureSnapshot
+from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
 from pm_path_arb.temperature.types import TemperatureBucketShape
 
 
@@ -138,8 +138,16 @@ def _format_market_name(event: TemperatureMarketEvent) -> str:
 def _predicted_temperature_text(
     distribution,
     *,
+    forecast_snapshot,
     unit: str,
 ) -> str:
+    official_forecast = getattr(forecast_snapshot, "official_forecast", None)
+    if (
+        official_forecast is not None
+        and official_forecast.status == "success"
+        and official_forecast.predicted_high_c is not None
+    ):
+        return _format_temperature_value(official_forecast.predicted_high_c, unit)
     probabilities = distribution.probabilities_by_temp_c
     if not probabilities:
         return ""
@@ -203,6 +211,7 @@ def build_temperature_intent_rows(
                     predicted_temperature=(
                         _predicted_temperature_text(
                             output.cycle_input.distribution,
+                            forecast_snapshot=output.cycle_input.forecast_snapshot,
                             unit=bucket.reference_unit,
                         )
                         if candidate.side == "buy_no"
@@ -273,6 +282,65 @@ def _format_cycle_intent_table(cycle) -> str | None:
         return "| " + " | ".join(padded) + " |"
 
     lines = ["本轮下单意图：", _render_separator(), _render_row(headers), _render_separator()]
+    for table_row in table_rows:
+        lines.append(_render_row(table_row))
+    lines.append(_render_separator())
+    return "\n".join(lines)
+
+
+def _format_cycle_intent_telegram_table(cycle) -> str | None:
+    rows = list(getattr(cycle, "intent_rows", []) or [])
+    if not rows:
+        return None
+
+    headers = [
+        "MARKET",
+        "LOCAL TIME",
+        "SIDE",
+        "BUCKET",
+        "PRICE",
+        "SHARES",
+        "MODEL %",
+        "MARKET %",
+        "OFFICIAL TEMP",
+        "PRED TEMP",
+    ]
+
+    def _direction_for_telegram(direction: str) -> str:
+        if direction == "买YES":
+            return "BUY_YES"
+        if direction == "买NO":
+            return "BUY_NO"
+        return direction
+
+    table_rows = [
+        [
+            row.market_name.replace("|", "/"),
+            row.local_time.replace("|", "/"),
+            _direction_for_telegram(row.direction.replace("|", "/")),
+            row.bucket_label.replace("|", "/"),
+            row.price.replace("|", "/"),
+            row.shares.replace("|", "/"),
+            row.model_probability.replace("|", "/"),
+            row.market_probability.replace("|", "/"),
+            row.official_temperature.replace("|", "/"),
+            row.predicted_temperature.replace("|", "/"),
+        ]
+        for row in rows
+    ]
+    column_widths = []
+    for index, header in enumerate(headers):
+        content_width = max(_display_width(table_row[index]) for table_row in table_rows)
+        column_widths.append(max(_display_width(header), content_width))
+
+    def _render_separator() -> str:
+        return "+" + "+".join("-" * (width + 2) for width in column_widths) + "+"
+
+    def _render_row(cells: list[str]) -> str:
+        padded = [_pad_display(cell, width) for cell, width in zip(cells, column_widths, strict=True)]
+        return "| " + " | ".join(padded) + " |"
+
+    lines = ["TEMPERATURE INTENTS", _render_separator(), _render_row(headers), _render_separator()]
     for table_row in table_rows:
         lines.append(_render_row(table_row))
     lines.append(_render_separator())
@@ -357,6 +425,8 @@ class EnvDrivenTemperaturePaperCycleRunner:
         self._stack = stack or build_temperature_paper_stack(context)
         self._ledger = PaperExecutionLedger()
         self._exposure = TemperatureExposureSnapshot()
+        self._exposure_builder = TemperatureExposureBuilder()
+        self._tracked_events_by_id: dict[str, TemperatureMarketEvent] = {}
         self._config = TemperaturePaperDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
             cycle_interval_seconds=max(self._stack.strategy_config.execution.t1_seconds, 1),
@@ -398,7 +468,13 @@ class EnvDrivenTemperaturePaperCycleRunner:
         )
         if result.session_result is not None:
             self._ledger = result.session_result.batch_result.ledger.model_copy(deep=True)
-            self._exposure = result.session_result.batch_result.exposure.model_copy(deep=True)
+            for output in result.session_result.batch_result.outputs:
+                self._tracked_events_by_id[output.cycle_input.event.market_event_id] = output.cycle_input.event
+            self._exposure = self._exposure_builder.from_ledger(
+                ledger=self._ledger,
+                events=list(self._tracked_events_by_id.values()),
+                previous=self._exposure,
+            )
         finished_at = utc_now()
         screened_buy_yes_count = 0
         executed_buy_no_count = 0
@@ -521,11 +597,12 @@ class TemperaturePaperDaemonService:
                         self._logger.info(intent_table)
                 else:
                     intent_table = _format_cycle_intent_table(cycle_report)
+                telegram_intent_table = _format_cycle_intent_telegram_table(cycle_report)
                 if self._telegram_notifier is not None:
                     try:
                         self._telegram_notifier.send_cycle_update(
                             summary=_format_cycle_summary(cycle_report),
-                            table=intent_table,
+                            table=telegram_intent_table,
                         )
                     except Exception as exc:  # pragma: no cover - network dependent
                         if self._logger is not None:
