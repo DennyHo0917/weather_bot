@@ -342,7 +342,12 @@ def test_ensemble_service_applies_official_observation_constraints() -> None:
     )
 
     assert 24 not in result.distribution.probabilities_by_temp_c
-    assert result.distribution.probabilities_by_temp_c[25] > Decimal("0")
+    assert result.distribution.probabilities_by_temp_c[25] > Decimal("0.50")
+    assert result.distribution.probabilities_by_temp_c[25] > sum(
+        probability
+        for temp_c, probability in result.distribution.probabilities_by_temp_c.items()
+        if temp_c > 25
+    )
     assert any(temp_c > 25 for temp_c in result.distribution.probabilities_by_temp_c)
     assert result.distribution.probabilities_by_temp_c[25] < Decimal("1")
 

@@ -8,6 +8,7 @@ from pm_path_arb.temperature.config import (
     TemperaturePricingConfig,
     TemperatureRiskConfig,
 )
+from pm_path_arb.temperature.forecast import TemperatureEnsembleService
 from pm_path_arb.temperature.models import (
     ForecastSnapshot,
     OfficialForecastSnapshot,
@@ -396,6 +397,117 @@ def test_temperature_entry_cycle_builds_buy_no_candidate_after_official_new_high
     assert any(candidate.side == "buy_no" for candidate in result.planned_candidates)
     assert any(intent.token_id == "no-token-15" for intent in result.execution_intents)
     assert any(score.token_id == "no-token-15" for score in result.scored_opportunities)
+
+
+def test_temperature_entry_cycle_prefers_observed_bucket_yes_after_official_pullback() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 13, 0, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-buy-yes-pullback",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+        event_id="evt-buy-yes-pullback",
+        event_slug="evt-buy-yes-pullback",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-17",
+                token_id="yes-token-17",
+                condition_id="condition-17",
+                raw_label="17C",
+                bucket_label="17C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("17"),
+                upper_bound_c=Decimal("17"),
+                best_bid=Decimal("0.45"),
+                best_ask=Decimal("0.47"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-18",
+                token_id="yes-token-18",
+                condition_id="condition-18",
+                raw_label="18C",
+                bucket_label="18C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("18"),
+                upper_bound_c=Decimal("18"),
+                best_bid=Decimal("0.55"),
+                best_ask=Decimal("0.57"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    ensemble = TemperatureEnsembleService().build(
+        city_key="london",
+        target_date=event.target_date,
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-buy-yes-pullback",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("18.5"),
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-buy-yes-pullback",
+            source_name="wunderground.com",
+            target_date=event.target_date,
+            fetched_at=now,
+            status="success",
+            observed_high_c=Decimal("17"),
+            observed_high_bucket_c=17,
+            latest_observed_temp_c=Decimal("16"),
+            latest_observed_bucket_c=16,
+            peak_observed_at=now,
+            first_pullback_seen=True,
+            first_pullback_at=now,
+            minutes_since_peak=60,
+            observation_finalized=True,
+        ),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        built_at=now,
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=ensemble.distribution,
+        forecast_snapshot=ensemble.forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(
+            entry_ev_threshold=Decimal("0"),
+            fill_penalty=Decimal("0"),
+        ),
+        execution=TemperatureExecutionConfig(),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    fair_values_by_token = {fair_value.token_id: fair_value for fair_value in result.fair_values}
+
+    assert fair_values_by_token["yes-token-17"].bucket_probability > Decimal("0.50")
+    assert fair_values_by_token["yes-token-17"].bucket_probability > (
+        fair_values_by_token["yes-token-18"].bucket_probability
+    )
+    assert [candidate.token_id for candidate in result.planned_candidates] == ["yes-token-17"]
+    assert [intent.token_id for intent in result.execution_intents] == ["yes-token-17"]
 
 
 def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates() -> None:

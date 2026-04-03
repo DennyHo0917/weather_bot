@@ -34,8 +34,7 @@ class TemperatureAlphaScoringService:
             execution_score = _execution_score(spread)
             observation_score_multiplier = _observation_score_multiplier(
                 bucket=bucket,
-                observed_bucket=_observed_bucket(forecast_snapshot),
-                pullback_source_count=pullback_source_count,
+                forecast_snapshot=forecast_snapshot,
             )
             suppression_reasons = []
             if fair_value.ev_net_entry <= 0:
@@ -122,15 +121,17 @@ def _bucket_contains_observed(bucket: TemperatureBucketMarket | None, observed_b
 def _observation_score_multiplier(
     *,
     bucket: TemperatureBucketMarket | None,
-    observed_bucket: int | None,
-    pullback_source_count: int,
+    forecast_snapshot: ForecastSnapshot,
 ) -> Decimal:
+    observation = forecast_snapshot.official_observation
+    if observation is None or observation.status != "success":
+        return Decimal("1")
+    observed_bucket = observation.observed_high_bucket_c
     if not _bucket_contains_observed(bucket, observed_bucket):
         return Decimal("1")
-    if pullback_source_count >= 3:
-        bonus_steps = pullback_source_count - 3
-        return min(Decimal("1.60"), Decimal("1.35") + (Decimal("0.05") * Decimal(bonus_steps)))
-    if pullback_source_count == 2:
+    if observation.first_pullback_seen:
+        return Decimal("1.40")
+    if observation.observation_finalized:
         return Decimal("1.20")
     return Decimal("1")
 

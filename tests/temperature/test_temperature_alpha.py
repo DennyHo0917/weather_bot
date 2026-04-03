@@ -378,6 +378,9 @@ def test_alpha_scoring_service_uses_only_official_pullback_for_observed_bucket_b
     )
 
     observed_bucket_score = next(score for score in scored if score.token_id == "token-b")
+    non_observed_bucket_score = next(score for score in scored if score.token_id == "token-a")
 
+    assert [score.token_id for score in scored] == ["token-b", "token-a"]
     assert observed_bucket_score.observation_pullback_sources == 1
-    assert observed_bucket_score.observation_score_multiplier == Decimal("1")
+    assert observed_bucket_score.observation_score_multiplier == Decimal("1.40")
+    assert non_observed_bucket_score.observation_score_multiplier == Decimal("1")

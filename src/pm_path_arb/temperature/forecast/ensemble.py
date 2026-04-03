@@ -77,9 +77,8 @@ def _apply_official_observation_constraints(
     }
     if observed_bucket not in constrained:
         constrained[observed_bucket] = Decimal("0.000001")
-    pullback_source_count = 1 if observation.first_pullback_seen else 0
-    bucket_boost = _observed_bucket_boost(pullback_source_count)
-    tail_decay = _tail_decay_multiplier(pullback_source_count)
+    bucket_boost = _observed_bucket_boost(observation)
+    tail_decay = _tail_decay_multiplier(observation)
     adjusted: dict[int, Decimal] = {}
     for temp_c, probability in constrained.items():
         if temp_c == observed_bucket:
@@ -90,24 +89,15 @@ def _apply_official_observation_constraints(
     return normalize_distribution(adjusted)
 
 
-def _observed_bucket_boost(pullback_source_count: int) -> Decimal:
-    if pullback_source_count >= 3:
-        extra = min(Decimal("0.50"), Decimal("0.10") * Decimal(pullback_source_count - 3))
-        return Decimal("2.25") + extra
-    if pullback_source_count == 2:
-        return Decimal("1.75")
-    if pullback_source_count == 1:
-        return Decimal("1.25")
+def _observed_bucket_boost(observation: OfficialObservationSnapshot) -> Decimal:
+    if observation.first_pullback_seen or observation.observation_finalized:
+        return Decimal("4.00")
     return Decimal("1.05")
 
 
-def _tail_decay_multiplier(pullback_source_count: int) -> Decimal:
-    if pullback_source_count >= 3:
-        return Decimal("0.60")
-    if pullback_source_count == 2:
-        return Decimal("0.75")
-    if pullback_source_count == 1:
-        return Decimal("0.90")
+def _tail_decay_multiplier(observation: OfficialObservationSnapshot) -> Decimal:
+    if observation.first_pullback_seen or observation.observation_finalized:
+        return Decimal("0.35")
     return Decimal("0.98")
 
 
