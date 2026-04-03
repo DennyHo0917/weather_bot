@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from pydantic import Field
 
-from pm_path_arb.temperature.models.audit import OrderJournalRecord
+from pm_path_arb.temperature.models.audit import ObservedPortfolioState, OrderJournalRecord
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.markets import TemperatureMarketEvent, build_tradable_bucket_map
 from pm_path_arb.temperature.models.orders import TemperatureOrder
@@ -59,6 +59,32 @@ class TemperatureExposureSnapshot(TemperatureBaseModel):
 
 
 class TemperatureExposureBuilder:
+    def from_observed_portfolio(
+        self,
+        *,
+        observed: ObservedPortfolioState,
+        previous: TemperatureExposureSnapshot | None = None,
+    ) -> TemperatureExposureSnapshot:
+        snapshot = self._base_snapshot(previous)
+
+        for open_order in observed.open_orders:
+            if open_order.open_size <= 0:
+                continue
+            snapshot.open_order_token_ids.add(open_order.token_id)
+            snapshot.open_order_sizes_by_token[open_order.token_id] = (
+                snapshot.open_order_size(open_order.token_id) + open_order.open_size
+            )
+
+        for token_id, observed_size in observed.position_sizes_by_token.items():
+            if observed_size <= 0:
+                continue
+            snapshot.open_position_token_ids.add(token_id)
+            snapshot.open_position_sizes_by_token[token_id] = (
+                snapshot.open_position_size(token_id) + observed_size
+            )
+
+        return snapshot
+
     def from_ledger(
         self,
         *,

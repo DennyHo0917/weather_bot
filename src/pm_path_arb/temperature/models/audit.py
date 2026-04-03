@@ -54,8 +54,17 @@ class PositionSizeMismatch(TemperatureBaseModel):
     observed_size: Decimal
 
 
+class ObservedOpenOrder(TemperatureBaseModel):
+    order_id: str
+    token_id: str
+    side: Side | None = None
+    price: Decimal | None = None
+    open_size: Decimal
+
+
 class ObservedPortfolioState(TemperatureBaseModel):
     open_order_ids: list[str] = Field(default_factory=list)
+    open_orders: list[ObservedOpenOrder] = Field(default_factory=list)
     position_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
     generated_at: datetime
 

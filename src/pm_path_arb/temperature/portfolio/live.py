@@ -4,10 +4,16 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from pm_path_arb.common.types import Side
 from pm_path_arb.domain.entities.live_portfolio import LivePortfolioSnapshot
 from pm_path_arb.state_machines.temperature_sm import TemperatureOrderStateMachine
 from pm_path_arb.temperature.execution import PaperExecutionLedger
-from pm_path_arb.temperature.models import ObservedPortfolioState, PositionThesis, TemperatureOrder
+from pm_path_arb.temperature.models import (
+    ObservedOpenOrder,
+    ObservedPortfolioState,
+    PositionThesis,
+    TemperatureOrder,
+)
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.persistence import FileExecutionJournalStore
 from pm_path_arb.temperature.portfolio.reconciliation import (
@@ -24,6 +30,27 @@ def _string_or_none(value: Any) -> str | None:
     return text or None
 
 
+def _decimal_or_none(value: Any) -> Decimal | None:
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value))
+    except Exception:
+        return None
+
+
+def _parse_side_or_none(value: Any) -> Side | None:
+    text = _string_or_none(value)
+    if text is None:
+        return None
+    normalized = text.strip().lower()
+    if normalized == "buy":
+        return Side.BUY
+    if normalized == "sell":
+        return Side.SELL
+    return None
+
+
 class TemperatureLivePortfolioObserver:
     def observe(
         self,
@@ -33,6 +60,7 @@ class TemperatureLivePortfolioObserver:
     ) -> ObservedPortfolioState:
         tracked = tracked_token_ids or None
         open_order_ids: list[str] = []
+        open_orders: list[ObservedOpenOrder] = []
         position_sizes_by_token: dict[str, Decimal] = {}
 
         for order in snapshot.open_orders:
@@ -46,6 +74,30 @@ class TemperatureLivePortfolioObserver:
             order_id = _string_or_none(order.get("id")) or _string_or_none(order.get("orderID"))
             if order_id is not None:
                 open_order_ids.append(order_id)
+            if order_id is None or token_id is None:
+                continue
+            open_size = (
+                _decimal_or_none(order.get("size_open"))
+                or _decimal_or_none(order.get("open_size"))
+                or _decimal_or_none(order.get("remaining_size"))
+                or _decimal_or_none(order.get("remainingSize"))
+                or _decimal_or_none(order.get("size"))
+                or _decimal_or_none(order.get("original_size"))
+            )
+            if open_size is None or open_size <= 0:
+                continue
+            open_orders.append(
+                ObservedOpenOrder(
+                    order_id=order_id,
+                    token_id=token_id,
+                    side=(
+                        _parse_side_or_none(order.get("side"))
+                        or _parse_side_or_none(order.get("order_side"))
+                    ),
+                    price=_decimal_or_none(order.get("price")),
+                    open_size=open_size,
+                )
+            )
 
         for position in snapshot.current_positions:
             token_id = _string_or_none(position.asset)
@@ -59,6 +111,7 @@ class TemperatureLivePortfolioObserver:
 
         return ObservedPortfolioState(
             open_order_ids=sorted(set(open_order_ids)),
+            open_orders=open_orders,
             position_sizes_by_token=position_sizes_by_token,
             generated_at=snapshot.generated_at,
         )
@@ -106,6 +159,11 @@ class TemperatureLivePortfolioReconciliationService:
             observed=observed,
             now=now,
         )
+        updated_orders = self._merge_observed_open_orders(
+            orders=updated_orders,
+            observed=observed,
+            now=now,
+        )
         reconciliation = self._reconciliation_service.reconcile(
             internal_orders=updated_orders,
             internal_positions=list(ledger.positions.values()),
@@ -127,6 +185,46 @@ class TemperatureLivePortfolioReconciliationService:
             reconciliation=reconciliation,
             ledger=updated_ledger,
         )
+
+    @staticmethod
+    def _merge_observed_open_orders(
+        *,
+        orders: list[TemperatureOrder],
+        observed: ObservedPortfolioState,
+        now: datetime,
+    ) -> list[TemperatureOrder]:
+        merged_orders = {order.order_id: order for order in orders}
+        for observed_order in observed.open_orders:
+            existing = merged_orders.get(observed_order.order_id)
+            if existing is None:
+                merged_orders[observed_order.order_id] = TemperatureOrder(
+                    order_id=observed_order.order_id,
+                    token_id=observed_order.token_id,
+                    side=observed_order.side or Side.BUY,
+                    status=TemperatureOrderState.RESTING,
+                    candidate_id=f"observed:{observed_order.token_id}",
+                    rationale="live_observed_reconcile",
+                    price=observed_order.price or Decimal("0"),
+                    original_size=observed_order.open_size,
+                    open_size=observed_order.open_size,
+                    created_at=now,
+                    updated_at=now,
+                )
+                continue
+
+            updated_order = existing.model_copy(
+                update={
+                    "token_id": observed_order.token_id,
+                    "side": observed_order.side or existing.side,
+                    "status": TemperatureOrderState.RESTING,
+                    "price": observed_order.price if observed_order.price is not None else existing.price,
+                    "original_size": max(existing.original_size, observed_order.open_size),
+                    "open_size": observed_order.open_size,
+                    "updated_at": now,
+                }
+            )
+            merged_orders[observed_order.order_id] = updated_order
+        return list(merged_orders.values())
 
     def _reconcile_ambiguous_orders(
         self,

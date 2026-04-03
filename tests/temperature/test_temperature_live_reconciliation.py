@@ -35,8 +35,8 @@ def test_temperature_live_portfolio_observer_filters_and_aggregates_positions() 
         closed_positions=[],
         recent_activity=[],
         open_orders=[
-            {"id": "exchange-1", "asset_id": "token-1"},
-            {"id": "exchange-2", "asset_id": "token-2"},
+            {"id": "exchange-1", "asset_id": "token-1", "size": "5", "price": "0.21", "side": "BUY"},
+            {"id": "exchange-2", "asset_id": "token-2", "size": "4", "price": "0.18", "side": "BUY"},
         ],
         generated_at=now,
     )
@@ -47,6 +47,8 @@ def test_temperature_live_portfolio_observer_filters_and_aggregates_positions() 
     )
 
     assert observed.open_order_ids == ["exchange-1"]
+    assert observed.open_orders[0].token_id == "token-1"
+    assert observed.open_orders[0].open_size == Decimal("5")
     assert observed.position_sizes_by_token == {"token-1": Decimal("3")}
 
 
@@ -121,6 +123,42 @@ def test_temperature_live_reconciliation_synthesizes_missing_observed_position()
 
     assert result.ledger.positions["token-1"].open_size == Decimal("45")
     assert result.ledger.positions["token-1"].status is PositionState.ORPHANED_NEEDS_RECONCILE
+
+
+def test_temperature_live_reconciliation_synthesizes_missing_observed_open_order() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    service = TemperatureLivePortfolioReconciliationService(
+        portfolio_service=_FakePortfolioService(
+            LivePortfolioSnapshot(
+                funder_address="0xabc",
+                api_credentials_loaded=True,
+                current_positions=[],
+                closed_positions=[],
+                recent_activity=[],
+                open_orders=[
+                    {
+                        "id": "exchange-1",
+                        "asset_id": "token-1",
+                        "side": "BUY",
+                        "price": "0.85",
+                        "size": "15",
+                    }
+                ],
+                generated_at=now,
+            )
+        ),
+    )
+
+    result = service.reconcile(
+        ledger=PaperExecutionLedger(),
+        now=now,
+        tracked_token_ids={"token-1"},
+    )
+
+    synthesized = result.ledger.open_orders["exchange-1"]
+    assert synthesized.token_id == "token-1"
+    assert synthesized.open_size == Decimal("15")
+    assert synthesized.status is TemperatureOrderState.RESTING
 
 
 def test_temperature_live_reconciliation_updates_internal_position_size_to_observed() -> None:

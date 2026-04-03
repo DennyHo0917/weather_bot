@@ -1,5 +1,6 @@
 from pm_path_arb.temperature.models.audit import (
     FillJournalRecord,
+    ObservedOpenOrder,
     ObservedPortfolioState,
     OrderJournalRecord,
     PortfolioReconciliationSnapshot,
@@ -32,6 +33,7 @@ __all__ = [
     "HourlyTemperaturePoint",
     "OfficialForecastSnapshot",
     "OfficialObservationSnapshot",
+    "ObservedOpenOrder",
     "ObservedPortfolioState",
     "OrderJournalRecord",
     "PositionThesis",

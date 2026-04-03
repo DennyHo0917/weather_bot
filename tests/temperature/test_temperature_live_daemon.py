@@ -12,6 +12,8 @@ from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models import (
+    ObservedOpenOrder,
+    ObservedPortfolioState,
     PortfolioReconciliationSnapshot,
     PositionThesis,
     TemperatureOrder,
@@ -150,8 +152,10 @@ class _FakeAutomationService:
 
 
 class _FakeLiveReconciliationService:
-    def __init__(self) -> None:
+    def __init__(self, *, observed: ObservedPortfolioState | None = None, ledger_override=None) -> None:
         self.calls = []
+        self._observed = observed or ObservedPortfolioState(generated_at=datetime(2026, 4, 1, 0, 0, tzinfo=UTC))
+        self._ledger_override = ledger_override
 
     def reconcile(self, *, ledger, now, tracked_token_ids=None):
         self.calls.append(
@@ -169,7 +173,8 @@ class _FakeLiveReconciliationService:
                     created_at=now,
                 )
             ),
-            ledger=ledger,
+            observed=self._observed.model_copy(update={"generated_at": now}),
+            ledger=self._ledger_override if self._ledger_override is not None else ledger,
         )
 
 
@@ -333,6 +338,61 @@ def test_env_driven_temperature_live_cycle_runner_carries_forward_ledger_between
     assert automation_service.calls[0]["initial_ledger"].open_orders == {}
     assert "exchange-1" in automation_service.calls[1]["initial_ledger"].open_orders
     assert settlement_service.calls == 2
+
+
+def test_env_driven_temperature_live_cycle_runner_reconciles_observed_open_orders_before_automation() -> None:
+    automation_service = _FakeAutomationService()
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    observed = ObservedPortfolioState(
+        open_order_ids=["exchange-observed-1"],
+        open_orders=[
+            ObservedOpenOrder(
+                order_id="exchange-observed-1",
+                token_id="token-1",
+                side=Side.BUY,
+                price=Decimal("0.85"),
+                open_size=Decimal("15"),
+            )
+        ],
+        generated_at=now,
+    )
+    reconciled_ledger = PaperExecutionLedger(
+        open_orders={
+            "exchange-observed-1": TemperatureOrder(
+                order_id="exchange-observed-1",
+                token_id="token-1",
+                side=Side.BUY,
+                status=TemperatureOrderState.RESTING,
+                candidate_id="observed:token-1",
+                price=Decimal("0.85"),
+                original_size=Decimal("15"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+    reconciliation_service = _FakeLiveReconciliationService(
+        observed=observed,
+        ledger_override=reconciled_ledger,
+    )
+    settlement_service = _FakeSettlementService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=automation_service,
+        live_reconciliation_service=reconciliation_service,
+        settlement_service=settlement_service,
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner.run_cycle(1)
+
+    assert "exchange-observed-1" in automation_service.calls[0]["initial_ledger"].open_orders
+    assert automation_service.calls[0]["initial_exposure"].active_size("token-1") == Decimal("15")
 
 
 def test_env_driven_temperature_live_cycle_runner_applies_settlement_feedback_to_positions() -> None:

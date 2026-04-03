@@ -124,6 +124,22 @@ class EnvDrivenTemperatureLiveCycleRunner:
     def run_cycle(self, cycle_number: int) -> TemperatureLiveCycleReport:
         self._raise_if_stopping("cycle bootstrap")
         started_at = utc_now()
+        pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
+            ledger=self._ledger,
+            now=started_at,
+        )
+        self._ledger = pre_reconciliation.ledger
+        pre_cycle_exposure = self._exposure_builder.from_observed_portfolio(
+            observed=pre_reconciliation.observed,
+            previous=self._exposure,
+        )
+        if self._tracked_events_by_id:
+            pre_cycle_exposure = self._exposure_builder.from_ledger(
+                ledger=self._ledger,
+                events=list(self._tracked_events_by_id.values()),
+                previous=pre_cycle_exposure,
+            )
+        self._exposure = pre_cycle_exposure
         result = self._stack.automation_service.run_once(
             strategy_config=self._stack.strategy_config,
             now=started_at,
