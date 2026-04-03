@@ -24,7 +24,9 @@ from pm_path_arb.temperature.models.forecasts import (
 from pm_path_arb.temperature.pricing.distribution import discretized_normal_pmf, normalize_distribution
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
-_MIN_OBSERVED_BUCKET_PROBABILITY_AFTER_PULLBACK = Decimal("0.55")
+_BASE_OBSERVED_BUCKET_PROBABILITY_AFTER_PULLBACK = Decimal("0.55")
+_MAX_OBSERVED_BUCKET_PROBABILITY_AFTER_PULLBACK = Decimal("0.85")
+_PULLBACK_PROBABILITY_SCALE_CAP_C = Decimal("1.0")
 
 
 class ProviderProfile(TemperatureBaseModel):
@@ -93,7 +95,7 @@ def _apply_official_observation_constraints(
         return _enforce_observed_bucket_probability_floor(
             probabilities_by_temp_c=normalized,
             observed_bucket=observed_bucket,
-            minimum_probability=_MIN_OBSERVED_BUCKET_PROBABILITY_AFTER_PULLBACK,
+            minimum_probability=_observed_bucket_probability_floor(observation),
         )
     return normalized
 
@@ -122,6 +124,22 @@ def _enforce_observed_bucket_probability_floor(
             probability / remaining_probability
         ) * target_remaining_probability
     return normalize_distribution(adjusted)
+
+
+def _observed_bucket_probability_floor(observation: OfficialObservationSnapshot) -> Decimal:
+    minimum_probability = _BASE_OBSERVED_BUCKET_PROBABILITY_AFTER_PULLBACK
+    observed_high_c = observation.observed_high_c
+    latest_observed_temp_c = observation.latest_observed_temp_c
+    if observed_high_c is None or latest_observed_temp_c is None:
+        return minimum_probability
+
+    pullback_c = observed_high_c - latest_observed_temp_c
+    if pullback_c <= 0:
+        return minimum_probability
+
+    scaled_pullback_c = min(pullback_c, _PULLBACK_PROBABILITY_SCALE_CAP_C)
+    scaled_probability = minimum_probability * (Decimal("1") + scaled_pullback_c)
+    return min(_MAX_OBSERVED_BUCKET_PROBABILITY_AFTER_PULLBACK, scaled_probability)
 
 
 def _observed_bucket_boost(observation: OfficialObservationSnapshot) -> Decimal:

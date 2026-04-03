@@ -379,6 +379,51 @@ def test_official_pullback_enforces_minimum_55_percent_observed_bucket_probabili
     assert adjusted[26] == Decimal("0.45")
 
 
+def test_official_pullback_probability_scales_up_with_larger_temperature_drop() -> None:
+    small_pullback = _apply_official_observation_constraints(
+        probabilities_by_temp_c={
+            17: Decimal("0.01"),
+            18: Decimal("0.99"),
+        },
+        observation=OfficialObservationSnapshot(
+            observation_id="obs-small-pullback",
+            source_name="wunderground.com",
+            target_date=date(2026, 4, 2),
+            fetched_at=datetime(2026, 4, 2, 14, 0, tzinfo=UTC),
+            status="success",
+            observed_high_c=Decimal("17.0"),
+            observed_high_bucket_c=17,
+            latest_observed_temp_c=Decimal("16.8"),
+            latest_observed_bucket_c=17,
+            first_pullback_seen=True,
+            observation_finalized=True,
+        ),
+    )
+    large_pullback = _apply_official_observation_constraints(
+        probabilities_by_temp_c={
+            17: Decimal("0.01"),
+            18: Decimal("0.99"),
+        },
+        observation=OfficialObservationSnapshot(
+            observation_id="obs-large-pullback",
+            source_name="wunderground.com",
+            target_date=date(2026, 4, 2),
+            fetched_at=datetime(2026, 4, 2, 14, 0, tzinfo=UTC),
+            status="success",
+            observed_high_c=Decimal("17.0"),
+            observed_high_bucket_c=17,
+            latest_observed_temp_c=Decimal("16.6"),
+            latest_observed_bucket_c=17,
+            first_pullback_seen=True,
+            observation_finalized=True,
+        ),
+    )
+
+    assert small_pullback[17] == Decimal("0.660")
+    assert large_pullback[17] == Decimal("0.770")
+    assert large_pullback[17] > small_pullback[17] > Decimal("0.55")
+
+
 def test_ensemble_service_uses_only_official_pullback_for_observation_constraints() -> None:
     result = TemperatureEnsembleService().build(
         city_key="madrid",
