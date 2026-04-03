@@ -12,6 +12,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
     TemperaturePaperDaemonConfig,
     TemperaturePaperDaemonService,
     TemperatureIntentLogRow,
+    _format_cycle_intent_telegram_table,
     _format_next_run_time,
     _seconds_until_next_hour,
 )
@@ -249,6 +250,45 @@ def test_temperature_paper_daemon_logs_intent_table() -> None:
     assert "买YES" in intent_log
     assert "Shanghai 2026-04-04" in intent_log
     assert "买NO" in intent_log
+
+
+def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:
+    cycle = TemperaturePaperCycleReport(
+        cycle_number=1,
+        started_at="2026-04-01T00:00:00+00:00",
+        finished_at="2026-04-01T00:00:01+00:00",
+        step_count=1,
+        discovery_mode="global_scan",
+        configured_city_filter_count=0,
+        global_top_k_buckets=10,
+        resolved_city_count=1,
+        eligible_event_count=1,
+        rejected_event_count=0,
+        intent_rows=[
+            TemperatureIntentLogRow(
+                market_name="London 2026-04-03",
+                local_time="2026-04-03 09:00",
+                direction="买YES",
+                bucket_label="18°C",
+                price="0.41",
+                shares="10",
+                model_probability="73%",
+                market_probability="41%",
+                official_temperature="17°C",
+                predicted_temperature="",
+            )
+        ],
+    )
+
+    telegram_table = _format_cycle_intent_telegram_table(cycle)
+
+    assert telegram_table is not None
+    assert "本轮下单意图：" in telegram_table
+    assert "市场名称" in telegram_table
+    assert "当地时间" in telegram_table
+    assert "方向" in telegram_table
+    assert "模型预测概率" in telegram_table
+    assert "买YES" in telegram_table
 
 
 def test_temperature_paper_daemon_logs_next_run_time(monkeypatch) -> None:

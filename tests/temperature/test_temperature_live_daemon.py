@@ -93,6 +93,25 @@ class _FakeStopEvent:
         return False
 
 
+class _FakeLogger:
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def info(self, message: str, *args) -> None:
+        if args:
+            message = message % args
+        self.messages.append(message)
+
+
+class _FakeTradingClient:
+    def __init__(self, payload) -> None:
+        self._payload = payload
+
+    def get_balance_allowance(self, *, asset_type: str):
+        assert asset_type == "COLLATERAL"
+        return self._payload
+
+
 class _FakeAutomationService:
     def __init__(self) -> None:
         self.calls = []
@@ -315,6 +334,41 @@ def test_env_driven_temperature_live_cycle_runner_uses_hourly_interval() -> None
     assert "settlement_warning" in report.warnings
     assert automation_service.calls[0]["step_count"] == 1
     assert automation_service.calls[0]["export_replay_dataset"] is False
+
+
+def test_env_driven_temperature_live_cycle_runner_logs_account_balances() -> None:
+    automation_service = _FakeAutomationService()
+    reconciliation_service = _FakeLiveReconciliationService()
+    settlement_service = _FakeSettlementService()
+    logger = _FakeLogger()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=automation_service,
+        live_reconciliation_service=reconciliation_service,
+        settlement_service=settlement_service,
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+        trading_client=_FakeTradingClient(
+            {
+                "balance": "84960976",
+                "allowances": {"default": "0"},
+            }
+        ),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+        logger=logger,
+        runtime_config=SimpleNamespace(
+            trading=SimpleNamespace(
+                use_available_balance=True,
+                min_cash_buffer_usd=Decimal("25"),
+            )
+        ),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner.run_cycle(1)
+
+    assert "账户余额：84.960976，可交易余额：59.960976" in logger.messages
 
 
 def test_env_driven_temperature_live_cycle_runner_carries_forward_ledger_between_cycles() -> None:

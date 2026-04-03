@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 import threading
 from pathlib import Path
 
@@ -21,10 +22,41 @@ from pm_path_arb.common.errors import CycleStopRequestedError
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.domain.entities.settlement import SettlementReport
 from pm_path_arb.infra.notify import build_env_telegram_notifier
+from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models import TemperatureMarketEvent
 from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
+
+_USDC_SCALE = Decimal("1000000")
+
+
+def _normalize_collateral_balance(payload: dict[str, object], value: object) -> Decimal:
+    amount = parse_decimal(value)
+    if isinstance(payload.get("allowances"), dict):
+        text = str(value).strip()
+        if text and text.lstrip("-").isdigit():
+            return amount / _USDC_SCALE
+    return amount
+
+
+def _extract_collateral_balance(payload: object) -> Decimal | None:
+    if not isinstance(payload, dict):
+        return None
+    for key in ("available", "balance", "balance_available", "available_balance"):
+        value = payload.get(key)
+        if value not in {None, ""}:
+            return _normalize_collateral_balance(payload, value)
+    return None
+
+
+def _format_balance(value: Decimal | None) -> str:
+    if value is None:
+        return "未知"
+    normalized = value.normalize()
+    if normalized == normalized.to_integral_value():
+        return str(int(normalized))
+    return format(normalized, "f")
 
 
 class TemperatureLiveCycleReport(BaseModel):
@@ -124,6 +156,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
     def run_cycle(self, cycle_number: int) -> TemperatureLiveCycleReport:
         self._raise_if_stopping("cycle bootstrap")
         started_at = utc_now()
+        self._log_balance_snapshot()
         pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
             ledger=self._ledger,
             now=started_at,
@@ -228,6 +261,39 @@ class EnvDrivenTemperatureLiveCycleRunner:
     def _raise_if_stopping(self, phase: str) -> None:
         if self._stop_requested():
             raise CycleStopRequestedError(f"cycle stop requested during {phase}")
+
+    def _log_balance_snapshot(self) -> None:
+        logger = getattr(self._context, "logger", None)
+        if logger is None:
+            return
+        balance = self._available_balance_usd()
+        tradable = self._effective_available_balance_usd(balance)
+        logger.info(
+            "账户余额：%s，可交易余额：%s",
+            _format_balance(balance),
+            _format_balance(tradable),
+        )
+
+    def _available_balance_usd(self) -> Decimal | None:
+        trading_client = getattr(self._stack, "trading_client", None)
+        if trading_client is None:
+            return None
+        try:
+            payload = trading_client.get_balance_allowance(asset_type="COLLATERAL")
+        except Exception:
+            return None
+        return _extract_collateral_balance(payload)
+
+    def _effective_available_balance_usd(self, balance: Decimal | None) -> Decimal | None:
+        if balance is None:
+            return None
+        runtime_config = getattr(self._context, "runtime_config", None)
+        trading_config = getattr(runtime_config, "trading", None)
+        use_available_balance = getattr(trading_config, "use_available_balance", True)
+        min_cash_buffer_usd = getattr(trading_config, "min_cash_buffer_usd", Decimal("25"))
+        if not use_available_balance:
+            return balance
+        return max(Decimal("0"), balance - Decimal(str(min_cash_buffer_usd)))
 
 
 def build_env_temperature_live_daemon(context: BootstrapContext) -> TemperatureLiveDaemonService:

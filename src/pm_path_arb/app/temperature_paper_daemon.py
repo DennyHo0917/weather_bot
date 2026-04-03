@@ -296,30 +296,23 @@ def _format_cycle_intent_telegram_table(cycle) -> str | None:
         return None
 
     headers = [
-        "MARKET",
-        "LOCAL TIME",
-        "SIDE",
-        "BUCKET",
-        "PRICE",
-        "SHARES",
-        "MODEL %",
-        "MARKET %",
-        "OFFICIAL TEMP",
-        "PRED TEMP",
+        "市场名称",
+        "当地时间",
+        "方向",
+        "下单温度",
+        "下单价格",
+        "下单股数",
+        "模型预测概率",
+        "盘口概率",
+        "当前结算源温度",
+        "预测温度",
     ]
-
-    def _direction_for_telegram(direction: str) -> str:
-        if direction == "买YES":
-            return "BUY_YES"
-        if direction == "买NO":
-            return "BUY_NO"
-        return direction
 
     table_rows = [
         [
             row.market_name.replace("|", "/"),
             row.local_time.replace("|", "/"),
-            _direction_for_telegram(row.direction.replace("|", "/")),
+            row.direction.replace("|", "/"),
             row.bucket_label.replace("|", "/"),
             row.price.replace("|", "/"),
             row.shares.replace("|", "/"),
@@ -342,7 +335,7 @@ def _format_cycle_intent_telegram_table(cycle) -> str | None:
         padded = [_pad_display(cell, width) for cell, width in zip(cells, column_widths, strict=True)]
         return "| " + " | ".join(padded) + " |"
 
-    lines = ["TEMPERATURE INTENTS", _render_separator(), _render_row(headers), _render_separator()]
+    lines = ["本轮下单意图：", _render_separator(), _render_row(headers), _render_separator()]
     for table_row in table_rows:
         lines.append(_render_row(table_row))
     lines.append(_render_separator())
