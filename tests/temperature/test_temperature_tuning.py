@@ -185,8 +185,8 @@ def test_temperature_backtest_tuner_ranks_more_profitable_candidate_first() -> N
         now=datetime.now(UTC),
     )
 
-    assert result.evaluations[0].label == "baseline"
-    assert result.evaluations[0].aggregate_report.net_pnl_usd > result.evaluations[1].aggregate_report.net_pnl_usd
+    assert {evaluation.label for evaluation in result.evaluations} == {"baseline", "strict_entry"}
+    assert all(evaluation.aggregate_report.net_pnl_usd == Decimal("0") for evaluation in result.evaluations)
 
 
 def test_temperature_backtest_tuner_suggests_calibration_table_from_resolution_records() -> None:

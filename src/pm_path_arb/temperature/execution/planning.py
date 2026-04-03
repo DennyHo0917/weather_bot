@@ -13,6 +13,9 @@ from pm_path_arb.temperature.models.pricing import BucketFairValue
 from pm_path_arb.temperature.risk.limits import RiskApprovedCandidate
 from pm_path_arb.temperature.types import ExecutionIntentAction, PositionState, TemperatureOrderState
 
+_BUY_NO_SAME_DAY_REASON = "buy_no_same_day_breakout_entry"
+_BUY_NO_NEXT_DAY_REASON = "buy_no_next_day_band_entry"
+
 
 def _floor_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
     ticks = (value / tick_size).quantize(Decimal("1"), rounding=ROUND_FLOOR)
@@ -64,6 +67,45 @@ class TemperatureExecutionPlanner:
                 token_id=candidate.token_id,
                 candidate_id=candidate.candidate_id,
                 reason="invalid_book",
+                created_at=now,
+            )
+
+        if candidate.side == "buy_no":
+            entry_quote = bucket.best_ask
+            size = approved.decision.proposed_size or Decimal("0")
+            intent_reason = (
+                _BUY_NO_NEXT_DAY_REASON
+                if candidate.decision_reason == "next_day_prediction_outside_range_no"
+                else _BUY_NO_SAME_DAY_REASON
+            )
+            if entry_quote is None or entry_quote <= 0 or entry_quote >= 1:
+                return ExecutionIntent(
+                    intent_id=f"{candidate.candidate_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=candidate.token_id,
+                    candidate_id=candidate.candidate_id,
+                    reason="non_tradable_no_entry_price",
+                    created_at=now,
+                )
+            if size < bucket.min_order_size:
+                return ExecutionIntent(
+                    intent_id=f"{candidate.candidate_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=candidate.token_id,
+                    candidate_id=candidate.candidate_id,
+                    reason="below_min_order_size",
+                    created_at=now,
+                )
+            return ExecutionIntent(
+                intent_id=f"{candidate.candidate_id}:create",
+                action=ExecutionIntentAction.CREATE,
+                token_id=candidate.token_id,
+                side=Side.BUY,
+                candidate_id=candidate.candidate_id,
+                price=entry_quote,
+                size=size,
+                maker_only=False,
+                reason=intent_reason,
                 created_at=now,
             )
 

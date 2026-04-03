@@ -36,6 +36,7 @@ def test_temperature_bucket_label_parser_supports_full_market_questions() -> Non
     exact = parser.parse("Will the highest temperature in London be 12°C on April 2?")
     open_low = parser.parse("Will the highest temperature in London be 8°C or below on April 2?")
     open_high = parser.parse("Will the highest temperature in London be 18°C or higher on April 2?")
+    bounded_f = parser.parse("Will the highest temperature in Los Angeles be between 72-73°F on April 3?")
 
     assert exact.bucket_shape is TemperatureBucketShape.EXACT
     assert exact.lower_bound_c == Decimal("12")
@@ -43,6 +44,12 @@ def test_temperature_bucket_label_parser_supports_full_market_questions() -> Non
     assert open_low.upper_bound_c == Decimal("8")
     assert open_high.bucket_shape is TemperatureBucketShape.OPEN_HIGH
     assert open_high.lower_bound_c == Decimal("18")
+    assert bounded_f.bucket_shape is TemperatureBucketShape.EXACT
+    assert bounded_f.reference_unit == "F"
+    assert bounded_f.lower_bound_ref == Decimal("72")
+    assert bounded_f.upper_bound_ref == Decimal("73")
+    assert bounded_f.lower_bound_c == Decimal("22")
+    assert bounded_f.upper_bound_c == Decimal("22")
 
 
 def test_temperature_market_eligibility_requires_multiple_visible_buckets() -> None:
@@ -137,6 +144,8 @@ def test_temperature_market_catalog_service_normalizes_gamma_event_payload() -> 
     assert event.resolution_source.url == "https://example.com/station"
     assert event.resolution_source.metadata["parse_status"] == "parsed"
     assert [bucket.token_id for bucket in event.buckets] == ["yes-token-1", "yes-token-2"]
+    assert event.buckets[0].no_token_id == "no-token-1"
+    assert event.buckets[0].no_best_ask == Decimal("0.79")
     assert snapshot.rejected_events == []
 
 

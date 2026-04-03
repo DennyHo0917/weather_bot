@@ -8,7 +8,7 @@ from pm_path_arb.temperature.config import TemperatureExecutionConfig
 from pm_path_arb.temperature.execution import PaperExecutionLedger, TemperatureExecutionPlanner
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.decisions import ExecutionIntent
-from pm_path_arb.temperature.models.markets import TemperatureMarketEvent
+from pm_path_arb.temperature.models.markets import TemperatureMarketEvent, build_tradable_bucket_map
 from pm_path_arb.temperature.models.pricing import BucketFairValue
 from pm_path_arb.temperature.types import ExecutionIntentAction
 
@@ -32,7 +32,7 @@ class TemperatureInventoryMaintenanceService:
         remaining_t1_cycles: int | None = None,
     ) -> TemperatureMaintenanceCycleResult:
         fair_values_by_token = {fair_value.token_id: fair_value for fair_value in fair_values}
-        buckets_by_token = {bucket.token_id: bucket for bucket in event.buckets}
+        buckets_by_token = build_tradable_bucket_map(event.buckets)
         event_token_ids = set(buckets_by_token)
 
         open_orders = [

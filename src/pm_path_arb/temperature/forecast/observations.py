@@ -19,6 +19,7 @@ _WUNDERGROUND_HOSTS = {"wunderground.com"}
 _WEATHER_GOV_HOSTS = {"weather.gov", "noaa.gov"}
 _PULLBACK_THRESHOLD_C = Decimal("0.2")
 _PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=12, minute=30)
+_NEW_HIGH_SIGNAL_MAX_AGE_MINUTES = 15
 
 
 class TemperatureOfficialObservationService:
@@ -108,12 +109,21 @@ class TemperatureOfficialObservationService:
         hourly_points.sort(key=lambda item: item.ts_utc)
         observed_high_c = max((point.temp_c for point in hourly_points), default=reference.high_c)
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
+        latest_observed_bucket_c = (
+            _round_temperature_bucket(latest_observed_temp_c)
+            if latest_observed_temp_c is not None
+            else None
+        )
         peak_point, pullback_point = _detect_first_pullback(
             hourly_points,
             timezone_name=request.timezone,
         )
         observed_high_bucket_c = (
             _round_temperature_bucket(observed_high_c) if observed_high_c is not None else None
+        )
+        previous_high_bucket_c, new_high_at = _detect_new_high_breakout(
+            hourly_points,
+            built_at=built_at,
         )
         minutes_since_peak = None
         if peak_point is not None:
@@ -132,9 +142,13 @@ class TemperatureOfficialObservationService:
             observed_high_c=observed_high_c,
             observed_high_bucket_c=observed_high_bucket_c,
             latest_observed_temp_c=latest_observed_temp_c,
+            latest_observed_bucket_c=latest_observed_bucket_c,
             peak_observed_at=None if peak_point is None else peak_point.ts_utc,
             first_pullback_seen=pullback_point is not None,
             first_pullback_at=None if pullback_point is None else pullback_point.ts_utc,
+            prior_observed_high_bucket_c=previous_high_bucket_c,
+            new_high_detected=new_high_at is not None,
+            new_high_at=new_high_at,
             minutes_since_peak=minutes_since_peak,
             observation_finalized=_observation_finalized(
                 request=request,
@@ -189,9 +203,18 @@ class TemperatureOfficialObservationService:
             _round_temperature_bucket(observed_high_c) if observed_high_c is not None else None
         )
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
+        latest_observed_bucket_c = (
+            _round_temperature_bucket(latest_observed_temp_c)
+            if latest_observed_temp_c is not None
+            else None
+        )
         peak_point, pullback_point = _detect_first_pullback(
             hourly_points,
             timezone_name=request.timezone,
+        )
+        previous_high_bucket_c, new_high_at = _detect_new_high_breakout(
+            hourly_points,
+            built_at=built_at,
         )
         minutes_since_peak = None
         if peak_point is not None:
@@ -209,9 +232,13 @@ class TemperatureOfficialObservationService:
             observed_high_c=observed_high_c,
             observed_high_bucket_c=observed_high_bucket_c,
             latest_observed_temp_c=latest_observed_temp_c,
+            latest_observed_bucket_c=latest_observed_bucket_c,
             peak_observed_at=None if peak_point is None else peak_point.ts_utc,
             first_pullback_seen=pullback_point is not None,
             first_pullback_at=None if pullback_point is None else pullback_point.ts_utc,
+            prior_observed_high_bucket_c=previous_high_bucket_c,
+            new_high_detected=new_high_at is not None,
+            new_high_at=new_high_at,
             minutes_since_peak=minutes_since_peak,
             observation_finalized=_observation_finalized(
                 request=request,
@@ -361,6 +388,28 @@ def _detect_first_pullback(hourly_points, *, timezone_name: str):
 
 def _round_temperature_bucket(value: Decimal) -> int:
     return int(value.to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def _detect_new_high_breakout(
+    hourly_points,
+    *,
+    built_at: datetime,
+) -> tuple[int | None, datetime | None]:
+    if len(hourly_points) < 2:
+        return None, None
+    latest_point = hourly_points[-1]
+    prior_points = hourly_points[:-1]
+    prior_high_c = max((point.temp_c for point in prior_points), default=None)
+    if prior_high_c is None:
+        return None, None
+    latest_bucket = _round_temperature_bucket(latest_point.temp_c)
+    prior_bucket = _round_temperature_bucket(prior_high_c)
+    age_minutes = max(0, int((built_at - latest_point.ts_utc).total_seconds() // 60))
+    if latest_bucket <= prior_bucket:
+        return None, None
+    if age_minutes > _NEW_HIGH_SIGNAL_MAX_AGE_MINUTES:
+        return None, None
+    return prior_bucket, latest_point.ts_utc
 
 
 def _observation_finalized(

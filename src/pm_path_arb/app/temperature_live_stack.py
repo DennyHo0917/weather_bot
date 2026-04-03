@@ -207,6 +207,7 @@ def build_temperature_live_stack(
         city_resolution_service=city_resolution_service,
         catalog_service=catalog_service,
         session_service=session_service,
+        logger=context.logger,
     )
     return TemperatureLiveStack(
         strategy_config=strategy_config,

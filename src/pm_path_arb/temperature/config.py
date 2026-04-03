@@ -103,6 +103,8 @@ class TemperatureAlphaConfig(TemperatureBaseConfig):
 class TemperatureExecutionConfig(TemperatureBaseConfig):
     t1_seconds: int = 180
     max_quote_age_seconds: int = 900
+    buy_no: bool = False
+    buy_no_max_entry_price: Decimal = Decimal("0.95")
     maker_tick_improvement: int = 1
     entry_buffer_ticks: int = 0
     exit_buffer_ticks: int = 1
@@ -120,10 +122,13 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
             raise ConfigurationError("max_quote_age_seconds must be greater than t1_seconds")
         if self.min_quote_lifetime_seconds > self.t1_seconds:
             raise ConfigurationError("min_quote_lifetime_seconds must be <= t1_seconds")
+        if not Decimal("0") < self.buy_no_max_entry_price < Decimal("1"):
+            raise ConfigurationError("buy_no_max_entry_price must be between 0 and 1")
         return self
 
 
 class TemperatureRiskConfig(TemperatureBaseConfig):
+    order_shares: Decimal | None = None
     max_order_notional_usd: Decimal = Decimal("20")
     max_bucket_notional_usd: Decimal = Decimal("40")
     max_event_notional_usd: Decimal = Decimal("60")
@@ -136,6 +141,8 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
 
     @model_validator(mode="after")
     def validate_caps(self) -> Self:
+        if self.order_shares is not None and self.order_shares <= 0:
+            raise ConfigurationError("order_shares must be > 0 when configured")
         if self.max_order_notional_usd > self.max_bucket_notional_usd:
             raise ConfigurationError("max_order_notional_usd cannot exceed max_bucket_notional_usd")
         if self.max_bucket_notional_usd > self.max_event_notional_usd:
@@ -206,6 +213,8 @@ def load_temperature_strategy_config(
         execution=TemperatureExecutionConfig(
             t1_seconds=settings.polymarket_temperature_t1_seconds,
             max_quote_age_seconds=settings.polymarket_temperature_max_quote_age_seconds,
+            buy_no=settings.polymarket_temperature_buy_no,
+            buy_no_max_entry_price=settings.polymarket_temperature_buy_no_max_entry_price,
             maker_tick_improvement=settings.polymarket_temperature_maker_tick_improvement,
             entry_buffer_ticks=settings.polymarket_temperature_entry_buffer_ticks,
             exit_buffer_ticks=settings.polymarket_temperature_exit_buffer_ticks,
@@ -216,6 +225,7 @@ def load_temperature_strategy_config(
             max_unfilled_churn_per_event=settings.polymarket_temperature_max_unfilled_churn_per_event,
         ),
         risk=TemperatureRiskConfig(
+            order_shares=settings.polymarket_temperature_order_shares,
             max_order_notional_usd=settings.polymarket_temperature_max_order_notional_usd,
             max_bucket_notional_usd=settings.polymarket_temperature_max_bucket_notional_usd,
             max_event_notional_usd=settings.polymarket_temperature_max_event_notional_usd,

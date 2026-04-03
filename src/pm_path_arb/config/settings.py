@@ -137,6 +137,9 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_local_start_time: str = "07:00"
     polymarket_temperature_t1_seconds: int = 180
     polymarket_temperature_max_quote_age_seconds: int = 900
+    polymarket_temperature_buy_no: bool = False
+    polymarket_temperature_buy_no_max_entry_price: Decimal = Decimal("0.95")
+    polymarket_temperature_order_shares: Decimal | None = None
     polymarket_temperature_forecast_providers: str = "open_meteo,noaa_gfs,icon"
     polymarket_temperature_forecast_min_quorum: int = 3
     polymarket_temperature_forecast_soft_staleness_minutes: int = 90

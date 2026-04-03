@@ -36,6 +36,7 @@ _STATION_ALIGNED_MODES = {
     "station_coordinates_aligned",
     "official_station_aligned",
 }
+_NEXT_DAY_BAND_NO_REASON = "next_day_prediction_outside_range_no"
 
 
 def _bucket_width(bucket: TemperatureBucketMarket) -> int:
@@ -69,6 +70,10 @@ def _has_station_aligned_provider(forecast_snapshot: ForecastSnapshot) -> bool:
 
 def _is_same_local_day(*, event: TemperatureMarketEvent, now: datetime) -> bool:
     return now.astimezone(ZoneInfo(event.timezone)).date() == event.target_date
+
+
+def _is_next_day_band_no_candidate(candidate: TradeCandidate) -> bool:
+    return candidate.side == "buy_no" and candidate.decision_reason == _NEXT_DAY_BAND_NO_REASON
 
 
 class TemperatureCandidateSelector:
@@ -210,10 +215,15 @@ class TemperatureRiskPolicyService:
                 )
             return batch
 
+        remaining_candidates = list(candidates)
         if _requires_station_alignment(candidates) and not _has_station_aligned_provider(
             forecast_snapshot
         ):
-            for envelope in candidates:
+            aligned_exempt: list[CandidateEnvelope] = []
+            for envelope in remaining_candidates:
+                if envelope.candidate.side == "buy_no":
+                    aligned_exempt.append(envelope)
+                    continue
                 batch.rejected.append(
                     RiskDecision(
                         candidate_id=envelope.candidate.candidate_id,
@@ -227,12 +237,14 @@ class TemperatureRiskPolicyService:
                         decided_at=now,
                     )
                 )
-            return batch
+            remaining_candidates = aligned_exempt
+            if not remaining_candidates:
+                return batch
 
-        if candidates and _is_same_local_day(event=candidates[0].event, now=now):
+        if remaining_candidates and _is_same_local_day(event=remaining_candidates[0].event, now=now):
             observation = forecast_snapshot.official_observation
             if observation is None or observation.status != "success":
-                for envelope in candidates:
+                for envelope in remaining_candidates:
                     batch.rejected.append(
                         RiskDecision(
                             candidate_id=envelope.candidate.candidate_id,
@@ -245,10 +257,10 @@ class TemperatureRiskPolicyService:
                             ),
                             decided_at=now,
                         )
-                    )
+                )
                 return batch
 
-        for envelope in candidates:
+        for envelope in remaining_candidates:
             decision = self._evaluate_one(
                 envelope=envelope,
                 exposure=exposure,
@@ -314,7 +326,10 @@ class TemperatureRiskPolicyService:
                 details="token already has open inventory or resting order",
                 decided_at=now,
             )
-        if exposure.event_bucket_count(event.market_event_id) >= risk.max_buckets_per_event:
+        if (
+            exposure.event_bucket_count(event.market_event_id) >= risk.max_buckets_per_event
+            and not _is_next_day_band_no_candidate(candidate)
+        ):
             return RiskDecision(
                 candidate_id=candidate.candidate_id,
                 token_id=candidate.token_id,
@@ -371,8 +386,23 @@ class TemperatureRiskPolicyService:
                 decided_at=now,
             )
 
-        size = (allowed_notional / expected_price).quantize(Decimal("1.000000"), rounding=ROUND_FLOOR)
+        if risk.order_shares is not None:
+            size = risk.order_shares.quantize(Decimal("1.000000"))
+        else:
+            size = (allowed_notional / expected_price).quantize(
+                Decimal("1.000000"),
+                rounding=ROUND_FLOOR,
+            )
         reserved_notional = size * expected_price
+        if reserved_notional > allowed_notional:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="order_shares_exceeds_capacity",
+                details="configured order_shares exceeds remaining notional capacity",
+                decided_at=now,
+            )
         if size < bucket.min_order_size or reserved_notional <= 0:
             return RiskDecision(
                 candidate_id=candidate.candidate_id,

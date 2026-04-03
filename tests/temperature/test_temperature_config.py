@@ -13,6 +13,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="Shanghai, London, Shanghai",
         polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_no=False,
     )
 
     config = load_temperature_strategy_config(env_settings=settings)
@@ -27,6 +28,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.alpha.min_feature_coverage == Decimal("0.80")
     assert config.pricing.entry_ev_threshold == Decimal("0.04")
     assert config.execution.t1_seconds == 180
+    assert config.execution.buy_no is False
     assert config.risk.max_global_notional_usd == Decimal("120")
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER
 
@@ -79,6 +81,17 @@ def test_load_temperature_strategy_config_uses_alpha_manifest_path() -> None:
     assert config.alpha.enabled is True
     assert config.alpha.manifest_json is not None
     assert config.alpha.manifest_json.name == "model_manifest.json"
+
+
+def test_load_temperature_strategy_config_reads_buy_no_toggle() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_no=True,
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.execution.buy_no is True
 
 
 def test_load_temperature_strategy_config_validates_quorum() -> None:

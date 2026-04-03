@@ -10,6 +10,7 @@ from pm_path_arb.temperature.config import (
 )
 from pm_path_arb.temperature.models import (
     ForecastSnapshot,
+    OfficialObservationSnapshot,
     ProviderForecast,
     ResolutionSource,
     TemperatureBucketMarket,
@@ -270,3 +271,496 @@ def test_temperature_entry_cycle_uses_corrected_distribution_when_alpha_is_activ
     assert result.alpha_result.corrected_distribution.probabilities_by_temp_c != distribution.probabilities_by_temp_c
     fair_value_by_token = {fair_value.token_id: fair_value for fair_value in result.fair_values}
     assert fair_value_by_token["token-20"].bucket_probability > Decimal("0.25")
+
+
+def test_temperature_entry_cycle_builds_buy_no_candidate_after_official_new_high() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-buy-no",
+        city_key="taipei",
+        display_name="Taipei",
+        timezone="Asia/Taipei",
+        target_date=date(2026, 4, 2),
+        event_id="evt-buy-no",
+        event_slug="evt-buy-no",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="weather.gov",
+            timezone="Asia/Taipei",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="RCTP",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-15",
+                token_id="yes-token-15",
+                yes_token_id="yes-token-15",
+                no_token_id="no-token-15",
+                condition_id="condition-15",
+                raw_label="15C",
+                bucket_label="15C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("15"),
+                upper_bound_c=Decimal("15"),
+                best_bid=Decimal("0.68"),
+                best_ask=Decimal("0.70"),
+                no_best_bid=Decimal("0.30"),
+                no_best_ask=Decimal("0.32"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-16",
+                token_id="yes-token-16",
+                yes_token_id="yes-token-16",
+                no_token_id="no-token-16",
+                condition_id="condition-16",
+                raw_label="16C",
+                bucket_label="16C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("16"),
+                upper_bound_c=Decimal("16"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.24"),
+                no_best_bid=Decimal("0.76"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-buy-no",
+        city_key="taipei",
+        target_date=date(2026, 4, 2),
+        probabilities_by_temp_c={15: Decimal("0.05"), 16: Decimal("0.95")},
+        support_min_c=15,
+        support_max_c=16,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-buy-no",
+        city_key="taipei",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-buy-no",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("16"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-buy-no",
+            source_name="weather.gov",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            status="success",
+            observed_high_c=Decimal("16"),
+            observed_high_bucket_c=16,
+            latest_observed_temp_c=Decimal("16"),
+            latest_observed_bucket_c=16,
+            prior_observed_high_bucket_c=15,
+            new_high_detected=True,
+            new_high_at=now,
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert any(candidate.side == "buy_no" for candidate in result.planned_candidates)
+    assert any(intent.token_id == "no-token-15" for intent in result.execution_intents)
+    assert any(score.token_id == "no-token-15" for score in result.scored_opportunities)
+
+
+def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 6, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-next-day-no",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 3),
+        event_id="evt-next-day-no",
+        event_slug="evt-next-day-no",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="EGLC",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{temp_c}",
+                token_id=f"yes-token-{temp_c}",
+                yes_token_id=f"yes-token-{temp_c}",
+                no_token_id=f"no-token-{temp_c}",
+                condition_id=f"condition-{temp_c}",
+                raw_label=f"{temp_c}C",
+                bucket_label=f"{temp_c}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(temp_c),
+                upper_bound_c=Decimal(temp_c),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for temp_c in (12, 13, 14, 15, 16, 17, 18, 19)
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-next-day-no",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        probabilities_by_temp_c={
+            14: Decimal("0.10"),
+            15: Decimal("0.22"),
+            16: Decimal("0.36"),
+            17: Decimal("0.20"),
+            18: Decimal("0.08"),
+            19: Decimal("0.04"),
+        },
+        support_min_c=14,
+        support_max_c=19,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-next-day-no",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-next-day-no",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("16"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=2,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
+    assert {"no-token-12", "no-token-13", "no-token-19"} <= planned_token_ids
+    assert "no-token-14" not in planned_token_ids
+    assert "no-token-16" not in planned_token_ids
+    assert "no-token-18" not in planned_token_ids
+
+
+def test_temperature_entry_cycle_respects_configured_buy_no_max_entry_price() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-next-day-no-cap",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 3),
+        event_id="evt-next-day-no-cap",
+        event_slug="evt-next-day-no-cap",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="EGLC",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-12",
+                token_id="yes-token-12",
+                yes_token_id="yes-token-12",
+                no_token_id="no-token-12",
+                condition_id="condition-12",
+                raw_label="12C",
+                bucket_label="12C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("12"),
+                upper_bound_c=Decimal("12"),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.93"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-next-day-no-cap",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        probabilities_by_temp_c={16: Decimal("1.0")},
+        support_min_c=16,
+        support_max_c=16,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-next-day-no-cap",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-next-day-no-cap",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("16"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_max_entry_price=Decimal("0.94")),
+        risk=TemperatureRiskConfig(
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert result.planned_candidates == []
+
+
+def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates_for_fahrenheit_market() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-next-day-no-f",
+        city_key="los-angeles",
+        display_name="Los Angeles",
+        timezone="America/Los_Angeles",
+        target_date=date(2026, 4, 3),
+        event_id="evt-next-day-no-f",
+        event_slug="evt-next-day-no-f",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Los_Angeles",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KLAX",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-66-67",
+                token_id="yes-token-66-67",
+                yes_token_id="yes-token-66-67",
+                no_token_id="no-token-66-67",
+                condition_id="condition-66-67",
+                raw_label="Will the highest temperature in Los Angeles be between 66-67°F on April 3?",
+                bucket_label="18C to 19C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("66"),
+                upper_bound_ref=Decimal("67"),
+                lower_bound_c=Decimal("18"),
+                upper_bound_c=Decimal("19"),
+                best_bid=Decimal("0.02"),
+                best_ask=Decimal("0.03"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-72-73",
+                token_id="yes-token-72-73",
+                yes_token_id="yes-token-72-73",
+                no_token_id="no-token-72-73",
+                condition_id="condition-72-73",
+                raw_label="Will the highest temperature in Los Angeles be between 72-73°F on April 3?",
+                bucket_label="22C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                reference_unit="F",
+                lower_bound_ref=Decimal("72"),
+                upper_bound_ref=Decimal("73"),
+                lower_bound_c=Decimal("22"),
+                upper_bound_c=Decimal("22"),
+                best_bid=Decimal("0.25"),
+                best_ask=Decimal("0.28"),
+                no_best_bid=Decimal("0.72"),
+                no_best_ask=Decimal("0.74"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-74-75",
+                token_id="yes-token-74-75",
+                yes_token_id="yes-token-74-75",
+                no_token_id="no-token-74-75",
+                condition_id="condition-74-75",
+                raw_label="Will the highest temperature in Los Angeles be between 74-75°F on April 3?",
+                bucket_label="23C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                reference_unit="F",
+                lower_bound_ref=Decimal("74"),
+                upper_bound_ref=Decimal("75"),
+                lower_bound_c=Decimal("23"),
+                upper_bound_c=Decimal("23"),
+                best_bid=Decimal("0.30"),
+                best_ask=Decimal("0.32"),
+                no_best_bid=Decimal("0.68"),
+                no_best_ask=Decimal("0.70"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-76-77",
+                token_id="yes-token-76-77",
+                yes_token_id="yes-token-76-77",
+                no_token_id="no-token-76-77",
+                condition_id="condition-76-77",
+                raw_label="Will the highest temperature in Los Angeles be between 76-77°F on April 3?",
+                bucket_label="24C to 25C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("76"),
+                upper_bound_ref=Decimal("77"),
+                lower_bound_c=Decimal("24"),
+                upper_bound_c=Decimal("25"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.22"),
+                no_best_bid=Decimal("0.78"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-next-day-no-f",
+        city_key="los-angeles",
+        target_date=date(2026, 4, 3),
+        probabilities_by_temp_c={
+            21: Decimal("0.10"),
+            22: Decimal("0.35"),
+            23: Decimal("0.30"),
+            24: Decimal("0.15"),
+            25: Decimal("0.10"),
+        },
+        support_min_c=21,
+        support_max_c=25,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-next-day-no-f",
+        city_key="los-angeles",
+        target_date=date(2026, 4, 3),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-next-day-no-f",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("22"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
+    assert "no-token-66-67" in planned_token_ids
+    assert "no-token-72-73" not in planned_token_ids
+    assert "no-token-74-75" not in planned_token_ids

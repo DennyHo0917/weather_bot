@@ -331,25 +331,36 @@ class TemperatureMarketCatalogService:
             except ConfigurationError:
                 continue
 
-            token_id = self._resolve_yes_token_id(market_payload)
-            if token_id is None:
+            yes_token_id, no_token_id = self._resolve_binary_token_ids(market_payload)
+            if yes_token_id is None:
                 continue
+            best_bid = _parse_optional_decimal(market_payload.get("bestBid"))
+            best_ask = _parse_optional_decimal(market_payload.get("bestAsk"))
             normalized_buckets.append(
                 TemperatureBucketMarket(
                     bucket_market_id=str(
                         market_payload.get("id")
                         or market_payload.get("conditionId")
-                        or f"{event_id}:{token_id}"
+                        or f"{event_id}:{yes_token_id}"
                     ),
-                    token_id=token_id,
-                    condition_id=str(market_payload.get("conditionId") or market_payload.get("id") or token_id),
+                    token_id=yes_token_id,
+                    yes_token_id=yes_token_id,
+                    no_token_id=no_token_id,
+                    condition_id=str(
+                        market_payload.get("conditionId") or market_payload.get("id") or yes_token_id
+                    ),
                     raw_label=parsed.raw_label,
                     bucket_label=parsed.normalized_label,
                     bucket_shape=parsed.bucket_shape,
+                    reference_unit=parsed.reference_unit,
+                    lower_bound_ref=parsed.lower_bound_ref,
+                    upper_bound_ref=parsed.upper_bound_ref,
                     lower_bound_c=parsed.lower_bound_c,
                     upper_bound_c=parsed.upper_bound_c,
-                    best_bid=_parse_optional_decimal(market_payload.get("bestBid")),
-                    best_ask=_parse_optional_decimal(market_payload.get("bestAsk")),
+                    best_bid=best_bid,
+                    best_ask=best_ask,
+                    no_best_bid=_derive_no_best_bid(best_ask),
+                    no_best_ask=_derive_no_best_ask(best_bid),
                     tick_size=parse_decimal(market_payload.get("tickSize"), "0.01"),
                     min_order_size=parse_decimal(market_payload.get("minOrderSize"), "1"),
                     active=bool(market_payload.get("active", True)),
@@ -385,17 +396,23 @@ class TemperatureMarketCatalogService:
         )
 
     @staticmethod
-    def _resolve_yes_token_id(market_payload: dict[str, Any]) -> str | None:
+    def _resolve_binary_token_ids(market_payload: dict[str, Any]) -> tuple[str | None, str | None]:
         token_ids = [str(item) for item in parse_json_list_field(market_payload.get("clobTokenIds"))]
         outcomes = [str(item).strip().lower() for item in parse_json_list_field(market_payload.get("outcomes"))]
         if not token_ids:
-            return None
+            return None, None
         if not outcomes:
-            return token_ids[0]
+            return token_ids[0], token_ids[1] if len(token_ids) > 1 else None
+        yes_token_id = None
+        no_token_id = None
         for idx, outcome in enumerate(outcomes):
-            if outcome == "yes" and idx < len(token_ids):
-                return token_ids[idx]
-        return token_ids[0]
+            if idx >= len(token_ids):
+                continue
+            if outcome == "yes":
+                yes_token_id = token_ids[idx]
+            elif outcome == "no":
+                no_token_id = token_ids[idx]
+        return yes_token_id or token_ids[0], no_token_id
 
     @staticmethod
     def _infer_target_date(event_payload: dict[str, Any], timezone_name: str) -> date:
@@ -447,6 +464,24 @@ def _parse_optional_decimal(value: Any) -> Any:
     if value in (None, ""):
         return None
     return parse_decimal(value)
+
+
+def _derive_no_best_bid(best_ask: Any) -> Any:
+    if best_ask is None:
+        return None
+    derived = parse_decimal("1") - best_ask
+    if derived <= 0 or derived >= 1:
+        return None
+    return derived
+
+
+def _derive_no_best_ask(best_bid: Any) -> Any:
+    if best_bid is None:
+        return None
+    derived = parse_decimal("1") - best_bid
+    if derived <= 0 or derived >= 1:
+        return None
+    return derived
 
 
 def _clean_city_name(value: str) -> str | None:

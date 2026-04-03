@@ -125,6 +125,115 @@ def _approved_candidate(bucket: TemperatureBucketMarket, fair_value: BucketFairV
     return RiskApprovedCandidate(envelope=envelope, decision=decision)
 
 
+def _approved_buy_no_candidate() -> RiskApprovedCandidate:
+    bucket = TemperatureBucketMarket(
+        bucket_market_id="bucket-15",
+        token_id="yes-token-15",
+        yes_token_id="yes-token-15",
+        no_token_id="no-token-15",
+        condition_id="condition-15",
+        raw_label="15C",
+        bucket_label="15C",
+        bucket_shape=TemperatureBucketShape.EXACT,
+        lower_bound_c=Decimal("15"),
+        upper_bound_c=Decimal("15"),
+        best_bid=Decimal("0.68"),
+        best_ask=Decimal("0.70"),
+        no_best_bid=Decimal("0.30"),
+        no_best_ask=Decimal("0.32"),
+        tick_size=Decimal("0.01"),
+        min_order_size=Decimal("1"),
+    ).as_no_bucket()
+    assert bucket is not None
+    event = _event(
+        TemperatureBucketMarket(
+            bucket_market_id="bucket-15",
+            token_id="yes-token-15",
+            yes_token_id="yes-token-15",
+            no_token_id="no-token-15",
+            condition_id="condition-15",
+            raw_label="15C",
+            bucket_label="15C",
+            bucket_shape=TemperatureBucketShape.EXACT,
+            lower_bound_c=Decimal("15"),
+            upper_bound_c=Decimal("15"),
+            best_bid=Decimal("0.68"),
+            best_ask=Decimal("0.70"),
+            no_best_bid=Decimal("0.30"),
+            no_best_ask=Decimal("0.32"),
+            tick_size=Decimal("0.01"),
+            min_order_size=Decimal("1"),
+        )
+    )
+    fair_value = BucketFairValue(
+        pricing_id="pricing-buy-no",
+        token_id="no-token-15",
+        bucket_probability=Decimal("1"),
+        fair_value=Decimal("1"),
+        entry_price_target=Decimal("0.32"),
+        exit_price_target=Decimal("0.98"),
+        ev_net_entry=Decimal("0.67"),
+        ev_net_exit=Decimal("1"),
+        explanation=PricingExplanation(
+            provider_ids=[],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0"),
+            stale_penalty=Decimal("0"),
+            formula_version="buy_no_breakout_v1",
+            entry_price_assumption=Decimal("0.32"),
+            exit_price_assumption=Decimal("0.99"),
+        ),
+    )
+    candidate = TradeCandidate(
+        candidate_id="cand-buy-no",
+        city_key=event.city_key,
+        target_date=event.target_date,
+        token_id="no-token-15",
+        side="buy_no",
+        fair_value=Decimal("1"),
+        market_price=Decimal("0.32"),
+        edge=Decimal("0.68"),
+        ev_net=Decimal("0.67"),
+        forecast_snapshot_id="forecast-1",
+        risk_status=CandidateRiskStatus.APPROVED,
+        state=CandidateState.RISK_APPROVED,
+        decision_reason="official_new_high_invalidated_lower_exact_bucket",
+    )
+    envelope = CandidateEnvelope(
+        candidate=candidate,
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.32"),
+    )
+    decision = RiskDecision(
+        candidate_id=candidate.candidate_id,
+        token_id=candidate.token_id,
+        approved=True,
+        reason="risk_approved",
+        proposed_price=Decimal("0.32"),
+        proposed_size=Decimal("30"),
+        reserved_notional_usd=Decimal("9.60"),
+        decided_at=datetime.now(UTC),
+    )
+    return RiskApprovedCandidate(envelope=envelope, decision=decision)
+
+
+def _approved_next_day_buy_no_candidate() -> RiskApprovedCandidate:
+    approved = _approved_buy_no_candidate()
+    candidate = approved.envelope.candidate.model_copy(
+        update={
+            "candidate_id": "cand-next-day-buy-no",
+            "decision_reason": "next_day_prediction_outside_range_no",
+        }
+    )
+    envelope = approved.envelope.model_copy(update={"candidate": candidate})
+    decision = approved.decision.model_copy(update={"candidate_id": candidate.candidate_id})
+    return RiskApprovedCandidate(envelope=envelope, decision=decision)
+
+
 def _resting_order(*, created_at: datetime, price: str = "0.21", repricing_count: int = 0) -> TemperatureOrder:
     return TemperatureOrder(
         order_id="order-1",
@@ -156,6 +265,42 @@ def test_build_entry_intent_creates_passive_quote() -> None:
     assert intent.size == Decimal("50")
     assert intent.side is Side.BUY
     assert intent.candidate_id == "cand-1"
+
+
+def test_build_entry_intent_crosses_no_ask_for_buy_no_breakout() -> None:
+    planner = TemperatureExecutionPlanner()
+    approved = _approved_buy_no_candidate()
+
+    intent = planner.build_entry_intent(
+        approved=approved,
+        execution=TemperatureExecutionConfig(buy_no=True),
+        now=datetime.now(UTC),
+    )
+
+    assert intent.action is ExecutionIntentAction.CREATE
+    assert intent.token_id == "no-token-15"
+    assert intent.price == Decimal("0.32")
+    assert intent.side is Side.BUY
+    assert intent.maker_only is False
+    assert intent.reason == "buy_no_same_day_breakout_entry"
+
+
+def test_build_entry_intent_uses_distinct_reason_for_next_day_buy_no() -> None:
+    planner = TemperatureExecutionPlanner()
+    approved = _approved_next_day_buy_no_candidate()
+
+    intent = planner.build_entry_intent(
+        approved=approved,
+        execution=TemperatureExecutionConfig(buy_no=True),
+        now=datetime.now(UTC),
+    )
+
+    assert intent.action is ExecutionIntentAction.CREATE
+    assert intent.token_id == "no-token-15"
+    assert intent.price == Decimal("0.32")
+    assert intent.side is Side.BUY
+    assert intent.maker_only is False
+    assert intent.reason == "buy_no_next_day_band_entry"
 
 
 def test_build_entry_intent_holds_when_event_is_locked_or_book_invalid() -> None:

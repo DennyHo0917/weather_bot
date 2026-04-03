@@ -10,6 +10,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
     TemperaturePaperCycleReport,
     TemperaturePaperDaemonConfig,
     TemperaturePaperDaemonService,
+    TemperatureIntentLogRow,
 )
 from pm_path_arb.common.errors import CycleStopRequestedError
 from pm_path_arb.config.settings import EnvSettings
@@ -55,7 +56,46 @@ class _FakeRunner:
             eligible_event_count=2,
             rejected_event_count=1,
             session_run_id="temperature-daemon-1",
+            intent_rows=[],
             warnings=[],
+        )
+
+
+class _FakeLogger:
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def info(self, message: str, *args) -> None:
+        self.messages.append(message % args if args else message)
+
+    def error(self, message: str, *args) -> None:
+        self.messages.append(message % args if args else message)
+
+
+class _IntentRunner(_FakeRunner):
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        report = super().run_cycle(cycle_number)
+        return report.model_copy(
+            update={
+                "intent_rows": [
+                    TemperatureIntentLogRow(
+                        market_name="London 2026-04-03",
+                        local_time="2026-04-03 09:00",
+                        direction="买YES",
+                        bucket_label="18°C",
+                        price="0.41",
+                        shares="10",
+                    ),
+                    TemperatureIntentLogRow(
+                        market_name="Shanghai 2026-04-04",
+                        local_time="2026-04-03 15:00",
+                        direction="买NO",
+                        bucket_label="24°C+",
+                        price="0.92",
+                        shares="10",
+                    ),
+                ]
+            }
         )
 
 
@@ -162,6 +202,21 @@ def test_temperature_paper_daemon_writes_report_and_heartbeat_files(tmp_path) ->
     assert persisted["cycle_count"] == 1
     assert heartbeat["phase"] == "stopped"
     assert heartbeat["last_cycle"]["eligible_event_count"] == 2
+
+
+def test_temperature_paper_daemon_logs_intent_table() -> None:
+    logger = _FakeLogger()
+    daemon = TemperaturePaperDaemonService(cycle_runner=_IntentRunner(), logger=logger)
+
+    daemon.run(max_cycles=1)
+
+    intent_log = next(message for message in logger.messages if "本轮下单意图" in message)
+    assert "市场名称" in intent_log
+    assert "+----------------" in intent_log
+    assert "London 2026-04-03" in intent_log
+    assert "买YES" in intent_log
+    assert "Shanghai 2026-04-04" in intent_log
+    assert "买NO" in intent_log
 
 
 def test_temperature_paper_daemon_can_stop_mid_cycle_without_force_kill() -> None:

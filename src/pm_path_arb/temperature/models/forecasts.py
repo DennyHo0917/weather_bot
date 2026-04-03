@@ -34,9 +34,13 @@ class OfficialObservationSnapshot(TemperatureBaseModel):
     observed_high_c: Decimal | None = None
     observed_high_bucket_c: int | None = None
     latest_observed_temp_c: Decimal | None = None
+    latest_observed_bucket_c: int | None = None
     peak_observed_at: datetime | None = None
     first_pullback_seen: bool = False
     first_pullback_at: datetime | None = None
+    prior_observed_high_bucket_c: int | None = None
+    new_high_detected: bool = False
+    new_high_at: datetime | None = None
     minutes_since_peak: int | None = None
     observation_finalized: bool = False
     hourly_points: list[HourlyTemperaturePoint] = Field(default_factory=list)

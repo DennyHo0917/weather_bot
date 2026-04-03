@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
@@ -204,13 +205,20 @@ class TemperaturePaperSessionService:
             steps.append(
                 TemperaturePaperSessionStep(
                     at=step_at,
-                    cycle_inputs=self._forecast_cycle_builder.build_cycle_inputs(
-                        events=events,
-                        cities_by_key=cities_by_key,
-                        forecast=strategy_config.forecast,
-                        now=step_at,
-                        remaining_t1_cycles_by_event=step_remaining_cycles,
-                    ),
+                    cycle_inputs=[
+                        self._annotate_cycle_input_strategy(
+                            cycle_input=cycle_input,
+                            strategy_config=strategy_config,
+                            now=step_at,
+                        )
+                        for cycle_input in self._forecast_cycle_builder.build_cycle_inputs(
+                            events=events,
+                            cities_by_key=cities_by_key,
+                            forecast=strategy_config.forecast,
+                            now=step_at,
+                            remaining_t1_cycles_by_event=step_remaining_cycles,
+                        )
+                    ],
                 )
             )
 
@@ -260,8 +268,16 @@ class TemperaturePaperSessionService:
         )
         step_results: list[TemperaturePaperBatchResult] = []
         for step in ordered_steps:
+            effective_cycle_inputs = [
+                self._annotate_cycle_input_strategy(
+                    cycle_input=cycle_input,
+                    strategy_config=strategy_config,
+                    now=step.at,
+                )
+                for cycle_input in step.cycle_inputs
+            ]
             selected_cycle_inputs, _selected_scores = self._top_k_selection_service.filter_cycle_inputs(
-                cycle_inputs=step.cycle_inputs,
+                cycle_inputs=effective_cycle_inputs,
                 top_k=strategy_config.universe.global_top_k_buckets,
                 exposure=working_exposure,
                 kill_switch=TemperatureKillSwitchState(),
@@ -310,4 +326,22 @@ class TemperaturePaperSessionService:
             batch_result=final_batch_result,
             step_results=step_results,
             replay_dataset_path=replay_dataset_path,
+        )
+
+    @staticmethod
+    def _annotate_cycle_input_strategy(
+        *,
+        cycle_input: TemperaturePaperCycleInput,
+        strategy_config: TemperatureStrategyConfig,
+        now: datetime,
+    ) -> TemperaturePaperCycleInput:
+        local_today = now.astimezone(ZoneInfo(cycle_input.event.timezone)).date()
+        days_ahead = (cycle_input.event.target_date - local_today).days
+        allow_buy_yes = 0 <= days_ahead <= strategy_config.universe.max_days_ahead
+        allow_buy_no = strategy_config.execution.buy_no and days_ahead in {0, 1}
+        return cycle_input.model_copy(
+            update={
+                "allow_buy_yes": allow_buy_yes,
+                "allow_buy_no": allow_buy_no,
+            }
         )

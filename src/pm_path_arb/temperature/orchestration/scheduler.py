@@ -27,6 +27,7 @@ from pm_path_arb.temperature.models import (
     TemperatureRun,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
+from pm_path_arb.temperature.models.markets import build_tradable_bucket_map
 from pm_path_arb.temperature.orchestration.maintenance import (
     TemperatureInventoryMaintenanceService,
     TemperatureMaintenanceCycleResult,
@@ -47,6 +48,8 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     distribution: TemperatureDistribution
     forecast_snapshot: ForecastSnapshot
     city_profile: TemperatureCityProfile | None = None
+    allow_buy_yes: bool = True
+    allow_buy_no: bool = True
     allowed_token_ids: tuple[str, ...] | None = None
     remaining_t1_cycles: int | None = None
     fee_rate_bps: Decimal = Decimal("0")
@@ -121,8 +124,10 @@ class TemperaturePaperScheduler:
                 distribution=cycle_input.distribution,
                 forecast_snapshot=cycle_input.forecast_snapshot,
                 city_profile=cycle_input.city_profile,
+                allow_buy_yes=cycle_input.allow_buy_yes,
+                allow_buy_no=cycle_input.allow_buy_no,
                 allowed_token_ids=cycle_input.allowed_token_ids,
-                exposure=working_exposure,
+                exposure=working_exposure.model_copy(deep=True),
                 kill_switch=kill_switch,
                 alpha=alpha,
                 pricing=pricing,
@@ -142,13 +147,22 @@ class TemperaturePaperScheduler:
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
             )
             execution_result = None
+            approved_side_by_candidate_id = {
+                approved.envelope.candidate.candidate_id: approved.envelope.candidate.side
+                for approved in cycle_result.risk_batch.approved
+            }
+            executable_entry_intents = [
+                intent
+                for intent in cycle_result.execution_intents
+                if approved_side_by_candidate_id.get(intent.candidate_id or "") == "buy_no"
+            ]
             combined_intents: list[ExecutionIntent] = (
-                list(maintenance_result.execution_intents) + list(cycle_result.execution_intents)
+                list(maintenance_result.execution_intents) + executable_entry_intents
             )
             if self._execution_backend is not None and combined_intents:
                 execution_result = self._execution_backend.execute_batch(
                     intents=combined_intents,
-                    buckets_by_token={bucket.token_id: bucket for bucket in cycle_input.event.buckets},
+                    buckets_by_token=build_tradable_bucket_map(cycle_input.event.buckets),
                     fair_values_by_token={fair_value.token_id: fair_value for fair_value in cycle_result.fair_values},
                     distribution_id=cycle_input.distribution.distribution_id,
                     now=now,

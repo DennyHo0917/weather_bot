@@ -13,14 +13,21 @@ from pm_path_arb.temperature.types import TemperatureBucketShape, TemperatureMar
 class TemperatureBucketMarket(TemperatureBaseModel):
     bucket_market_id: str
     token_id: str
+    yes_token_id: str | None = None
+    no_token_id: str | None = None
     condition_id: str
     raw_label: str
     bucket_label: str
     bucket_shape: TemperatureBucketShape
+    reference_unit: str = "C"
+    lower_bound_ref: Decimal | None = None
+    upper_bound_ref: Decimal | None = None
     lower_bound_c: Decimal | None = None
     upper_bound_c: Decimal | None = None
     best_bid: Decimal | None = None
     best_ask: Decimal | None = None
+    no_best_bid: Decimal | None = None
+    no_best_ask: Decimal | None = None
     tick_size: Decimal
     min_order_size: Decimal
     active: bool = True
@@ -45,6 +52,21 @@ class TemperatureBucketMarket(TemperatureBaseModel):
                 raise ValueError("open_high buckets require only lower_bound_c")
         return self
 
+    @property
+    def primary_yes_token_id(self) -> str:
+        return self.yes_token_id or self.token_id
+
+    def as_no_bucket(self) -> Self | None:
+        if not self.no_token_id:
+            return None
+        return self.model_copy(
+            update={
+                "token_id": self.no_token_id,
+                "best_bid": self.no_best_bid,
+                "best_ask": self.no_best_ask,
+            }
+        )
+
 
 class TemperatureMarketEvent(TemperatureBaseModel):
     market_event_id: str
@@ -61,3 +83,18 @@ class TemperatureMarketEvent(TemperatureBaseModel):
     discovered_at: datetime | None = None
     updated_at: datetime | None = None
 
+
+def build_tradable_bucket_map(
+    buckets: list[TemperatureBucketMarket] | tuple[TemperatureBucketMarket, ...],
+) -> dict[str, TemperatureBucketMarket]:
+    tradable: dict[str, TemperatureBucketMarket] = {}
+    for bucket in buckets:
+        tradable[bucket.token_id] = bucket
+        if bucket.primary_yes_token_id != bucket.token_id:
+            tradable[bucket.primary_yes_token_id] = bucket.model_copy(
+                update={"token_id": bucket.primary_yes_token_id}
+            )
+        no_bucket = bucket.as_no_bucket()
+        if no_bucket is not None:
+            tradable[no_bucket.token_id] = no_bucket
+    return tradable

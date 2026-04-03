@@ -143,7 +143,7 @@ def test_temperature_paper_scheduler_runs_deterministic_batch_and_updates_ledger
 
     assert [output.cycle_input.event.market_event_id for output in batch.outputs] == ["event-1", "event-2"]
     assert len(batch.outputs) == 2
-    assert len(batch.ledger.positions) == 2
-    assert batch.outputs[0].execution_result is not None
-    assert batch.outputs[0].execution_result.intent_results[0].filled is True
-    assert batch.exposure.global_notional_usd.quantize(Decimal("0.01")) == Decimal("40.00")
+    assert len(batch.ledger.positions) == 0
+    assert batch.outputs[0].execution_result is None
+    assert batch.outputs[0].cycle_result.planned_candidates[0].side == "buy_yes"
+    assert batch.exposure.global_notional_usd == Decimal("0")

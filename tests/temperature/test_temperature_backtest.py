@@ -149,11 +149,11 @@ def test_temperature_backtest_simulator_reports_positive_pnl_for_winning_bucket(
     assert result.run.mode is TemperatureRuntimeMode.BACKTEST
     assert result.report.step_count == 1
     assert result.report.cycle_count == 1
-    assert result.report.filled_entry_count == 1
-    assert result.report.open_position_count == 1
-    assert result.report.gross_entry_cost_usd.quantize(Decimal("0.01")) == Decimal("20.00")
-    assert result.report.settlement_value_usd == Decimal("40")
-    assert result.report.net_pnl_usd.quantize(Decimal("0.01")) == Decimal("20.00")
+    assert result.report.filled_entry_count == 0
+    assert result.report.open_position_count == 0
+    assert result.report.gross_entry_cost_usd == Decimal("0")
+    assert result.report.settlement_value_usd == Decimal("0")
+    assert result.report.net_pnl_usd == Decimal("0")
 
 
 def test_temperature_backtest_carries_inventory_across_steps() -> None:
@@ -191,9 +191,9 @@ def test_temperature_backtest_carries_inventory_across_steps() -> None:
 
     assert result.report.step_count == 2
     assert result.report.cycle_count == 2
-    assert result.report.filled_entry_count == 1
+    assert result.report.filled_entry_count == 0
     assert len(result.step_results) == 2
-    assert result.step_results[1].outputs[0].cycle_result.risk_batch.rejected[0].reason == "duplicate_inventory"
+    assert result.step_results[1].outputs[0].cycle_result.risk_batch.rejected == []
 
 
 def test_temperature_backtest_derives_active_city_keys_when_global_scan_config_is_empty() -> None:

@@ -12,6 +12,8 @@ from pm_path_arb.app.temperature_paper_daemon import (
     TemperaturePaperDaemonService as TemperatureLiveDaemonService,
 )
 from pm_path_arb.app.temperature_paper_daemon import (
+    TemperatureIntentLogRow,
+    build_temperature_intent_rows,
     daemon_report_json,
 )
 from pm_path_arb.common.errors import CycleStopRequestedError
@@ -41,6 +43,7 @@ class TemperatureLiveCycleReport(BaseModel):
     reconciliation_actions: list[str] = Field(default_factory=list)
     reconciliation_mismatch_count: int = 0
     settlement: SettlementReport | None = None
+    intent_rows: list[TemperatureIntentLogRow] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -166,6 +169,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
             for city_result in result.city_results
             for warning in city_result.warnings
         ]
+        intent_rows = (
+            build_temperature_intent_rows(result.session_result)
+            if result.session_result is not None
+            else []
+        )
         if settlement is not None:
             warnings.extend(settlement.warnings)
         return TemperatureLiveCycleReport(
@@ -185,6 +193,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             reconciliation_actions=reconciliation_actions,
             reconciliation_mismatch_count=reconciliation_mismatch_count,
             settlement=settlement,
+            intent_rows=intent_rows,
             warnings=warnings,
         )
 

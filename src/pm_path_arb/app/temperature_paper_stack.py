@@ -212,6 +212,7 @@ def build_temperature_paper_stack(
         city_resolution_service=city_resolution_service,
         catalog_service=catalog_service,
         session_service=session_service,
+        logger=context.logger,
     )
     return TemperaturePaperStack(
         strategy_config=strategy_config,

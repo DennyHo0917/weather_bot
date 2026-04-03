@@ -3,10 +3,14 @@ from __future__ import annotations
 import json
 import random
 import threading
+import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,13 +22,177 @@ from pm_path_arb.common.errors import CycleStopRequestedError, IllegalStateTrans
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.common.types import SystemRunState
 from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
+from pm_path_arb.temperature.orchestration.session import TemperaturePaperSessionResult
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot
+from pm_path_arb.temperature.types import TemperatureBucketShape
 
 
 def _write_json(path: Path, payload: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+
+
+class TemperatureIntentLogRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    market_name: str
+    local_time: str
+    direction: str
+    bucket_label: str
+    price: str
+    shares: str
+
+
+def _display_width(text: str) -> int:
+    width = 0
+    for char in text:
+        width += 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
+    return width
+
+
+def _pad_display(text: str, width: int) -> str:
+    return text + (" " * max(width - _display_width(text), 0))
+
+
+def _format_decimal(value: Decimal) -> str:
+    normalized = value.normalize()
+    if normalized == normalized.to_integral_value():
+        return str(int(normalized))
+    return format(normalized, "f")
+
+
+def _format_local_time(timestamp: datetime, timezone_name: str) -> str:
+    try:
+        local_time = timestamp.astimezone(ZoneInfo(timezone_name))
+    except Exception:
+        return timestamp.isoformat(timespec="minutes")
+    return local_time.strftime("%Y-%m-%d %H:%M")
+
+
+def _format_temperature_number(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.normalize()
+    if normalized == normalized.to_integral_value():
+        return str(int(normalized))
+    return format(normalized, "f")
+
+
+def _render_bucket_label(bucket: TemperatureBucketMarket) -> str:
+    unit = (bucket.reference_unit or "C").upper()
+    suffix = f"°{unit}"
+    low = bucket.lower_bound_ref if unit == "F" else bucket.lower_bound_c
+    high = bucket.upper_bound_ref if unit == "F" else bucket.upper_bound_c
+    low_text = _format_temperature_number(low)
+    high_text = _format_temperature_number(high)
+
+    if bucket.bucket_shape is TemperatureBucketShape.EXACT and low_text is not None:
+        return f"{low_text}{suffix}"
+    if (
+        bucket.bucket_shape is TemperatureBucketShape.BOUNDED
+        and low_text is not None
+        and high_text is not None
+    ):
+        return f"{low_text}-{high_text}{suffix}"
+    if bucket.bucket_shape is TemperatureBucketShape.OPEN_HIGH and low_text is not None:
+        return f"{low_text}{suffix}+"
+    if bucket.bucket_shape is TemperatureBucketShape.OPEN_LOW and high_text is not None:
+        return f"≤{high_text}{suffix}"
+    return bucket.bucket_label
+
+
+def _format_market_name(event: TemperatureMarketEvent) -> str:
+    return f"{event.display_name} {event.target_date.isoformat()}"
+
+
+def build_temperature_intent_rows(
+    session_result: TemperaturePaperSessionResult,
+) -> list[TemperatureIntentLogRow]:
+    rows: list[TemperatureIntentLogRow] = []
+    for output in session_result.batch_result.outputs:
+        approved_by_candidate_id = {
+            approved.envelope.candidate.candidate_id: approved
+            for approved in output.cycle_result.risk_batch.approved
+        }
+        for intent in output.cycle_result.execution_intents:
+            if intent.action.value != "create" or intent.candidate_id is None:
+                continue
+            approved = approved_by_candidate_id.get(intent.candidate_id)
+            if approved is None or intent.price is None:
+                continue
+            candidate = approved.envelope.candidate
+            event = approved.envelope.event
+            bucket = approved.envelope.bucket
+            rows.append(
+                TemperatureIntentLogRow(
+                    market_name=_format_market_name(event),
+                    local_time=_format_local_time(intent.created_at, event.timezone),
+                    direction="买YES" if candidate.side == "buy_yes" else "买NO",
+                    bucket_label=_render_bucket_label(bucket),
+                    price=_format_decimal(intent.price),
+                    shares=_format_decimal(intent.size),
+                )
+            )
+    return rows
+
+
+def _format_cycle_summary(cycle: "TemperaturePaperCycleReport") -> str:
+    screened_buy_yes_count = int(getattr(cycle, "screened_buy_yes_count", 0) or 0)
+    executed_buy_no_count = int(getattr(cycle, "executed_buy_no_count", 0) or 0)
+    top_yes_summaries = list(getattr(cycle, "top_yes_summaries", []) or [])
+    top_yes = "；".join(top_yes_summaries) if top_yes_summaries else "无"
+    return (
+        f"第 {cycle.cycle_number} 轮完成："
+        f"解析城市 {cycle.resolved_city_count} 个，"
+        f"可交易事件 {cycle.eligible_event_count} 个，"
+        f"YES 筛选 {screened_buy_yes_count} 条，"
+        f"NO 下单 {executed_buy_no_count} 条，"
+        f"Top YES：{top_yes}"
+    )
+
+
+def _format_cycle_intent_table(cycle) -> str | None:
+    rows = list(getattr(cycle, "intent_rows", []) or [])
+    if not rows:
+        return None
+
+    headers = ["市场名称", "当地时间", "方向", "下单温度", "下单价格", "下单股数"]
+    table_rows = [
+        [
+            row.market_name.replace("|", "/"),
+            row.local_time.replace("|", "/"),
+            row.direction.replace("|", "/"),
+            row.bucket_label.replace("|", "/"),
+            row.price.replace("|", "/"),
+            row.shares.replace("|", "/"),
+        ]
+        for row in rows
+    ]
+    column_widths = []
+    for index, header in enumerate(headers):
+        content_width = max(_display_width(table_row[index]) for table_row in table_rows)
+        column_widths.append(max(_display_width(header), content_width))
+
+    def _render_separator() -> str:
+        return "+" + "+".join("-" * (width + 2) for width in column_widths) + "+"
+
+    def _render_row(cells: list[str]) -> str:
+        padded = [_pad_display(cell, width) for cell, width in zip(cells, column_widths, strict=True)]
+        return "| " + " | ".join(padded) + " |"
+
+    lines = ["本轮下单意图：", _render_separator(), _render_row(headers), _render_separator()]
+    for table_row in table_rows:
+        lines.append(_render_row(table_row))
+    lines.append(_render_separator())
+    return "\n".join(lines)
+
+
+def _format_cycle_failure(*, cycle_number: int, exc: Exception, retry_in_seconds: int) -> str:
+    if retry_in_seconds > 0:
+        return f"第 {cycle_number} 轮失败：{type(exc).__name__}: {exc}，{retry_in_seconds}s 后重试"
+    return f"第 {cycle_number} 轮失败：{type(exc).__name__}: {exc}"
 
 
 class TemperaturePaperCycleReport(BaseModel):
@@ -45,6 +213,10 @@ class TemperaturePaperCycleReport(BaseModel):
     reconciliation_healthy: bool | None = None
     reconciliation_actions: list[str] = Field(default_factory=list)
     reconciliation_mismatch_count: int = 0
+    screened_buy_yes_count: int = 0
+    executed_buy_no_count: int = 0
+    top_yes_summaries: list[str] = Field(default_factory=list)
+    intent_rows: list[TemperatureIntentLogRow] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -138,6 +310,28 @@ class EnvDrivenTemperaturePaperCycleRunner:
             self._ledger = result.session_result.batch_result.ledger.model_copy(deep=True)
             self._exposure = result.session_result.batch_result.exposure.model_copy(deep=True)
         finished_at = utc_now()
+        screened_buy_yes_count = 0
+        executed_buy_no_count = 0
+        top_yes_summaries: list[str] = []
+        intent_rows: list[TemperatureIntentLogRow] = []
+        if result.session_result is not None:
+            top_yes_candidates: list[tuple[float, str]] = []
+            intent_rows = build_temperature_intent_rows(result.session_result)
+            for output in result.session_result.batch_result.outputs:
+                for approved in output.cycle_result.risk_batch.approved:
+                    candidate = approved.envelope.candidate
+                    if candidate.side == "buy_yes":
+                        screened_buy_yes_count += 1
+                        top_yes_candidates.append(
+                            (
+                                float(candidate.ev_net),
+                                f"{approved.envelope.event.display_name} {approved.envelope.bucket.bucket_label} ev={candidate.ev_net:.3f}",
+                            )
+                        )
+                    elif candidate.side == "buy_no":
+                        executed_buy_no_count += 1
+            top_yes_candidates.sort(key=lambda item: item[0], reverse=True)
+            top_yes_summaries = [summary for _ev_net, summary in top_yes_candidates[:3]]
         warnings = [
             warning
             for city_result in result.city_results
@@ -156,6 +350,10 @@ class EnvDrivenTemperaturePaperCycleRunner:
             rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
             session_run_id=result.run.run_id if result.run is not None else None,
             city_results=result.city_results,
+            screened_buy_yes_count=screened_buy_yes_count,
+            executed_buy_no_count=executed_buy_no_count,
+            top_yes_summaries=top_yes_summaries,
+            intent_rows=intent_rows,
             warnings=warnings,
         )
 
@@ -225,14 +423,10 @@ class TemperaturePaperDaemonService:
                 consecutive_failures = 0
                 override_wait_seconds = None
                 if self._logger is not None:
-                    self._logger.info(
-                        "temperature paper daemon cycle completed",
-                        extra={
-                            "cycle_number": cycle_report.cycle_number,
-                            "eligible_event_count": cycle_report.eligible_event_count,
-                            "resolved_city_count": cycle_report.resolved_city_count,
-                        },
-                    )
+                    self._logger.info("temperature paper daemon %s", _format_cycle_summary(cycle_report))
+                    intent_table = _format_cycle_intent_table(cycle_report)
+                    if intent_table is not None:
+                        self._logger.info(intent_table)
                 if system_run.status in {SystemRunState.DEGRADED, SystemRunState.PAUSED}:
                     system_run, recovered = self._runtime_controller.transition(
                         system_run,
@@ -286,7 +480,14 @@ class TemperaturePaperDaemonService:
                 consecutive_failures += 1
                 override_wait_seconds = self._retry_wait_seconds_for(exc, consecutive_failures)
                 if self._logger is not None:
-                    self._logger.exception("temperature paper daemon cycle failed")
+                    self._logger.error(
+                        "temperature paper daemon %s",
+                        _format_cycle_failure(
+                            cycle_number=len(cycles) + 1,
+                            exc=exc,
+                            retry_in_seconds=override_wait_seconds or 0,
+                        ),
+                    )
                 if system_run.status == SystemRunState.READY:
                     system_run, degraded = self._runtime_controller.transition(
                         system_run,

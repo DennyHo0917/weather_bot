@@ -10,6 +10,7 @@ from pm_path_arb.temperature.config import (
     TemperaturePricingConfig,
     TemperatureRiskConfig,
 )
+from pm_path_arb.temperature.models.markets import build_tradable_bucket_map
 from pm_path_arb.temperature.orchestration.cycle import TemperatureEntryCycleService
 from pm_path_arb.temperature.orchestration.scheduler import TemperaturePaperCycleInput
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
@@ -41,12 +42,15 @@ class TemperatureTopKSelectionService:
             return [], []
 
         scored_candidates: list[ScoredTemperatureOpportunity] = []
+        forced_token_ids_by_event: dict[str, list[str]] = {}
         for cycle_input in cycle_inputs:
             preview = self._preview_cycle_service.evaluate_event(
                 event=cycle_input.event,
                 distribution=cycle_input.distribution,
                 forecast_snapshot=cycle_input.forecast_snapshot,
                 city_profile=cycle_input.city_profile,
+                allow_buy_yes=cycle_input.allow_buy_yes,
+                allow_buy_no=cycle_input.allow_buy_no,
                 exposure=exposure.model_copy(deep=True),
                 kill_switch=kill_switch,
                 alpha=alpha,
@@ -62,6 +66,16 @@ class TemperatureTopKSelectionService:
                 approved.envelope.candidate.token_id
                 for approved in preview.risk_batch.approved
             }
+            for approved in preview.risk_batch.approved:
+                candidate = approved.envelope.candidate
+                if (
+                    getattr(candidate, "side", None) == "buy_no"
+                    and getattr(candidate, "decision_reason", None)
+                    == "next_day_prediction_outside_range_no"
+                ):
+                    forced_token_ids_by_event.setdefault(
+                        cycle_input.event.market_event_id, []
+                    ).append(candidate.token_id)
             for score in preview.scored_opportunities:
                 if score.token_id not in approved_token_ids:
                     continue
@@ -88,10 +102,15 @@ class TemperatureTopKSelectionService:
         allowed_token_ids_by_event: dict[str, list[str]] = {}
         for score in selected_scores:
             allowed_token_ids_by_event.setdefault(score.market_event_id, []).append(score.token_id)
+        for market_event_id, token_ids in forced_token_ids_by_event.items():
+            allowed = allowed_token_ids_by_event.setdefault(market_event_id, [])
+            for token_id in token_ids:
+                if token_id not in allowed:
+                    allowed.append(token_id)
 
         filtered_cycle_inputs: list[TemperaturePaperCycleInput] = []
         for cycle_input in cycle_inputs:
-            event_token_ids = {bucket.token_id for bucket in cycle_input.event.buckets}
+            event_token_ids = set(build_tradable_bucket_map(cycle_input.event.buckets))
             has_existing_inventory = bool(
                 event_token_ids & (exposure.open_order_token_ids | exposure.open_position_token_ids)
             )

@@ -7,7 +7,7 @@ from pydantic import Field
 
 from pm_path_arb.temperature.models.audit import OrderJournalRecord
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
-from pm_path_arb.temperature.models.markets import TemperatureMarketEvent
+from pm_path_arb.temperature.models.markets import TemperatureMarketEvent, build_tradable_bucket_map
 from pm_path_arb.temperature.models.orders import TemperatureOrder
 from pm_path_arb.temperature.models.positions import PositionThesis
 from pm_path_arb.temperature.types import PositionState, TemperatureOrderState
@@ -153,9 +153,9 @@ class TemperatureExposureBuilder:
         events: list[TemperatureMarketEvent] | tuple[TemperatureMarketEvent, ...],
     ) -> dict[str, TemperatureMarketEvent]:
         return {
-            bucket.token_id: event
+            token_id: event
             for event in events
-            for bucket in event.buckets
+            for token_id in build_tradable_bucket_map(event.buckets)
         }
 
     @staticmethod

@@ -169,6 +169,52 @@ def test_official_observation_service_ignores_pullbacks_before_local_1230() -> N
     assert snapshot.observation_finalized is False
 
 
+def test_official_observation_service_detects_recent_new_high_breakout() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "aviationweather.gov"
+        return httpx.Response(
+            200,
+            text=(
+                "raw_text,station_id,observation_time,latitude,longitude,temp_c\n"
+                "METAR RCTP 020500Z, RCTP, 2026-04-02T05:00:00.000Z, 25.0780, 121.2330, 15\n"
+                "METAR RCTP 020600Z, RCTP, 2026-04-02T06:00:00.000Z, 25.0780, 121.2330, 16\n"
+            ),
+            request=request,
+        )
+
+    service = TemperatureOfficialObservationService(
+        wunderground_provider=WundergroundTemperatureProvider(http_client=_MappedHttpClient({})),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="taipei",
+            display_name="Taipei",
+            timezone="Asia/Taipei",
+            target_date=date(2026, 4, 2),
+            latitude=25.0777,
+            longitude=121.2328,
+            resolution_source=ResolutionSource(
+                source_name="weather.gov",
+                timezone="Asia/Taipei",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="RCTP",
+                url="https://www.weather.gov/wrh/timeseries?site=RCTP",
+            ),
+        ),
+        built_at=datetime(2026, 4, 2, 6, 5, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_bucket_c == 16
+    assert snapshot.prior_observed_high_bucket_c == 15
+    assert snapshot.latest_observed_bucket_c == 16
+    assert snapshot.new_high_detected is True
+    assert snapshot.new_high_at == datetime(2026, 4, 2, 6, 0, tzinfo=UTC)
+
+
 def test_ensemble_service_applies_official_observation_constraints() -> None:
     result = TemperatureEnsembleService().build(
         city_key="taipei",

@@ -121,6 +121,42 @@ def _preview(event: TemperatureMarketEvent, *, final_score: str) -> object:
     )
 
 
+def _preview_with_forced_buy_no(event: TemperatureMarketEvent, *, token_id: str) -> object:
+    return SimpleNamespace(
+        risk_batch=SimpleNamespace(
+            approved=[
+                SimpleNamespace(
+                    envelope=SimpleNamespace(
+                        candidate=SimpleNamespace(
+                            token_id=token_id,
+                            side="buy_no",
+                            decision_reason="next_day_prediction_outside_range_no",
+                        )
+                    )
+                )
+            ]
+        ),
+        scored_opportunities=[
+            ScoredTemperatureOpportunity(
+                score_id=f"score:{event.market_event_id}:{token_id}",
+                market_event_id=event.market_event_id,
+                city_key=event.city_key,
+                target_date=event.target_date,
+                token_id=token_id,
+                estimate_id=f"estimate:{event.market_event_id}",
+                pricing_id=f"pricing:{token_id}",
+                bucket_probability=Decimal("1"),
+                entry_ev_net=Decimal("0.04"),
+                confidence_score=Decimal("1"),
+                execution_score=Decimal("1"),
+                final_score=Decimal("0.04"),
+                rank_within_event=1,
+                created_at=datetime.now(UTC),
+            )
+        ],
+    )
+
+
 def test_top_k_selection_service_keeps_only_top_ranked_buckets() -> None:
     london = _event("event-london", "london", "token-london")
     shanghai = _event("event-shanghai", "shanghai", "token-shanghai")
@@ -183,3 +219,40 @@ def test_top_k_selection_service_keeps_existing_inventory_events_for_maintenance
     ]
     assert filtered_inputs[0].allowed_token_ids == ("token-london",)
     assert filtered_inputs[1].allowed_token_ids == ()
+
+
+def test_top_k_selection_service_keeps_forced_next_day_buy_no_tokens() -> None:
+    london = _event("event-london", "london", "token-london")
+    madrid = _event("event-madrid", "madrid", "token-madrid")
+    service = TemperatureTopKSelectionService(
+        preview_cycle_service=_FakePreviewCycleService(
+            {
+                london.market_event_id: _preview(london, final_score="0.09"),
+                madrid.market_event_id: _preview_with_forced_buy_no(
+                    madrid,
+                    token_id="no-token-madrid",
+                ),
+            }
+        )
+    )
+
+    filtered_inputs, selected_scores = service.filter_cycle_inputs(
+        cycle_inputs=[_cycle_input(london), _cycle_input(madrid)],
+        top_k=1,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        alpha=None,
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=datetime.now(UTC),
+    )
+
+    assert [score.token_id for score in selected_scores] == ["token-london"]
+    assert [cycle_input.event.market_event_id for cycle_input in filtered_inputs] == [
+        "event-london",
+        "event-madrid",
+    ]
+    assert filtered_inputs[0].allowed_token_ids == ("token-london",)
+    assert filtered_inputs[1].allowed_token_ids == ("no-token-madrid",)

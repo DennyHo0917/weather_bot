@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import logging
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
@@ -72,11 +73,13 @@ class TemperaturePaperAutomationService:
         catalog_service: TemperatureMarketCatalogService,
         session_service: TemperaturePaperSessionService,
         city_mapper: TemperatureCityProfileMapper | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self._city_resolution_service = city_resolution_service
         self._catalog_service = catalog_service
         self._session_service = session_service
         self._city_mapper = city_mapper or TemperatureCityProfileMapper()
+        self._logger = logger
 
     def run_once(
         self,
@@ -94,6 +97,7 @@ class TemperaturePaperAutomationService:
         cities_by_key: dict[str, TemperatureCityProfile] = {}
         snapshots: list[CatalogSnapshot] = []
         eligible_events = []
+        self._log_info("正在拉取市场……")
 
         if self._catalog_service.supports_global_scan():
             (
@@ -110,14 +114,23 @@ class TemperaturePaperAutomationService:
                 eligible_events,
             ) = self._run_city_search_discovery(limit_per_type=limit_per_type, strategy_config=strategy_config)
 
+        self._log_info(
+            "市场拉取完成：解析城市 %s 个，可交易事件 %s 个。",
+            len(cities_by_key),
+            len(eligible_events),
+        )
+
         session_result = None
         if eligible_events:
+            self._log_info("正在按当地日期过滤市场……")
             eligible_events = self._filter_events_for_universe(
                 eligible_events=eligible_events,
                 now=now,
                 strategy_config=strategy_config,
             )
+            self._log_info("日期过滤完成：保留事件 %s 个。", len(eligible_events))
         if eligible_events:
+            self._log_info("正在拉取天气、计算概率并生成下单意图……")
             session_result = self._session_service.run_forecast_t1_session(
                 strategy_config=strategy_config,
                 events=eligible_events,
@@ -129,6 +142,7 @@ class TemperaturePaperAutomationService:
                 initial_ledger=initial_ledger,
                 initial_exposure=initial_exposure,
             )
+            self._log_info("本轮评估完成。")
 
         return TemperaturePaperAutomationResult(
             city_results=city_results,
@@ -136,6 +150,11 @@ class TemperaturePaperAutomationService:
             eligible_event_count=len(eligible_events),
             session_result=session_result,
         )
+
+    def _log_info(self, message: str, *args: object) -> None:
+        if self._logger is None:
+            return
+        self._logger.info(message, *args)
 
     def _run_city_search_discovery(
         self,
@@ -266,7 +285,9 @@ class TemperaturePaperAutomationService:
             days_ahead = (event.target_date - local_today).days
             if days_ahead < 0:
                 continue
-            if days_ahead > max_days_ahead:
+            allow_buy_yes = days_ahead <= max_days_ahead
+            allow_buy_no = strategy_config.execution.buy_no and days_ahead in {0, 1}
+            if not allow_buy_yes and not allow_buy_no:
                 continue
             filtered_events.append(event)
         return filtered_events

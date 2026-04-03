@@ -5,6 +5,21 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 
+class _LoggerPrefixFilter(logging.Filter):
+    def __init__(self, *prefixes: str) -> None:
+        super().__init__()
+        self._prefixes = tuple(prefix for prefix in prefixes if prefix)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not self._prefixes:
+            return True
+        logger_name = record.name or ""
+        return any(
+            logger_name == prefix or logger_name.startswith(f"{prefix}.")
+            for prefix in self._prefixes
+        )
+
+
 def configure_logging(
     *,
     level: str = "INFO",
@@ -16,9 +31,10 @@ def configure_logging(
 ) -> logging.Logger:
     root = logging.getLogger()
     configured_level = getattr(logging, level.upper(), logging.INFO)
-    formatter = logging.Formatter(
+    file_formatter = logging.Formatter(
         "%(asctime)s %(levelname)s %(name)s %(message)s"
     )
+    stream_formatter = logging.Formatter("%(message)s")
 
     _reset_handlers(root)
     root.setLevel(configured_level)
@@ -26,14 +42,15 @@ def configure_logging(
     if stdout:
         stream_handler = logging.StreamHandler()
         stream_handler.setLevel(configured_level)
-        stream_handler.setFormatter(formatter)
+        stream_handler.setFormatter(stream_formatter)
+        stream_handler.addFilter(_LoggerPrefixFilter("pm_path_arb"))
         root.addHandler(stream_handler)
 
     if log_file:
         file_handler = _rotating_handler(
             path=Path(log_file),
             level=configured_level,
-            formatter=formatter,
+            formatter=file_formatter,
             max_bytes=max_bytes,
             backup_count=backup_count,
         )
@@ -43,11 +60,13 @@ def configure_logging(
         error_handler = _rotating_handler(
             path=Path(error_log_file),
             level=logging.ERROR,
-            formatter=formatter,
+            formatter=file_formatter,
             max_bytes=max_bytes,
             backup_count=backup_count,
         )
         root.addHandler(error_handler)
+
+    _configure_third_party_logging()
 
     logger = logging.getLogger("pm_path_arb")
     logger.setLevel(configured_level)
@@ -82,3 +101,12 @@ def _reset_handlers(logger: logging.Logger) -> None:
             handler.close()
         except Exception:
             pass
+
+
+def _configure_third_party_logging() -> None:
+    for logger_name in (
+        "httpx",
+        "httpcore",
+        "urllib3",
+    ):
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
