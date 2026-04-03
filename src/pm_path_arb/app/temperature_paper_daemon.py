@@ -30,6 +30,7 @@ from pm_path_arb.temperature.risk import TemperatureExposureBuilder, Temperature
 from pm_path_arb.temperature.types import TemperatureBucketShape
 
 _HOURLY_CYCLE_INTERVAL_SECONDS = 3600
+_MIN_INTENT_PRINT_PROBABILITY = Decimal("0.55")
 
 
 def _write_json(path: Path, payload: dict[str, object]) -> None:
@@ -82,6 +83,10 @@ def _format_probability(value: Decimal | None) -> str:
     if normalized == normalized.to_integral_value():
         return f"{int(normalized)}%"
     return f"{format(normalized, 'f')}%"
+
+
+def _should_print_intent(*, probability: Decimal) -> bool:
+    return probability >= _MIN_INTENT_PRINT_PROBABILITY
 
 
 def _format_local_time(timestamp: datetime, timezone_name: str) -> str:
@@ -180,6 +185,8 @@ def build_temperature_intent_rows(
             event = approved.envelope.event
             bucket = approved.envelope.bucket
             fair_value = approved.envelope.fair_value
+            if not _should_print_intent(probability=fair_value.bucket_probability):
+                continue
             official_observation = output.cycle_input.forecast_snapshot.official_observation
             current_official_temp_c = None
             if official_observation is not None:

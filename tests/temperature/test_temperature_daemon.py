@@ -1,6 +1,7 @@
 import json
 import time
 from datetime import UTC, datetime
+from decimal import Decimal
 from threading import Event, Thread
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
     TemperatureIntentLogRow,
     _format_cycle_intent_telegram_table,
     _format_next_run_time,
+    _should_print_intent,
     _seconds_until_next_hour,
 )
 from pm_path_arb.common.errors import CycleStopRequestedError
@@ -289,6 +291,12 @@ def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:
     assert "方向" in telegram_table
     assert "模型预测概率" in telegram_table
     assert "买YES" in telegram_table
+
+
+def test_temperature_paper_daemon_only_prints_intents_at_or_above_55_percent() -> None:
+    assert _should_print_intent(probability=Decimal("0.55")) is True
+    assert _should_print_intent(probability=Decimal("0.80")) is True
+    assert _should_print_intent(probability=Decimal("0.549")) is False
 
 
 def test_temperature_paper_daemon_logs_next_run_time(monkeypatch) -> None:
