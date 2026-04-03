@@ -56,7 +56,7 @@ def test_telegram_notifier_resolves_chat_id_and_sends_summary_and_table() -> Non
     assert b"temperature-intents.png" in requests[2][2]
 
 
-def test_telegram_notifier_falls_back_to_preformatted_text_when_cjk_font_is_unavailable() -> None:
+def test_telegram_notifier_requires_image_font_when_cjk_text_is_present() -> None:
     requests: list[tuple[str, str, bytes]] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
@@ -71,20 +71,21 @@ def test_telegram_notifier_falls_back_to_preformatted_text_when_cjk_font_is_unav
         font_path=str(Path("/missing/cjk-font.ttf")),
     )
 
-    notifier.send_cycle_update(
-        summary="第 1 轮完成：NO 下单 2 条",
-        table="本轮下单意图：\n| 市场名称 | 价格 |",
-    )
+    try:
+        notifier.send_cycle_update(
+            summary="第 1 轮完成：NO 下单 2 条",
+            table="本轮下单意图：\n| 市场名称 | 价格 |",
+        )
+    except RuntimeError as exc:
+        assert "POLYMARKET_TELEGRAM_FONT_PATH" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected RuntimeError when CJK font is unavailable")
 
     assert requests[0][0].endswith("/sendMessage")
     summary_body = json.loads(requests[0][2].decode("utf-8"))
+    assert summary_body["parse_mode"] == "HTML"
     assert summary_body["text"] == "第 1 轮完成：NO 下单 2 条"
-
-    assert requests[1][0].endswith("/sendMessage")
-    table_body = json.loads(requests[1][2].decode("utf-8"))
-    assert table_body["parse_mode"] == "HTML"
-    assert "<pre>" in table_body["text"]
-    assert "本轮下单意图：" in table_body["text"]
+    assert len(requests) == 1
 
 
 def test_build_env_telegram_notifier_returns_none_when_disabled() -> None:

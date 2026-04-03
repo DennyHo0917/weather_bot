@@ -11,12 +11,14 @@ from PIL import Image, ImageDraw, ImageFont
 
 _FALLBACK_MONO_FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 _CJK_FONT_PATH_CANDIDATES = (
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc#7",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc#7",
     "/usr/share/fonts/opentype/noto/NotoSansMonoCJK-Regular.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansMonoCJKsc-Regular.otf",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc#2",
     "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
-    "/usr/share/fonts/opentype/noto/SourceHanSansSC-Regular.otf",
     "/usr/share/fonts/opentype/noto/SourceHanMonoSC-Regular.otf",
+    "/usr/share/fonts/opentype/noto/SourceHanSansSC-Regular.otf",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/usr/share/fonts/truetype/arphic/uming.ttc",
     "/usr/share/fonts/truetype/arphic/ukai.ttc",
@@ -84,19 +86,15 @@ class TelegramNotifier:
             "sendMessage",
             payload={
                 "chat_id": chat_id,
-                "text": text,
+                "text": escape(text),
+                "parse_mode": "HTML",
                 "disable_web_page_preview": True,
             },
         )
 
     def _send_photo(self, chat_id: str, text: str) -> None:
-        font_path = self._resolve_image_font_path(text)
-        if font_path is None:
-            if self._logger is not None:
-                self._logger.warning("telegram 图片渲染缺少可用中文字体，已退回文本发送")
-            self._send_preformatted_text(chat_id, text)
-            return
-        image_bytes = self._render_text_image(text, font_path=font_path)
+        font_path, font_index = self._resolve_image_font(text)
+        image_bytes = self._render_text_image(text, font_path=font_path, font_index=font_index)
         response = self._client.post(
             f"{self._api_host}/bot{self._bot_token}/sendPhoto",
             data={"chat_id": chat_id},
@@ -106,17 +104,6 @@ class TelegramNotifier:
         body = response.json()
         if not body.get("ok", False):
             raise RuntimeError(f"telegram api error: {body}")
-
-    def _send_preformatted_text(self, chat_id: str, text: str) -> None:
-        self._request(
-            "sendMessage",
-            payload={
-                "chat_id": chat_id,
-                "text": f"<pre>{escape(text)}</pre>",
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            },
-        )
 
     def _request(self, method: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         response = self._client.post(
@@ -160,21 +147,31 @@ class TelegramNotifier:
             chunks.append("\n".join(current))
         return chunks
 
-    def _resolve_image_font_path(self, text: str) -> str | None:
+    def _resolve_image_font(self, text: str) -> tuple[str, int]:
         if self._font_path:
-            path = Path(self._font_path)
-            return str(path) if path.exists() else None
+            try:
+                return _parse_font_spec(self._font_path)
+            except FileNotFoundError as exc:
+                raise RuntimeError(
+                    "telegram 图片渲染字体不存在，请检查 POLYMARKET_TELEGRAM_FONT_PATH"
+                ) from exc
         if _contains_cjk(text):
             for candidate in _CJK_FONT_PATH_CANDIDATES:
-                if Path(candidate).exists():
-                    return candidate
-            return None
+                try:
+                    return _parse_font_spec(candidate)
+                except FileNotFoundError:
+                    continue
+            raise RuntimeError(
+                "telegram 图片渲染缺少可用中文字体，请配置 POLYMARKET_TELEGRAM_FONT_PATH"
+            )
         fallback = Path(_FALLBACK_MONO_FONT_PATH)
-        return str(fallback) if fallback.exists() else None
+        if fallback.exists():
+            return str(fallback), 0
+        raise RuntimeError("telegram 图片渲染缺少可用字体")
 
     @staticmethod
-    def _render_text_image(text: str, *, font_path: str) -> bytes:
-        font = ImageFont.truetype(font_path, _FONT_SIZE)
+    def _render_text_image(text: str, *, font_path: str, font_index: int = 0) -> bytes:
+        font = ImageFont.truetype(font_path, _FONT_SIZE, index=font_index)
         lines = text.splitlines() or [""]
         probe = Image.new("RGB", (1, 1), _BACKGROUND)
         draw = ImageDraw.Draw(probe)
@@ -204,6 +201,22 @@ class TelegramNotifier:
 
 def _contains_cjk(text: str) -> bool:
     return _CJK_TEXT_PATTERN.search(text) is not None
+
+
+def _parse_font_spec(spec: str) -> tuple[str, int]:
+    raw = spec.strip()
+    if not raw:
+        raise FileNotFoundError("empty font path")
+    path_text, sep, index_text = raw.rpartition("#")
+    if sep and index_text.isdigit():
+        path = Path(path_text)
+        font_index = int(index_text)
+    else:
+        path = Path(raw)
+        font_index = 0
+    if not path.exists():
+        raise FileNotFoundError(str(path))
+    return str(path), font_index
 
 
 def build_env_telegram_notifier(env_settings, *, logger=None) -> TelegramNotifier | None:
