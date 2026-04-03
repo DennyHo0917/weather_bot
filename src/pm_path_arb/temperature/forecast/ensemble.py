@@ -24,6 +24,8 @@ from pm_path_arb.temperature.models.forecasts import (
 from pm_path_arb.temperature.pricing.distribution import discretized_normal_pmf, normalize_distribution
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
+_MIN_OBSERVED_BUCKET_PROBABILITY_AFTER_PULLBACK = Decimal("0.55")
+
 
 class ProviderProfile(TemperatureBaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -86,6 +88,39 @@ def _apply_official_observation_constraints(
             continue
         distance = temp_c - observed_bucket
         adjusted[temp_c] = probability * (tail_decay ** Decimal(distance))
+    normalized = normalize_distribution(adjusted)
+    if observation.first_pullback_seen or observation.observation_finalized:
+        return _enforce_observed_bucket_probability_floor(
+            probabilities_by_temp_c=normalized,
+            observed_bucket=observed_bucket,
+            minimum_probability=_MIN_OBSERVED_BUCKET_PROBABILITY_AFTER_PULLBACK,
+        )
+    return normalized
+
+
+def _enforce_observed_bucket_probability_floor(
+    *,
+    probabilities_by_temp_c: dict[int, Decimal],
+    observed_bucket: int,
+    minimum_probability: Decimal,
+) -> dict[int, Decimal]:
+    observed_probability = probabilities_by_temp_c.get(observed_bucket, Decimal("0"))
+    if observed_probability >= minimum_probability:
+        return probabilities_by_temp_c
+
+    remaining_probability = Decimal("1") - observed_probability
+    target_remaining_probability = Decimal("1") - minimum_probability
+    adjusted: dict[int, Decimal] = {}
+    for temp_c, probability in probabilities_by_temp_c.items():
+        if temp_c == observed_bucket:
+            adjusted[temp_c] = minimum_probability
+            continue
+        if remaining_probability <= 0 or target_remaining_probability <= 0:
+            adjusted[temp_c] = Decimal("0")
+            continue
+        adjusted[temp_c] = (
+            probability / remaining_probability
+        ) * target_remaining_probability
     return normalize_distribution(adjusted)
 
 

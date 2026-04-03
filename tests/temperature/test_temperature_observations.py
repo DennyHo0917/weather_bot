@@ -6,7 +6,10 @@ import httpx
 from pm_path_arb.temperature.forecast import ForecastRequest, TemperatureOfficialObservationService
 from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, ResolutionSource
 from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot, ProviderForecast
-from pm_path_arb.temperature.forecast.ensemble import TemperatureEnsembleService
+from pm_path_arb.temperature.forecast.ensemble import (
+    TemperatureEnsembleService,
+    _apply_official_observation_constraints,
+)
 from pm_path_arb.temperature.config import TemperatureForecastConfig
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus, TemperatureMetric
 from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
@@ -350,6 +353,30 @@ def test_ensemble_service_applies_official_observation_constraints() -> None:
     )
     assert any(temp_c > 25 for temp_c in result.distribution.probabilities_by_temp_c)
     assert result.distribution.probabilities_by_temp_c[25] < Decimal("1")
+
+
+def test_official_pullback_enforces_minimum_55_percent_observed_bucket_probability() -> None:
+    adjusted = _apply_official_observation_constraints(
+        probabilities_by_temp_c={
+            25: Decimal("0.01"),
+            26: Decimal("0.99"),
+        },
+        observation=OfficialObservationSnapshot(
+            observation_id="obs-floor",
+            source_name="wunderground.com",
+            target_date=date(2026, 4, 2),
+            fetched_at=datetime(2026, 4, 2, 6, 0, tzinfo=UTC),
+            status="success",
+            observed_high_c=Decimal("25.0"),
+            observed_high_bucket_c=25,
+            first_pullback_seen=True,
+            observation_finalized=True,
+        ),
+    )
+
+    assert adjusted[25] >= Decimal("0.55")
+    assert adjusted[25] == Decimal("0.55")
+    assert adjusted[26] == Decimal("0.45")
 
 
 def test_ensemble_service_uses_only_official_pullback_for_observation_constraints() -> None:

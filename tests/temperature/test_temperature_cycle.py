@@ -502,7 +502,7 @@ def test_temperature_entry_cycle_prefers_observed_bucket_yes_after_official_pull
 
     fair_values_by_token = {fair_value.token_id: fair_value for fair_value in result.fair_values}
 
-    assert fair_values_by_token["yes-token-17"].bucket_probability > Decimal("0.50")
+    assert fair_values_by_token["yes-token-17"].bucket_probability >= Decimal("0.55")
     assert fair_values_by_token["yes-token-17"].bucket_probability > (
         fair_values_by_token["yes-token-18"].bucket_probability
     )
