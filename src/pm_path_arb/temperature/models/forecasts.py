@@ -47,12 +47,26 @@ class OfficialObservationSnapshot(TemperatureBaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class OfficialForecastSnapshot(TemperatureBaseModel):
+    forecast_id: str
+    source_name: str
+    source_url: str | None = None
+    status: str = "success"
+    target_date: date
+    fetched_at: datetime
+    predicted_high_c: Decimal | None = None
+    predicted_high_ref: Decimal | None = None
+    reference_unit: str = "C"
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class ForecastSnapshot(TemperatureBaseModel):
     forecast_snapshot_id: str
     city_key: str
     target_date: date
     providers: list[ProviderForecast] = Field(default_factory=list)
     official_observation: OfficialObservationSnapshot | None = None
+    official_forecast: OfficialForecastSnapshot | None = None
     built_at: datetime
     freshness_ok: bool
     provider_disagreement_score: Decimal

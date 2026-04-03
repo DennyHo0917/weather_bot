@@ -16,6 +16,7 @@ from pm_path_arb.temperature.forecast.freshness import assess_forecast_freshness
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.forecasts import (
     ForecastSnapshot,
+    OfficialForecastSnapshot,
     OfficialObservationSnapshot,
     ProviderForecast,
     TemperatureDistribution,
@@ -212,6 +213,7 @@ class TemperatureEnsembleService:
         config: TemperatureForecastConfig,
         built_at: datetime,
         official_observation: OfficialObservationSnapshot | None = None,
+        official_forecast: OfficialForecastSnapshot | None = None,
         forecast_snapshot_id: str | None = None,
         distribution_id: str | None = None,
     ) -> EnsembleBuildResult:
@@ -377,6 +379,7 @@ class TemperatureEnsembleService:
             target_date=target_date,
             providers=audited_providers,
             official_observation=official_observation,
+            official_forecast=official_forecast,
             built_at=built_at,
             freshness_ok=True,
             provider_disagreement_score=disagreement,

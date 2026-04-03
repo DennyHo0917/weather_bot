@@ -10,6 +10,7 @@ from pm_path_arb.temperature.config import (
 )
 from pm_path_arb.temperature.models import (
     ForecastSnapshot,
+    OfficialForecastSnapshot,
     OfficialObservationSnapshot,
     ProviderForecast,
     ResolutionSource,
@@ -470,6 +471,16 @@ def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates() -> Non
                 metadata={"contract_alignment_mode": "station_name_aligned"},
             )
         ],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-next-day-no",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
+            target_date=date(2026, 4, 3),
+            fetched_at=now,
+            predicted_high_c=Decimal("16"),
+            predicted_high_ref=Decimal("16"),
+            reference_unit="C",
+        ),
         built_at=now,
         freshness_ok=True,
         provider_disagreement_score=Decimal("0.5"),
@@ -569,6 +580,16 @@ def test_temperature_entry_cycle_respects_configured_buy_no_max_entry_price() ->
                 metadata={"contract_alignment_mode": "station_name_aligned"},
             )
         ],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-next-day-no-cap",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
+            target_date=date(2026, 4, 3),
+            fetched_at=now,
+            predicted_high_c=Decimal("16"),
+            predicted_high_ref=Decimal("16"),
+            reference_unit="C",
+        ),
         built_at=now,
         freshness_ok=True,
         provider_disagreement_score=Decimal("0.5"),
@@ -735,6 +756,16 @@ def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates_for_fahr
                 metadata={"contract_alignment_mode": "station_name_aligned"},
             )
         ],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-next-day-no-f",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX",
+            target_date=date(2026, 4, 3),
+            fetched_at=now,
+            predicted_high_c=Decimal("22"),
+            predicted_high_ref=Decimal("72"),
+            reference_unit="F",
+        ),
         built_at=now,
         freshness_ok=True,
         provider_disagreement_score=Decimal("0.5"),
@@ -764,3 +795,272 @@ def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates_for_fahr
     assert "no-token-66-67" in planned_token_ids
     assert "no-token-72-73" not in planned_token_ids
     assert "no-token-74-75" not in planned_token_ids
+
+
+def test_temperature_entry_cycle_requires_official_next_day_forecast_for_buy_no() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-next-day-no-missing-official",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 3),
+        event_id="evt-next-day-no-missing-official",
+        event_slug="evt-next-day-no-missing-official",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="EGLC",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-12",
+                token_id="yes-token-12",
+                yes_token_id="yes-token-12",
+                no_token_id="no-token-12",
+                condition_id="condition-12",
+                raw_label="12C",
+                bucket_label="12C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("12"),
+                upper_bound_c=Decimal("12"),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-next-day-no-missing-official",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        probabilities_by_temp_c={16: Decimal("1.0")},
+        support_min_c=16,
+        support_max_c=16,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-next-day-no-missing-official",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-next-day-no-missing-official",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("16"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert not any(candidate.side == "buy_no" for candidate in result.planned_candidates)
+
+
+def test_temperature_entry_cycle_skips_open_low_bucket_that_intersects_fahrenheit_band() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 3, 9, 21, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-chicago-next-day-no",
+        city_key="Chicago",
+        display_name="Chicago, Illinois, United States",
+        timezone="America/Chicago",
+        target_date=date(2026, 4, 4),
+        event_id="322570",
+        event_slug="highest-temperature-in-chicago-on-april-4-2026",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KORD",
+            url="https://www.wunderground.com/history/daily/us/il/chicago/KORD",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-57-below",
+                token_id="yes-token-57-below",
+                yes_token_id="yes-token-57-below",
+                no_token_id="no-token-57-below",
+                condition_id="condition-57-below",
+                raw_label="Will the highest temperature in Chicago be 57°F or below on April 4?",
+                bucket_label="below 13C",
+                bucket_shape=TemperatureBucketShape.OPEN_LOW,
+                reference_unit="F",
+                lower_bound_ref=None,
+                upper_bound_ref=Decimal("57"),
+                lower_bound_c=None,
+                upper_bound_c=Decimal("13"),
+                best_bid=Decimal("0.48"),
+                best_ask=Decimal("0.51"),
+                no_best_bid=Decimal("0.49"),
+                no_best_ask=Decimal("0.52"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-58-59",
+                token_id="yes-token-58-59",
+                yes_token_id="yes-token-58-59",
+                no_token_id="no-token-58-59",
+                condition_id="condition-58-59",
+                raw_label="Will the highest temperature in Chicago be between 58-59°F on April 4?",
+                bucket_label="14C to 15C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("58"),
+                upper_bound_ref=Decimal("59"),
+                lower_bound_c=Decimal("14"),
+                upper_bound_c=Decimal("15"),
+                best_bid=Decimal("0.13"),
+                best_ask=Decimal("0.15"),
+                no_best_bid=Decimal("0.85"),
+                no_best_ask=Decimal("0.87"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-60-61",
+                token_id="yes-token-60-61",
+                yes_token_id="yes-token-60-61",
+                no_token_id="no-token-60-61",
+                condition_id="condition-60-61",
+                raw_label="Will the highest temperature in Chicago be between 60-61°F on April 4?",
+                bucket_label="15C to 16C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("60"),
+                upper_bound_ref=Decimal("61"),
+                lower_bound_c=Decimal("15"),
+                upper_bound_c=Decimal("16"),
+                best_bid=Decimal("0.14"),
+                best_ask=Decimal("0.15"),
+                no_best_bid=Decimal("0.85"),
+                no_best_ask=Decimal("0.86"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-62-63",
+                token_id="yes-token-62-63",
+                yes_token_id="yes-token-62-63",
+                no_token_id="no-token-62-63",
+                condition_id="condition-62-63",
+                raw_label="Will the highest temperature in Chicago be between 62-63°F on April 4?",
+                bucket_label="17C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("62"),
+                upper_bound_ref=Decimal("63"),
+                lower_bound_c=Decimal("17"),
+                upper_bound_c=Decimal("18"),
+                best_bid=Decimal("0.16"),
+                best_ask=Decimal("0.17"),
+                no_best_bid=Decimal("0.83"),
+                no_best_ask=Decimal("0.84"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-chicago-next-day-no",
+        city_key="Chicago",
+        target_date=date(2026, 4, 4),
+        probabilities_by_temp_c={
+            14: Decimal("0.2"),
+            15: Decimal("0.3"),
+            16: Decimal("0.3"),
+            17: Decimal("0.2"),
+        },
+        support_min_c=14,
+        support_max_c=17,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-chicago-next-day-no",
+        city_key="Chicago",
+        target_date=date(2026, 4, 4),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-chicago-next-day-no",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("16"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-chicago-next-day-no",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/us/il/chicago/KORD",
+            target_date=date(2026, 4, 4),
+            fetched_at=now,
+            predicted_high_c=Decimal("13.889"),
+            predicted_high_ref=Decimal("57"),
+            reference_unit="F",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
+    assert "no-token-57-below" not in planned_token_ids
+    assert "no-token-58-59" not in planned_token_ids
+    assert "no-token-60-61" not in planned_token_ids
+    assert "no-token-62-63" in planned_token_ids

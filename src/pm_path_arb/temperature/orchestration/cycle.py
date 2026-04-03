@@ -94,6 +94,42 @@ def _predicted_high_bucket(
     return int(mean_temp_c.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _official_predicted_high_bucket(
+    forecast_snapshot: ForecastSnapshot,
+    *,
+    unit: str = "C",
+) -> int | None:
+    official_forecast = forecast_snapshot.official_forecast
+    if (
+        official_forecast is None
+        or official_forecast.status != "success"
+        or official_forecast.predicted_high_c is None
+    ):
+        return None
+    requested_unit = unit.upper()
+    source_unit = official_forecast.reference_unit.upper()
+    if requested_unit == source_unit and official_forecast.predicted_high_ref is not None:
+        return int(
+            official_forecast.predicted_high_ref.quantize(
+                Decimal("1"),
+                rounding=ROUND_HALF_UP,
+            )
+        )
+    if requested_unit == "F":
+        return int(
+            _to_fahrenheit(official_forecast.predicted_high_c).quantize(
+                Decimal("1"),
+                rounding=ROUND_HALF_UP,
+            )
+        )
+    return int(
+        official_forecast.predicted_high_c.quantize(
+            Decimal("1"),
+            rounding=ROUND_HALF_UP,
+        )
+    )
+
+
 def _bucket_intersects_band(
     *,
     bucket: TemperatureBucketMarket,
@@ -205,7 +241,7 @@ def _build_buy_no_candidate(
 def _build_next_day_no_band_candidates(
     *,
     event: TemperatureMarketEvent,
-    distribution: TemperatureDistribution,
+    forecast_snapshot: ForecastSnapshot,
     forecast_snapshot_id: str,
     created_at: datetime,
     execution: TemperatureExecutionConfig,
@@ -222,7 +258,10 @@ def _build_next_day_no_band_candidates(
 
     for bucket_index, bucket in enumerate(event.buckets):
         band_unit = bucket.reference_unit.upper()
-        predicted_bucket = _predicted_high_bucket(distribution, unit=band_unit)
+        predicted_bucket = _official_predicted_high_bucket(
+            forecast_snapshot,
+            unit=band_unit,
+        )
         if predicted_bucket is None:
             continue
         if band_unit == "F":
@@ -497,7 +536,7 @@ class TemperatureEntryCycleService:
         next_day_no_fair_values, next_day_no_envelopes, next_day_no_scores = (
             _build_next_day_no_band_candidates(
                 event=event,
-                distribution=active_distribution,
+                forecast_snapshot=forecast_snapshot,
                 forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
                 created_at=now,
                 execution=execution,

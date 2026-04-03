@@ -6,6 +6,7 @@ from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.config import TemperatureForecastConfig
 from pm_path_arb.temperature.forecast.base import ForecastRequest
 from pm_path_arb.temperature.forecast.ensemble import EnsembleBuildResult, TemperatureEnsembleService
+from pm_path_arb.temperature.forecast.official_forecasts import TemperatureOfficialForecastService
 from pm_path_arb.temperature.forecast.observations import TemperatureOfficialObservationService
 from pm_path_arb.temperature.forecast.registry import ForecastProviderRegistry
 from pm_path_arb.temperature.models.forecasts import ProviderForecast
@@ -19,10 +20,14 @@ class TemperatureForecastPipelineService:
         registry: ForecastProviderRegistry,
         ensemble_service: TemperatureEnsembleService | None = None,
         observation_service: TemperatureOfficialObservationService | None = None,
+        official_forecast_service: TemperatureOfficialForecastService | None = None,
     ) -> None:
         self._registry = registry
         self._ensemble_service = ensemble_service or TemperatureEnsembleService()
         self._observation_service = observation_service or TemperatureOfficialObservationService()
+        self._official_forecast_service = (
+            official_forecast_service or TemperatureOfficialForecastService()
+        )
 
     def fetch_and_build(
         self,
@@ -33,6 +38,10 @@ class TemperatureForecastPipelineService:
     ) -> EnsembleBuildResult:
         fetched_at = built_at or datetime.now(UTC)
         official_observation = self._observation_service.fetch(
+            request=request,
+            built_at=fetched_at,
+        )
+        official_forecast = self._official_forecast_service.fetch(
             request=request,
             built_at=fetched_at,
         )
@@ -88,6 +97,7 @@ class TemperatureForecastPipelineService:
             target_date=request.target_date,
             providers=forecasts,
             official_observation=official_observation,
+            official_forecast=official_forecast,
             config=config,
             built_at=fetched_at,
         )

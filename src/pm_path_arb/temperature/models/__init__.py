@@ -11,6 +11,7 @@ from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, Resolu
 from pm_path_arb.temperature.models.decisions import DecisionLogRecord, ExecutionIntent, TradeCandidate
 from pm_path_arb.temperature.models.forecasts import (
     ForecastSnapshot,
+    OfficialForecastSnapshot,
     OfficialObservationSnapshot,
     ProviderForecast,
     TemperatureDistribution,
@@ -29,6 +30,7 @@ __all__ = [
     "FillJournalRecord",
     "ForecastSnapshot",
     "HourlyTemperaturePoint",
+    "OfficialForecastSnapshot",
     "OfficialObservationSnapshot",
     "ObservedPortfolioState",
     "OrderJournalRecord",
