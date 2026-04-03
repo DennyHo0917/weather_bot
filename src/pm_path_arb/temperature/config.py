@@ -105,6 +105,10 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
     max_quote_age_seconds: int = 900
     buy_no: bool = False
     buy_no_max_entry_price: Decimal = Decimal("0.95")
+    next_day_shift_threshold_c: int = 2
+    next_day_shift_threshold_f: int = 3
+    next_day_shift_confirmations: int = 2
+    next_day_shift_min_hours_before_target_day: int = 2
     maker_tick_improvement: int = 1
     entry_buffer_ticks: int = 0
     exit_buffer_ticks: int = 1
@@ -124,6 +128,14 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
             raise ConfigurationError("min_quote_lifetime_seconds must be <= t1_seconds")
         if not Decimal("0") < self.buy_no_max_entry_price < Decimal("1"):
             raise ConfigurationError("buy_no_max_entry_price must be between 0 and 1")
+        if self.next_day_shift_threshold_c < 1:
+            raise ConfigurationError("next_day_shift_threshold_c must be >= 1")
+        if self.next_day_shift_threshold_f < 1:
+            raise ConfigurationError("next_day_shift_threshold_f must be >= 1")
+        if self.next_day_shift_confirmations < 1:
+            raise ConfigurationError("next_day_shift_confirmations must be >= 1")
+        if self.next_day_shift_min_hours_before_target_day < 0:
+            raise ConfigurationError("next_day_shift_min_hours_before_target_day must be >= 0")
         return self
 
 
@@ -215,6 +227,12 @@ def load_temperature_strategy_config(
             max_quote_age_seconds=settings.polymarket_temperature_max_quote_age_seconds,
             buy_no=settings.polymarket_temperature_buy_no,
             buy_no_max_entry_price=settings.polymarket_temperature_buy_no_max_entry_price,
+            next_day_shift_threshold_c=settings.polymarket_temperature_next_day_shift_threshold_c,
+            next_day_shift_threshold_f=settings.polymarket_temperature_next_day_shift_threshold_f,
+            next_day_shift_confirmations=settings.polymarket_temperature_next_day_shift_confirmations,
+            next_day_shift_min_hours_before_target_day=(
+                settings.polymarket_temperature_next_day_shift_min_hours_before_target_day
+            ),
             maker_tick_improvement=settings.polymarket_temperature_maker_tick_improvement,
             entry_buffer_ticks=settings.polymarket_temperature_entry_buffer_ticks,
             exit_buffer_ticks=settings.polymarket_temperature_exit_buffer_ticks,

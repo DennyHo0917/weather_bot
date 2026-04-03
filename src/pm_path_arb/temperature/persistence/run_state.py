@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from pm_path_arb.infra.storage import JsonlModelStore
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
-from pm_path_arb.temperature.models import TemperatureRun
+from pm_path_arb.temperature.models import TemperatureNextDayNoAnchorState, TemperatureRun
 
 
 class FileTemperatureRunStateStore:
@@ -27,6 +28,10 @@ class FileTemperatureRunStateStore:
     def transition_path(self) -> Path:
         return self._transition_store.path
 
+    @property
+    def next_day_no_anchor_state_path(self) -> Path:
+        return self._root_dir / "next_day_no_anchor_states.json"
+
     def save_run(self, run: TemperatureRun) -> Path:
         path = self.run_state_path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,3 +49,28 @@ class FileTemperatureRunStateStore:
 
     def load_transitions(self) -> list[StateTransitionRecord]:
         return self._transition_store.load_all()
+
+    def save_next_day_no_anchor_states(
+        self,
+        states: dict[str, TemperatureNextDayNoAnchorState],
+    ) -> Path:
+        path = self.next_day_no_anchor_state_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            market_event_id: state.model_dump(mode="json")
+            for market_event_id, state in sorted(states.items())
+        }
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def load_next_day_no_anchor_states(self) -> dict[str, TemperatureNextDayNoAnchorState]:
+        path = self.next_day_no_anchor_state_path
+        if not path.exists():
+            return {}
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return {}
+        return {
+            str(market_event_id): TemperatureNextDayNoAnchorState.model_validate(raw_state)
+            for market_event_id, raw_state in payload.items()
+        }

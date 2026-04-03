@@ -29,6 +29,12 @@ def run_env_temperature_live(
         raise ConfigurationError("temperature live step_count must be >= 1")
 
     started_at = now or utc_now()
+    run_state_store = getattr(temperature_stack, "run_state_store", None)
+    initial_next_day_no_anchor_states = (
+        {}
+        if run_state_store is None
+        else run_state_store.load_next_day_no_anchor_states()
+    )
     result = temperature_stack.automation_service.run_once(
         strategy_config=temperature_stack.strategy_config,
         now=started_at,
@@ -38,7 +44,12 @@ def run_env_temperature_live(
         limit_per_type=limit_per_type,
         initial_ledger=initial_ledger,
         initial_exposure=initial_exposure,
+        initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
     )
+    if run_state_store is not None and result.session_result is not None:
+        run_state_store.save_next_day_no_anchor_states(
+            result.session_result.next_day_no_anchor_states
+        )
     payload = result.model_dump(mode="json")
     reconciliation_snapshot = None
     if result.session_result is not None:

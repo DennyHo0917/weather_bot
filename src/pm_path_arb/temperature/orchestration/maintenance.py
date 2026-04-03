@@ -30,6 +30,7 @@ class TemperatureInventoryMaintenanceService:
         execution: TemperatureExecutionConfig,
         now: datetime,
         remaining_t1_cycles: int | None = None,
+        cancel_stale_next_day_buy_no_orders: bool = False,
     ) -> TemperatureMaintenanceCycleResult:
         fair_values_by_token = {fair_value.token_id: fair_value for fair_value in fair_values}
         buckets_by_token = build_tradable_bucket_map(event.buckets)
@@ -53,6 +54,23 @@ class TemperatureInventoryMaintenanceService:
             fair_value = fair_values_by_token.get(order.token_id)
             bucket = buckets_by_token.get(order.token_id)
             if fair_value is None or bucket is None:
+                if (
+                    cancel_stale_next_day_buy_no_orders
+                    and order.position_id is None
+                    and order.rationale == "buy_no_next_day_band_entry"
+                ):
+                    intents.append(
+                        ExecutionIntent(
+                            intent_id=f"{order.order_id}:cancel",
+                            action=ExecutionIntentAction.CANCEL,
+                            token_id=order.token_id,
+                            order_id=order.order_id,
+                            candidate_id=order.candidate_id,
+                            position_id=order.position_id,
+                            reason="forecast_anchor_shifted",
+                            created_at=now,
+                        )
+                    )
                 continue
             if order.position_id is not None:
                 open_exit_tokens.add(order.token_id)

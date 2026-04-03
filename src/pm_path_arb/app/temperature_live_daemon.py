@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import threading
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -24,7 +25,7 @@ from pm_path_arb.domain.entities.settlement import SettlementReport
 from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.temperature.execution import PaperExecutionLedger
-from pm_path_arb.temperature.models import TemperatureMarketEvent
+from pm_path_arb.temperature.models import TemperatureMarketEvent, TemperatureNextDayNoAnchorState
 from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
 
@@ -124,6 +125,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._exposure = TemperatureExposureSnapshot()
         self._exposure_builder = TemperatureExposureBuilder()
         self._tracked_events_by_id: dict[str, TemperatureMarketEvent] = {}
+        run_state_store = getattr(self._stack, "run_state_store", None)
+        self._next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] = (
+            {}
+            if run_state_store is None
+            else run_state_store.load_next_day_no_anchor_states()
+        )
         self._config = TemperatureLiveDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
             cycle_interval_seconds=_HOURLY_CYCLE_INTERVAL_SECONDS,
@@ -181,6 +188,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             export_replay_dataset=False,
             initial_ledger=self._ledger,
             initial_exposure=self._exposure,
+            initial_next_day_no_anchor_states=self._next_day_no_anchor_states,
         )
         reconciliation_healthy = None
         reconciliation_actions: list[str] = []
@@ -190,6 +198,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
         if result.session_result is not None:
             self._ledger = result.session_result.batch_result.ledger.model_copy(deep=True)
             self._exposure = result.session_result.batch_result.exposure.model_copy(deep=True)
+            self._next_day_no_anchor_states = {
+                market_event_id: state.model_copy(deep=True)
+                for market_event_id, state in result.session_result.next_day_no_anchor_states.items()
+            }
             current_events = [
                 output.cycle_input.event
                 for output in result.session_result.batch_result.outputs
@@ -221,6 +233,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
             previous=self._exposure,
         )
         finished_at = utc_now()
+        self._prune_next_day_no_anchor_states(now=finished_at)
+        self._persist_next_day_no_anchor_states()
         warnings = [
             warning
             for city_result in result.city_results
@@ -294,6 +308,21 @@ class EnvDrivenTemperatureLiveCycleRunner:
         if not use_available_balance:
             return balance
         return max(Decimal("0"), balance - Decimal(str(min_cash_buffer_usd)))
+
+    def _prune_next_day_no_anchor_states(self, *, now) -> None:
+        retained: dict[str, TemperatureNextDayNoAnchorState] = {}
+        for market_event_id, state in self._next_day_no_anchor_states.items():
+            local_today = now.astimezone(ZoneInfo(state.timezone)).date()
+            if (state.target_date - local_today).days <= 0:
+                continue
+            retained[market_event_id] = state
+        self._next_day_no_anchor_states = retained
+
+    def _persist_next_day_no_anchor_states(self) -> None:
+        run_state_store = getattr(self._stack, "run_state_store", None)
+        if run_state_store is None:
+            return
+        run_state_store.save_next_day_no_anchor_states(self._next_day_no_anchor_states)
 
 
 def build_env_temperature_live_daemon(context: BootstrapContext) -> TemperatureLiveDaemonService:

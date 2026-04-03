@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 
@@ -37,11 +38,12 @@ def test_telegram_notifier_resolves_chat_id_and_sends_summary_and_table() -> Non
     notifier = TelegramNotifier(
         bot_token="token",
         client=client,
+        font_path="/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
     )
 
     notifier.send_cycle_update(
         summary="第 1 轮完成：NO 下单 2 条",
-        table="本轮下单意图：\n| 市场 | 价格 |",
+        table="Intent table:\n| Market | Price |",
     )
 
     assert requests[0][0].endswith("/getUpdates")
@@ -54,11 +56,43 @@ def test_telegram_notifier_resolves_chat_id_and_sends_summary_and_table() -> Non
     assert b"temperature-intents.png" in requests[2][2]
 
 
+def test_telegram_notifier_falls_back_to_preformatted_text_when_cjk_font_is_unavailable() -> None:
+    requests: list[tuple[str, str, bytes]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        requests.append((str(request.url), request.headers.get("content-type", ""), request.content))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 99}})
+
+    client = httpx.Client(transport=httpx.MockTransport(_handler))
+    notifier = TelegramNotifier(
+        bot_token="token",
+        chat_id="123456",
+        client=client,
+        font_path=str(Path("/missing/cjk-font.ttf")),
+    )
+
+    notifier.send_cycle_update(
+        summary="第 1 轮完成：NO 下单 2 条",
+        table="本轮下单意图：\n| 市场名称 | 价格 |",
+    )
+
+    assert requests[0][0].endswith("/sendMessage")
+    summary_body = json.loads(requests[0][2].decode("utf-8"))
+    assert summary_body["text"] == "第 1 轮完成：NO 下单 2 条"
+
+    assert requests[1][0].endswith("/sendMessage")
+    table_body = json.loads(requests[1][2].decode("utf-8"))
+    assert table_body["parse_mode"] == "HTML"
+    assert "<pre>" in table_body["text"]
+    assert "本轮下单意图：" in table_body["text"]
+
+
 def test_build_env_telegram_notifier_returns_none_when_disabled() -> None:
     class _Settings:
         polymarket_telegram_enabled = False
         polymarket_telegram_bot_token = None
         polymarket_telegram_chat_id = None
         polymarket_telegram_api_host = "https://api.telegram.org"
+        polymarket_telegram_font_path = None
 
     assert build_env_telegram_notifier(_Settings()) is None

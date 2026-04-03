@@ -24,6 +24,7 @@ from pm_path_arb.temperature.models import (
     TemperatureCityProfile,
     TemperatureDistribution,
     TemperatureMarketEvent,
+    TemperatureNextDayNoAnchorState,
     TemperatureRun,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
@@ -51,6 +52,7 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     allow_buy_yes: bool = True
     allow_buy_no: bool = True
     allowed_token_ids: tuple[str, ...] | None = None
+    next_day_no_anchor_state: TemperatureNextDayNoAnchorState | None = None
     remaining_t1_cycles: int | None = None
     fee_rate_bps: Decimal = Decimal("0")
 
@@ -127,6 +129,7 @@ class TemperaturePaperScheduler:
                 allow_buy_yes=cycle_input.allow_buy_yes,
                 allow_buy_no=cycle_input.allow_buy_no,
                 allowed_token_ids=cycle_input.allowed_token_ids,
+                next_day_no_anchor_state=cycle_input.next_day_no_anchor_state,
                 exposure=working_exposure.model_copy(deep=True),
                 kill_switch=kill_switch,
                 alpha=alpha,
@@ -145,6 +148,7 @@ class TemperaturePaperScheduler:
                 execution=execution,
                 now=now,
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
+                cancel_stale_next_day_buy_no_orders=cycle_result.next_day_no_anchor_shift_confirmed,
             )
             execution_result = None
             approved_side_by_candidate_id = {

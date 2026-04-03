@@ -18,6 +18,7 @@ from pm_path_arb.temperature.models import (
     TemperatureCityProfile,
     TemperatureDistribution,
     TemperatureMarketEvent,
+    TemperatureNextDayNoAnchorState,
 )
 from pm_path_arb.temperature.orchestration import TemperatureEntryCycleService
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
@@ -382,6 +383,7 @@ def test_temperature_entry_cycle_builds_buy_no_candidate_after_official_new_high
         event=event,
         distribution=distribution,
         forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
         exposure=TemperatureExposureSnapshot(),
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
@@ -490,6 +492,7 @@ def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates() -> Non
         event=event,
         distribution=distribution,
         forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
         exposure=TemperatureExposureSnapshot(),
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
@@ -511,6 +514,277 @@ def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates() -> Non
     assert "no-token-14" not in planned_token_ids
     assert "no-token-16" not in planned_token_ids
     assert "no-token-18" not in planned_token_ids
+
+
+def test_temperature_entry_cycle_keeps_next_day_buy_no_anchor_until_shift_is_confirmed() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 7, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-next-day-no-anchor",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 3),
+        event_id="evt-next-day-no-anchor",
+        event_slug="evt-next-day-no-anchor",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="EGLC",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{temp_c}",
+                token_id=f"yes-token-{temp_c}",
+                yes_token_id=f"yes-token-{temp_c}",
+                no_token_id=f"no-token-{temp_c}",
+                condition_id=f"condition-{temp_c}",
+                raw_label=f"{temp_c}C",
+                bucket_label=f"{temp_c}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(temp_c),
+                upper_bound_c=Decimal(temp_c),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for temp_c in (12, 13, 14, 15, 16, 17, 18, 19)
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-next-day-no-anchor",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        probabilities_by_temp_c={
+            14: Decimal("0.10"),
+            15: Decimal("0.22"),
+            16: Decimal("0.36"),
+            17: Decimal("0.20"),
+            18: Decimal("0.08"),
+            19: Decimal("0.04"),
+        },
+        support_min_c=14,
+        support_max_c=19,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-next-day-no-anchor",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-next-day-no-anchor",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("18"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-next-day-no-anchor",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
+            target_date=date(2026, 4, 3),
+            fetched_at=now,
+            predicted_high_c=Decimal("18"),
+            predicted_high_ref=Decimal("18"),
+            reference_unit="C",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+    prior_anchor = TemperatureNextDayNoAnchorState(
+        market_event_id=event.market_event_id,
+        city_key=event.city_key,
+        timezone=event.timezone,
+        target_date=event.target_date,
+        reference_unit="C",
+        anchor_predicted_bucket=16,
+        anchored_at=now,
+        source_name="wunderground.com",
+        source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
+        forecast_id="official-forecast-old",
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        next_day_no_anchor_state=prior_anchor,
+    )
+
+    planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
+    assert {"no-token-12", "no-token-13", "no-token-19"} <= planned_token_ids
+    assert "no-token-14" not in planned_token_ids
+    assert result.next_day_no_anchor_shift_confirmed is False
+    assert result.next_day_no_anchor_state is not None
+    assert result.next_day_no_anchor_state.anchor_predicted_bucket == 16
+    assert result.next_day_no_anchor_state.pending_predicted_bucket == 18
+    assert result.next_day_no_anchor_state.pending_confirmation_count == 1
+
+
+def test_temperature_entry_cycle_reanchors_next_day_buy_no_after_two_significant_updates() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 8, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-next-day-no-reanchor",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 3),
+        event_id="evt-next-day-no-reanchor",
+        event_slug="evt-next-day-no-reanchor",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="EGLC",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{temp_c}",
+                token_id=f"yes-token-{temp_c}",
+                yes_token_id=f"yes-token-{temp_c}",
+                no_token_id=f"no-token-{temp_c}",
+                condition_id=f"condition-{temp_c}",
+                raw_label=f"{temp_c}C",
+                bucket_label=f"{temp_c}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(temp_c),
+                upper_bound_c=Decimal(temp_c),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for temp_c in (12, 13, 14, 15, 16, 17, 18, 19)
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-next-day-no-reanchor",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        probabilities_by_temp_c={
+            14: Decimal("0.10"),
+            15: Decimal("0.22"),
+            16: Decimal("0.36"),
+            17: Decimal("0.20"),
+            18: Decimal("0.08"),
+            19: Decimal("0.04"),
+        },
+        support_min_c=14,
+        support_max_c=19,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-next-day-no-reanchor",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-next-day-no-reanchor",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("18"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-next-day-no-reanchor",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
+            target_date=date(2026, 4, 3),
+            fetched_at=now,
+            predicted_high_c=Decimal("18"),
+            predicted_high_ref=Decimal("18"),
+            reference_unit="C",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+    prior_anchor = TemperatureNextDayNoAnchorState(
+        market_event_id=event.market_event_id,
+        city_key=event.city_key,
+        timezone=event.timezone,
+        target_date=event.target_date,
+        reference_unit="C",
+        anchor_predicted_bucket=16,
+        anchored_at=now,
+        source_name="wunderground.com",
+        source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
+        forecast_id="official-forecast-old",
+        pending_predicted_bucket=18,
+        pending_started_at=now,
+        pending_confirmation_count=1,
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        next_day_no_anchor_state=prior_anchor,
+    )
+
+    planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
+    assert {"no-token-12", "no-token-13", "no-token-14", "no-token-15"} <= planned_token_ids
+    assert "no-token-19" not in planned_token_ids
+    assert result.next_day_no_anchor_shift_confirmed is True
+    assert result.next_day_no_anchor_state is not None
+    assert result.next_day_no_anchor_state.anchor_predicted_bucket == 18
+    assert result.next_day_no_anchor_state.pending_predicted_bucket is None
+    assert result.next_day_no_anchor_state.pending_confirmation_count == 0
 
 
 def test_temperature_entry_cycle_respects_configured_buy_no_max_entry_price() -> None:

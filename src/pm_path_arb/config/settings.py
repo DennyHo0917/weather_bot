@@ -139,6 +139,10 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_max_quote_age_seconds: int = 900
     polymarket_temperature_buy_no: bool = False
     polymarket_temperature_buy_no_max_entry_price: Decimal = Decimal("0.95")
+    polymarket_temperature_next_day_shift_threshold_c: int = 2
+    polymarket_temperature_next_day_shift_threshold_f: int = 3
+    polymarket_temperature_next_day_shift_confirmations: int = 2
+    polymarket_temperature_next_day_shift_min_hours_before_target_day: int = 2
     polymarket_temperature_order_shares: Decimal | None = None
     polymarket_temperature_forecast_providers: str = "open_meteo,noaa_gfs,icon"
     polymarket_temperature_forecast_min_quorum: int = 3
@@ -182,6 +186,7 @@ class EnvSettings(BaseSettings):
     polymarket_telegram_bot_token: SecretStr | None = None
     polymarket_telegram_chat_id: str | None = None
     polymarket_telegram_api_host: str = "https://api.telegram.org"
+    polymarket_telegram_font_path: str | None = None
 
     @property
     def polymarket_live_kill_switch_path(self) -> Path | None:

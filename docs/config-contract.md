@@ -169,6 +169,26 @@ These remain the canonical source for shared infrastructure:
   - kill-switch input for excessive cancel/reprice loops
   - phase-1 default: `8`
 
+- `POLYMARKET_TEMPERATURE_NEXT_DAY_SHIFT_THRESHOLD_C`
+  - integer
+  - minimum persistent forecast-center drift, in Celsius, required before next-day `buy_no` may re-anchor
+  - phase-1 default: `2`
+
+- `POLYMARKET_TEMPERATURE_NEXT_DAY_SHIFT_THRESHOLD_F`
+  - integer
+  - minimum persistent forecast-center drift, in Fahrenheit, required before next-day `buy_no` may re-anchor
+  - phase-1 default: `3`
+
+- `POLYMARKET_TEMPERATURE_NEXT_DAY_SHIFT_CONFIRMATIONS`
+  - integer
+  - how many consecutive forecast refreshes must confirm the new center before next-day `buy_no` cancels old resting orders and switches thesis
+  - phase-1 default: `2`
+
+- `POLYMARKET_TEMPERATURE_NEXT_DAY_SHIFT_MIN_HOURS_BEFORE_TARGET_DAY`
+  - integer
+  - minimum remaining hours before the target city's local day starts; below this window the system keeps the old next-day anchor instead of re-anchoring
+  - phase-1 default: `2`
+
 ### Risk
 
 - `POLYMARKET_TEMPERATURE_MAX_ORDER_NOTIONAL_USD`

@@ -12,7 +12,11 @@ from pm_path_arb.temperature.execution import (
     PaperFillModel,
     TemperaturePaperExecutionSimulator,
 )
-from pm_path_arb.temperature.models import TemperatureMarketEvent, TemperatureRun
+from pm_path_arb.temperature.models import (
+    TemperatureMarketEvent,
+    TemperatureNextDayNoAnchorState,
+    TemperatureRun,
+)
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.cities import TemperatureCityProfile
 from pm_path_arb.temperature.orchestration.preparation import TemperatureForecastCycleBuilder
@@ -33,6 +37,7 @@ class TemperaturePaperSessionResult(TemperatureBaseModel):
     batch_result: TemperaturePaperBatchResult
     step_results: list[TemperaturePaperBatchResult] = Field(default_factory=list)
     replay_dataset_path: Path | None = None
+    next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] = Field(default_factory=dict)
 
 
 class TemperaturePaperSessionStep(TemperatureBaseModel):
@@ -134,6 +139,7 @@ class TemperaturePaperSessionService:
         export_replay_dataset: bool = True,
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
+        initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
     ) -> TemperaturePaperSessionResult:
         return self.run_timeline(
             strategy_config=strategy_config,
@@ -142,6 +148,7 @@ class TemperaturePaperSessionService:
             export_replay_dataset=export_replay_dataset,
             initial_ledger=initial_ledger,
             initial_exposure=initial_exposure,
+            initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
         )
 
     def run_t1_session(
@@ -155,6 +162,7 @@ class TemperaturePaperSessionService:
         export_replay_dataset: bool = True,
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
+        initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
     ) -> TemperaturePaperSessionResult:
         steps = self._timeline_planner.build_t1_steps(
             cycle_inputs=cycle_inputs,
@@ -169,6 +177,7 @@ class TemperaturePaperSessionService:
             export_replay_dataset=export_replay_dataset,
             initial_ledger=initial_ledger,
             initial_exposure=initial_exposure,
+            initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
         )
 
     def run_forecast_t1_session(
@@ -184,6 +193,7 @@ class TemperaturePaperSessionService:
         remaining_t1_cycles_by_event: dict[str, int] | None = None,
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
+        initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
     ) -> TemperaturePaperSessionResult:
         if self._forecast_cycle_builder is None:
             raise ValueError("forecast_cycle_builder is required for forecast-driven sessions")
@@ -229,6 +239,7 @@ class TemperaturePaperSessionService:
             export_replay_dataset=export_replay_dataset,
             initial_ledger=initial_ledger,
             initial_exposure=initial_exposure,
+            initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
         )
 
     def run_timeline(
@@ -240,6 +251,7 @@ class TemperaturePaperSessionService:
         export_replay_dataset: bool = True,
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
+        initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
     ) -> TemperaturePaperSessionResult:
         if not steps:
             raise ValueError("paper session timeline requires at least one step")
@@ -266,11 +278,18 @@ class TemperaturePaperSessionService:
             if initial_ledger is not None
             else None
         )
+        working_next_day_no_anchor_states = {
+            market_event_id: state.model_copy(deep=True)
+            for market_event_id, state in (initial_next_day_no_anchor_states or {}).items()
+        }
         step_results: list[TemperaturePaperBatchResult] = []
         for step in ordered_steps:
             effective_cycle_inputs = [
                 self._annotate_cycle_input_strategy(
-                    cycle_input=cycle_input,
+                    cycle_input=self._annotate_cycle_input_next_day_no_anchor(
+                        cycle_input=cycle_input,
+                        anchor_states=working_next_day_no_anchor_states,
+                    ),
                     strategy_config=strategy_config,
                     now=step.at,
                 )
@@ -304,6 +323,10 @@ class TemperaturePaperSessionService:
             step_results.append(batch_result)
             working_exposure = batch_result.exposure
             working_ledger = batch_result.ledger
+            working_next_day_no_anchor_states = self._merge_next_day_no_anchor_states(
+                current=working_next_day_no_anchor_states,
+                batch_result=batch_result,
+            )
         stopped_run, _ = self._runtime.stop(run)
         final_batch_result = TemperaturePaperBatchResult(
             outputs=[output for result in step_results for output in result.outputs],
@@ -326,6 +349,7 @@ class TemperaturePaperSessionService:
             batch_result=final_batch_result,
             step_results=step_results,
             replay_dataset_path=replay_dataset_path,
+            next_day_no_anchor_states=working_next_day_no_anchor_states,
         )
 
     @staticmethod
@@ -345,3 +369,32 @@ class TemperaturePaperSessionService:
                 "allow_buy_no": allow_buy_no,
             }
         )
+
+    @staticmethod
+    def _annotate_cycle_input_next_day_no_anchor(
+        *,
+        cycle_input: TemperaturePaperCycleInput,
+        anchor_states: dict[str, TemperatureNextDayNoAnchorState],
+    ) -> TemperaturePaperCycleInput:
+        return cycle_input.model_copy(
+            update={
+                "next_day_no_anchor_state": anchor_states.get(cycle_input.event.market_event_id)
+            }
+        )
+
+    @staticmethod
+    def _merge_next_day_no_anchor_states(
+        *,
+        current: dict[str, TemperatureNextDayNoAnchorState],
+        batch_result: TemperaturePaperBatchResult,
+    ) -> dict[str, TemperatureNextDayNoAnchorState]:
+        merged = {
+            market_event_id: state.model_copy(deep=True)
+            for market_event_id, state in current.items()
+        }
+        for output in batch_result.outputs:
+            state = output.cycle_result.next_day_no_anchor_state
+            if state is None:
+                continue
+            merged[output.cycle_input.event.market_event_id] = state.model_copy(deep=True)
+        return merged

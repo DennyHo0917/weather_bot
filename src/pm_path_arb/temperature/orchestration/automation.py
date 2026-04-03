@@ -9,7 +9,11 @@ from pydantic import Field
 from pm_path_arb.temperature.catalog import CatalogCityContext, CatalogSnapshot, TemperatureMarketCatalogService
 from pm_path_arb.temperature.config import TemperatureStrategyConfig
 from pm_path_arb.temperature.execution import PaperExecutionLedger
-from pm_path_arb.temperature.models import TemperatureCityProfile, TemperatureRun
+from pm_path_arb.temperature.models import (
+    TemperatureCityProfile,
+    TemperatureNextDayNoAnchorState,
+    TemperatureRun,
+)
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.orchestration.session import (
     TemperaturePaperSessionResult,
@@ -92,6 +96,7 @@ class TemperaturePaperAutomationService:
         limit_per_type: int = 25,
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
+        initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
     ) -> TemperaturePaperAutomationResult:
         city_results: list[TemperatureAutomationCityResult] = []
         cities_by_key: dict[str, TemperatureCityProfile] = {}
@@ -141,6 +146,7 @@ class TemperaturePaperAutomationService:
                 export_replay_dataset=export_replay_dataset,
                 initial_ledger=initial_ledger,
                 initial_exposure=initial_exposure,
+                initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
             )
             self._log_info("本轮评估完成。")
 

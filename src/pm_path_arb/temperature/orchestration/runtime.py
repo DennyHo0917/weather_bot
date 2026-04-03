@@ -19,6 +19,7 @@ from pm_path_arb.temperature.models import (
     TemperatureCityProfile,
     TemperatureDistribution,
     TemperatureMarketEvent,
+    TemperatureNextDayNoAnchorState,
     TemperatureRun,
 )
 from pm_path_arb.temperature.orchestration.cycle import (
@@ -122,6 +123,7 @@ class TemperaturePaperRuntime:
         allow_buy_yes: bool = True,
         allow_buy_no: bool = True,
         allowed_token_ids: tuple[str, ...] | None = None,
+        next_day_no_anchor_state: TemperatureNextDayNoAnchorState | None = None,
         exposure: TemperatureExposureSnapshot,
         kill_switch: TemperatureKillSwitchState,
         alpha: TemperatureAlphaConfig | None = None,
@@ -141,6 +143,7 @@ class TemperaturePaperRuntime:
             allow_buy_yes=allow_buy_yes,
             allow_buy_no=allow_buy_no,
             allowed_token_ids=allowed_token_ids,
+            next_day_no_anchor_state=next_day_no_anchor_state,
             exposure=exposure,
             kill_switch=kill_switch,
             alpha=alpha,

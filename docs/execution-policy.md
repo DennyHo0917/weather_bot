@@ -66,6 +66,18 @@ Allowed actions:
 - cancel and do not replace,
 - mark the event locked and stop quoting.
 
+For next-day `buy_no`, the policy is stricter than normal `t1` repricing:
+
+- the system still refreshes the official forecast every cycle,
+- the first eligible official forecast becomes the event's anchor center,
+- later official updates do not immediately move live trading,
+- a re-anchor requires a persistent shift:
+  - at least `next_day_shift_threshold_c` or `next_day_shift_threshold_f`,
+  - confirmed by `next_day_shift_confirmations` consecutive refreshes,
+  - while still at least `next_day_shift_min_hours_before_target_day` before the target city's local day starts,
+- once that re-anchor is confirmed, stale resting next-day `buy_no` entry orders from the old thesis are canceled,
+- already filled inventory is not force-rotated just because the forecast drifted.
+
 Reprice formula:
 
 - `next_passive_improvement = current_quote + reprice_step_ticks * tick_size`
