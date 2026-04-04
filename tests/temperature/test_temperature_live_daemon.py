@@ -507,6 +507,32 @@ def test_env_driven_temperature_live_cycle_runner_prefers_maintenance_between_ho
     assert seen["cycle_number"] == 2
 
 
+def test_env_driven_temperature_live_cycle_runner_reserves_top_of_hour_for_global_scan() -> None:
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._maintenance_hour_start = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC).astimezone().replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    runner._maintenance_cycle_inputs = [object()]
+    runner._next_cycle_mode = "t1_maintenance"
+
+    assert runner.next_wait_seconds(datetime(2026, 4, 4, 15, 56, 55, tzinfo=UTC)) == 185
+    assert runner.planned_discovery_mode(datetime(2026, 4, 4, 16, 0, 0, tzinfo=UTC)) == "global_scan"
+
+
 def test_env_driven_temperature_live_cycle_runner_carries_forward_next_day_anchor_states() -> None:
     automation_service = _FakeAutomationServiceWithNextDayAnchor()
     settlement_service = _FakeSettlementService()

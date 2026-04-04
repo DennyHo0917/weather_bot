@@ -37,6 +37,7 @@ from pm_path_arb.temperature.orchestration import (
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
 
 _USDC_SCALE = Decimal("1000000")
+_TOP_OF_HOUR_FORECAST_GUARD_SECONDS = 60
 
 
 def _normalize_collateral_balance(payload: dict[str, object], value: object) -> Decimal:
@@ -190,16 +191,21 @@ class EnvDrivenTemperatureLiveCycleRunner:
 
     def next_wait_seconds(self, now=None) -> int:
         reference_time = now or utc_now()
-        if self._scheduled_discovery_mode(reference_time) != "t1_maintenance":
-            from pm_path_arb.app.temperature_paper_daemon import _seconds_until_next_hour
-
-            return _seconds_until_next_hour(reference_time)
         from pm_path_arb.app.temperature_paper_daemon import _seconds_until_next_hour
 
-        return min(
-            self._stack.strategy_config.execution.t1_seconds,
-            _seconds_until_next_hour(reference_time),
-        )
+        seconds_until_next_hour = _seconds_until_next_hour(reference_time)
+        if self._scheduled_discovery_mode(reference_time) != "t1_maintenance":
+            return seconds_until_next_hour
+
+        t1_seconds = self._stack.strategy_config.execution.t1_seconds
+        if t1_seconds >= seconds_until_next_hour:
+            return seconds_until_next_hour
+        if (
+            seconds_until_next_hour - t1_seconds
+            <= _TOP_OF_HOUR_FORECAST_GUARD_SECONDS
+        ):
+            return seconds_until_next_hour
+        return t1_seconds
 
     def should_log_next_wait(self, now=None) -> bool:
         reference_time = now or utc_now()
