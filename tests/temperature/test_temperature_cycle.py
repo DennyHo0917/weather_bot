@@ -399,6 +399,288 @@ def test_temperature_entry_cycle_builds_buy_no_candidate_after_official_new_high
     assert any(score.token_id == "no-token-15" for score in result.scored_opportunities)
 
 
+def test_temperature_entry_cycle_builds_buy_no_candidate_from_latest_observed_high_without_delta() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 4, 6, 0, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-buy-no-observed-high",
+        city_key="dallas",
+        display_name="Dallas",
+        timezone="America/Chicago",
+        target_date=date(2026, 4, 4),
+        event_id="evt-buy-no-observed-high",
+        event_slug="evt-buy-no-observed-high",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="weather.gov",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KDAL",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-22",
+                token_id="yes-token-22",
+                yes_token_id="yes-token-22",
+                no_token_id="no-token-22",
+                condition_id="condition-22",
+                raw_label="22C",
+                bucket_label="22C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("22"),
+                upper_bound_c=Decimal("22"),
+                best_bid=Decimal("0.05"),
+                best_ask=Decimal("0.07"),
+                no_best_bid=Decimal("0.90"),
+                no_best_ask=Decimal("0.92"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-23",
+                token_id="yes-token-23",
+                yes_token_id="yes-token-23",
+                no_token_id="no-token-23",
+                condition_id="condition-23",
+                raw_label="23C",
+                bucket_label="23C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("23"),
+                upper_bound_c=Decimal("23"),
+                best_bid=Decimal("0.08"),
+                best_ask=Decimal("0.10"),
+                no_best_bid=Decimal("0.78"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-24",
+                token_id="yes-token-24",
+                yes_token_id="yes-token-24",
+                no_token_id="no-token-24",
+                condition_id="condition-24",
+                raw_label="24C",
+                bucket_label="24C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("24"),
+                upper_bound_c=Decimal("24"),
+                best_bid=Decimal("0.35"),
+                best_ask=Decimal("0.38"),
+                no_best_bid=Decimal("0.60"),
+                no_best_ask=Decimal("0.64"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-buy-no-observed-high",
+        city_key="dallas",
+        target_date=date(2026, 4, 4),
+        probabilities_by_temp_c={22: Decimal("0.05"), 23: Decimal("0.10"), 24: Decimal("0.85")},
+        support_min_c=22,
+        support_max_c=24,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-buy-no-observed-high",
+        city_key="dallas",
+        target_date=date(2026, 4, 4),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-buy-no-observed-high",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("24"),
+                metadata={"contract_alignment_mode": "station_id_aligned"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-buy-no-observed-high",
+            source_name="weather.gov",
+            target_date=date(2026, 4, 4),
+            fetched_at=now,
+            status="success",
+            observed_high_c=Decimal("24"),
+            observed_high_bucket_c=24,
+            latest_observed_temp_c=Decimal("24"),
+            latest_observed_bucket_c=24,
+            prior_observed_high_bucket_c=None,
+            new_high_detected=False,
+            new_high_at=None,
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert any(candidate.side == "buy_no" for candidate in result.planned_candidates)
+    assert any(intent.token_id == "no-token-23" for intent in result.execution_intents)
+    assert any(score.token_id == "no-token-23" for score in result.scored_opportunities)
+
+
+def test_temperature_entry_cycle_falls_back_to_next_tradable_lower_bucket_for_buy_no() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 4, 6, 0, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-buy-no-liquidity-fallback",
+        city_key="tel-aviv",
+        display_name="Tel Aviv",
+        timezone="Asia/Jerusalem",
+        target_date=date(2026, 4, 4),
+        event_id="evt-buy-no-liquidity-fallback",
+        event_slug="evt-buy-no-liquidity-fallback",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="weather.gov",
+            timezone="Asia/Jerusalem",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="LLBG",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-22",
+                token_id="yes-token-22",
+                yes_token_id="yes-token-22",
+                no_token_id="no-token-22",
+                condition_id="condition-22",
+                raw_label="22C",
+                bucket_label="22C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("22"),
+                upper_bound_c=Decimal("22"),
+                best_bid=Decimal("0.02"),
+                best_ask=Decimal("0.03"),
+                no_best_bid=Decimal("0.92"),
+                no_best_ask=Decimal("0.94"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-23",
+                token_id="yes-token-23",
+                yes_token_id="yes-token-23",
+                no_token_id="no-token-23",
+                condition_id="condition-23",
+                raw_label="23C",
+                bucket_label="23C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("23"),
+                upper_bound_c=Decimal("23"),
+                best_bid=None,
+                best_ask=Decimal("0.001"),
+                no_best_bid=Decimal("0.999"),
+                no_best_ask=None,
+                tick_size=Decimal("0.001"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-24",
+                token_id="yes-token-24",
+                yes_token_id="yes-token-24",
+                no_token_id="no-token-24",
+                condition_id="condition-24",
+                raw_label="24C",
+                bucket_label="24C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("24"),
+                upper_bound_c=Decimal("24"),
+                best_bid=Decimal("0.40"),
+                best_ask=Decimal("0.44"),
+                no_best_bid=Decimal("0.56"),
+                no_best_ask=Decimal("0.60"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-buy-no-liquidity-fallback",
+        city_key="tel-aviv",
+        target_date=date(2026, 4, 4),
+        probabilities_by_temp_c={22: Decimal("0.02"), 23: Decimal("0.05"), 24: Decimal("0.93")},
+        support_min_c=22,
+        support_max_c=24,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-buy-no-liquidity-fallback",
+        city_key="tel-aviv",
+        target_date=date(2026, 4, 4),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-buy-no-liquidity-fallback",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("24"),
+                metadata={"contract_alignment_mode": "station_id_aligned"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-buy-no-liquidity-fallback",
+            source_name="weather.gov",
+            target_date=date(2026, 4, 4),
+            fetched_at=now,
+            status="success",
+            observed_high_c=Decimal("24"),
+            observed_high_bucket_c=24,
+            latest_observed_temp_c=Decimal("24"),
+            latest_observed_bucket_c=24,
+            prior_observed_high_bucket_c=22,
+            new_high_detected=True,
+            new_high_at=now,
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert any(candidate.side == "buy_no" for candidate in result.planned_candidates)
+    assert any(intent.token_id == "no-token-22" for intent in result.execution_intents)
+    assert all(intent.token_id != "no-token-23" for intent in result.execution_intents)
+
+
 def test_temperature_entry_cycle_prefers_observed_bucket_yes_after_official_pullback() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 13, 0, tzinfo=UTC)

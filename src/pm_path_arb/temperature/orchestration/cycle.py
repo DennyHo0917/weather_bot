@@ -26,7 +26,7 @@ from pm_path_arb.temperature.models import TemperatureCityProfile, TemperatureNe
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.decisions import ExecutionIntent, TradeCandidate
 from pm_path_arb.temperature.models.forecasts import ForecastSnapshot, TemperatureDistribution
-from pm_path_arb.temperature.models.markets import TemperatureMarketEvent
+from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.models.pricing import BucketFairValue
 from pm_path_arb.temperature.pricing import BucketPricingContext, TemperatureFairValueService
 from pm_path_arb.temperature.risk import (
@@ -347,41 +347,66 @@ def _build_buy_no_candidate(
     observation = forecast_snapshot.official_observation
     if observation is None or observation.status != "success":
         return None
-    if not observation.new_high_detected or observation.new_high_at is None:
-        return None
-    invalidated_bucket_c = observation.prior_observed_high_bucket_c
-    if invalidated_bucket_c is None:
+    observed_high_bucket_c = observation.observed_high_bucket_c
+    if observed_high_bucket_c is None:
         return None
 
-    exact_bucket = next(
-        (
-            bucket
-            for bucket in event.buckets
-            if bucket.lower_bound_c == Decimal(invalidated_bucket_c)
-            and bucket.upper_bound_c == Decimal(invalidated_bucket_c)
-            and bucket.no_token_id is not None
+    selected_bucket_index: int | None = None
+    selected_exact_bucket: TemperatureBucketMarket | None = None
+    selected_no_bucket: TemperatureBucketMarket | None = None
+    selected_no_fair_value: BucketFairValue | None = None
+    for bucket_index, exact_bucket in sorted(
+        enumerate(event.buckets),
+        key=lambda item: (
+            item[1].lower_bound_c is None,
+            -(item[1].lower_bound_c or Decimal("-1000000")),
+            item[0],
         ),
-        None,
-    )
-    if exact_bucket is None:
-        return None
-    no_bucket = exact_bucket.as_no_bucket()
-    if no_bucket is None:
-        return None
-    no_fair_value = no_fair_values_by_token.get(no_bucket.token_id)
-    if no_fair_value is None:
+    ):
+        if (
+            exact_bucket.bucket_shape is not TemperatureBucketShape.EXACT
+            or exact_bucket.lower_bound_c is None
+            or exact_bucket.upper_bound_c is None
+            or exact_bucket.lower_bound_c != exact_bucket.upper_bound_c
+            or int(exact_bucket.lower_bound_c) >= observed_high_bucket_c
+        ):
+            continue
+        no_bucket = exact_bucket.as_no_bucket()
+        if no_bucket is None:
+            continue
+        no_fair_value = no_fair_values_by_token.get(no_bucket.token_id)
+        if no_fair_value is None:
+            continue
+        selected_bucket_index = bucket_index
+        selected_exact_bucket = exact_bucket
+        selected_no_bucket = no_bucket
+        selected_no_fair_value = no_fair_value
+        break
+
+    if (
+        selected_bucket_index is None
+        or selected_exact_bucket is None
+        or selected_no_bucket is None
+        or selected_no_fair_value is None
+    ):
         return None
     candidate = TradeCandidate(
-        candidate_id=f"{event.market_event_id}:{no_bucket.token_id}:buy_no",
+        candidate_id=f"{event.market_event_id}:{selected_no_bucket.token_id}:buy_no",
         city_key=event.city_key,
         target_date=event.target_date,
-        token_id=no_bucket.token_id,
+        token_id=selected_no_bucket.token_id,
         side="buy_no",
         fair_value=Decimal("1"),
-        market_price=no_fair_value.explanation.entry_price_assumption or no_fair_value.entry_price_target,
+        market_price=(
+            selected_no_fair_value.explanation.entry_price_assumption
+            or selected_no_fair_value.entry_price_target
+        ),
         edge=Decimal("1")
-        - (no_fair_value.explanation.entry_price_assumption or no_fair_value.entry_price_target),
-        ev_net=no_fair_value.ev_net_entry,
+        - (
+            selected_no_fair_value.explanation.entry_price_assumption
+            or selected_no_fair_value.entry_price_target
+        ),
+        ev_net=selected_no_fair_value.ev_net_entry,
         forecast_snapshot_id=forecast_snapshot_id,
         state=CandidateState.PRICED,
         decision_reason="official_new_high_invalidated_lower_exact_bucket",
@@ -389,29 +414,28 @@ def _build_buy_no_candidate(
     envelope = CandidateEnvelope(
         candidate=candidate,
         event=event,
-        bucket=no_bucket,
-        fair_value=no_fair_value,
-        bucket_index=next(
-            index for index, bucket in enumerate(event.buckets) if bucket.bucket_market_id == exact_bucket.bucket_market_id
-        ),
+        bucket=selected_no_bucket,
+        fair_value=selected_no_fair_value,
+        bucket_index=selected_bucket_index,
         bucket_width_c=1,
         expected_entry_price=(
-            no_fair_value.explanation.entry_price_assumption or no_fair_value.entry_price_target
+            selected_no_fair_value.explanation.entry_price_assumption
+            or selected_no_fair_value.entry_price_target
         ),
     )
     score = ScoredTemperatureOpportunity(
-        score_id=f"score:{event.market_event_id}:{no_bucket.token_id}:buy_no",
+        score_id=f"score:{event.market_event_id}:{selected_no_bucket.token_id}:buy_no",
         market_event_id=event.market_event_id,
         city_key=event.city_key,
         target_date=event.target_date,
-        token_id=no_bucket.token_id,
+        token_id=selected_no_bucket.token_id,
         estimate_id=f"{forecast_snapshot_id}:buy_no",
-        pricing_id=no_fair_value.pricing_id,
+        pricing_id=selected_no_fair_value.pricing_id,
         bucket_probability=Decimal("1"),
-        entry_ev_net=no_fair_value.ev_net_entry,
+        entry_ev_net=selected_no_fair_value.ev_net_entry,
         confidence_score=Decimal("1"),
         execution_score=Decimal("1"),
-        final_score=no_fair_value.ev_net_entry,
+        final_score=selected_no_fair_value.ev_net_entry,
         rank_within_event=0,
         suppression_reasons=[],
         created_at=created_at,
