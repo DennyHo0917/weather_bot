@@ -24,7 +24,10 @@ from pm_path_arb.common.types import SystemRunState
 from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
-from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
+from pm_path_arb.temperature.orchestration import (
+    TemperatureAutomationCityResult,
+    TemperaturePaperCycleInput,
+)
 from pm_path_arb.temperature.orchestration.session import TemperaturePaperSessionResult
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
 from pm_path_arb.temperature.types import TemperatureBucketShape
@@ -392,6 +395,40 @@ class TemperaturePaperCycleReport(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+def _local_hour_start(timestamp: datetime) -> datetime:
+    return timestamp.astimezone().replace(minute=0, second=0, microsecond=0)
+
+
+def _build_maintenance_cycle_inputs(
+    cycle_inputs: list[TemperaturePaperCycleInput],
+    *,
+    catalog_service,
+    now: datetime,
+    t1_seconds: int,
+    last_forecast_cycle_at: datetime,
+) -> list[TemperaturePaperCycleInput]:
+    elapsed_t1_cycles = max(
+        int((now - last_forecast_cycle_at).total_seconds() // max(t1_seconds, 1)),
+        0,
+    )
+    refreshed_inputs: list[TemperaturePaperCycleInput] = []
+    for cycle_input in cycle_inputs:
+        refreshed_event = catalog_service.refresh_event(cycle_input.event) or cycle_input.event
+        remaining_t1_cycles = cycle_input.remaining_t1_cycles
+        if remaining_t1_cycles is not None:
+            remaining_t1_cycles = max(remaining_t1_cycles - elapsed_t1_cycles, 0)
+        refreshed_inputs.append(
+            cycle_input.model_copy(
+                update={
+                    "event": refreshed_event,
+                    "remaining_t1_cycles": remaining_t1_cycles,
+                    "maintenance_only": True,
+                }
+            )
+        )
+    return refreshed_inputs
+
+
 class TemperaturePaperDaemonReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -442,6 +479,8 @@ class EnvDrivenTemperaturePaperCycleRunner:
         self._exposure = TemperatureExposureSnapshot()
         self._exposure_builder = TemperatureExposureBuilder()
         self._tracked_events_by_id: dict[str, TemperatureMarketEvent] = {}
+        self._maintenance_cycle_inputs: list[TemperaturePaperCycleInput] = []
+        self._last_forecast_cycle_at: datetime | None = None
         self._config = TemperaturePaperDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
             cycle_interval_seconds=_HOURLY_CYCLE_INTERVAL_SECONDS,
@@ -470,9 +509,28 @@ class EnvDrivenTemperaturePaperCycleRunner:
             return "kill_switch_active"
         return None
 
+    def next_wait_seconds(self, now: datetime | None = None) -> int:
+        reference_time = now or utc_now()
+        if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
+            return _seconds_until_next_hour(reference_time)
+        return min(
+            self._stack.strategy_config.execution.t1_seconds,
+            _seconds_until_next_hour(reference_time),
+        )
+
     def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
         self._raise_if_stopping("cycle bootstrap")
         started_at = utc_now()
+        if self._should_run_forecast_cycle(started_at):
+            return self._run_forecast_cycle(cycle_number=cycle_number, started_at=started_at)
+        return self._run_maintenance_cycle(cycle_number=cycle_number, started_at=started_at)
+
+    def _run_forecast_cycle(
+        self,
+        *,
+        cycle_number: int,
+        started_at: datetime,
+    ) -> TemperaturePaperCycleReport:
         result = self._stack.automation_service.run_once(
             strategy_config=self._stack.strategy_config,
             now=started_at,
@@ -491,15 +549,93 @@ class EnvDrivenTemperaturePaperCycleRunner:
                 events=list(self._tracked_events_by_id.values()),
                 previous=self._exposure,
             )
+            self._maintenance_cycle_inputs = [
+                output.cycle_input.model_copy(update={"maintenance_only": True})
+                for output in result.session_result.batch_result.outputs
+            ]
+        else:
+            self._maintenance_cycle_inputs = []
+        self._last_forecast_cycle_at = started_at
         finished_at = utc_now()
+        return self._build_cycle_report(
+            cycle_number=cycle_number,
+            started_at=started_at,
+            finished_at=finished_at,
+            session_result=result.session_result,
+            discovery_mode="global_scan",
+            city_results=result.city_results,
+            eligible_event_count=result.eligible_event_count,
+            rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
+        )
+
+    def _run_maintenance_cycle(
+        self,
+        *,
+        cycle_number: int,
+        started_at: datetime,
+    ) -> TemperaturePaperCycleReport:
+        if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
+            raise RuntimeError("maintenance cycle requested before forecast cache is available")
+        maintenance_inputs = _build_maintenance_cycle_inputs(
+            self._maintenance_cycle_inputs,
+            catalog_service=self._stack.catalog_service,
+            now=started_at,
+            t1_seconds=self._stack.strategy_config.execution.t1_seconds,
+            last_forecast_cycle_at=self._last_forecast_cycle_at,
+        )
+        session_result = self._stack.session_service.run_session(
+            strategy_config=self._stack.strategy_config,
+            cycle_inputs=maintenance_inputs,
+            now=started_at,
+            run_id=f"temperature-daemon-maintenance-{cycle_number}",
+            export_replay_dataset=False,
+            initial_ledger=self._ledger,
+            initial_exposure=self._exposure,
+        )
+        self._ledger = session_result.batch_result.ledger.model_copy(deep=True)
+        for output in session_result.batch_result.outputs:
+            self._tracked_events_by_id[output.cycle_input.event.market_event_id] = output.cycle_input.event
+        self._exposure = self._exposure_builder.from_ledger(
+            ledger=self._ledger,
+            events=list(self._tracked_events_by_id.values()),
+            previous=self._exposure,
+        )
+        self._maintenance_cycle_inputs = [
+            output.cycle_input.model_copy(update={"maintenance_only": True})
+            for output in session_result.batch_result.outputs
+        ]
+        finished_at = utc_now()
+        return self._build_cycle_report(
+            cycle_number=cycle_number,
+            started_at=started_at,
+            finished_at=finished_at,
+            session_result=session_result,
+            discovery_mode="t1_maintenance",
+            city_results=[],
+            eligible_event_count=len(maintenance_inputs),
+            rejected_event_count=0,
+        )
+
+    def _build_cycle_report(
+        self,
+        *,
+        cycle_number: int,
+        started_at: datetime,
+        finished_at: datetime,
+        session_result: TemperaturePaperSessionResult | None,
+        discovery_mode: str,
+        city_results: list[TemperatureAutomationCityResult],
+        eligible_event_count: int,
+        rejected_event_count: int,
+    ) -> TemperaturePaperCycleReport:
         screened_buy_yes_count = 0
         executed_buy_no_count = 0
         top_yes_summaries: list[str] = []
         intent_rows: list[TemperatureIntentLogRow] = []
-        if result.session_result is not None:
+        if session_result is not None:
             top_yes_candidates: list[tuple[float, str]] = []
-            intent_rows = build_temperature_intent_rows(result.session_result)
-            for output in result.session_result.batch_result.outputs:
+            intent_rows = build_temperature_intent_rows(session_result)
+            for output in session_result.batch_result.outputs:
                 for approved in output.cycle_result.risk_batch.approved:
                     candidate = approved.envelope.candidate
                     if candidate.side == "buy_yes":
@@ -516,7 +652,7 @@ class EnvDrivenTemperaturePaperCycleRunner:
             top_yes_summaries = [summary for _ev_net, summary in top_yes_candidates[:3]]
         warnings = [
             warning
-            for city_result in result.city_results
+            for city_result in city_results
             for warning in city_result.warnings
         ]
         return TemperaturePaperCycleReport(
@@ -524,20 +660,25 @@ class EnvDrivenTemperaturePaperCycleRunner:
             started_at=started_at.isoformat(),
             finished_at=finished_at.isoformat(),
             step_count=self._config.step_count,
-            discovery_mode="global_scan",
+            discovery_mode=discovery_mode,
             configured_city_filter_count=len(self._stack.strategy_config.universe.target_cities),
             global_top_k_buckets=self._stack.strategy_config.universe.global_top_k_buckets,
-            resolved_city_count=sum(1 for city_result in result.city_results if city_result.status == "resolved"),
-            eligible_event_count=result.eligible_event_count,
-            rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
-            session_run_id=result.run.run_id if result.run is not None else None,
-            city_results=result.city_results,
+            resolved_city_count=sum(1 for city_result in city_results if city_result.status == "resolved"),
+            eligible_event_count=eligible_event_count,
+            rejected_event_count=rejected_event_count,
+            session_run_id=session_result.run.run_id if session_result is not None else None,
+            city_results=city_results,
             screened_buy_yes_count=screened_buy_yes_count,
             executed_buy_no_count=executed_buy_no_count,
             top_yes_summaries=top_yes_summaries,
             intent_rows=intent_rows,
             warnings=warnings,
         )
+
+    def _should_run_forecast_cycle(self, now: datetime) -> bool:
+        if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
+            return True
+        return _local_hour_start(now) > _local_hour_start(self._last_forecast_cycle_at)
 
     def _kill_switch_active(self) -> bool:
         kill_switch_path = self._stack.strategy_config.runtime.kill_switch_file
@@ -809,6 +950,12 @@ class TemperaturePaperDaemonService:
     def _next_wait_seconds(self, *, backoff_override_seconds: int | None = None) -> int:
         if backoff_override_seconds is not None:
             return max(backoff_override_seconds, 0)
+        runner_wait = getattr(self._cycle_runner, "next_wait_seconds", None)
+        if callable(runner_wait):
+            try:
+                return max(int(runner_wait(utc_now())), 0)
+            except TypeError:
+                return max(int(runner_wait()), 0)
         return _seconds_until_next_hour(utc_now())
 
     def _initial_start_wait_seconds(self) -> int:

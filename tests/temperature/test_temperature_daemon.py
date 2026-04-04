@@ -357,6 +357,65 @@ def test_env_driven_temperature_paper_cycle_runner_uses_hourly_interval() -> Non
     assert automation_service.calls[0]["step_count"] == 1
 
 
+def test_env_driven_temperature_paper_cycle_runner_uses_t1_wait_after_forecast_cache() -> None:
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+    runner = EnvDrivenTemperaturePaperCycleRunner(context, stack=stack)
+    now = datetime(2026, 4, 3, 10, 15, 30, tzinfo=UTC)
+    runner._last_forecast_cycle_at = now
+    runner._maintenance_cycle_inputs = [object()]
+
+    assert runner.next_wait_seconds(now) == 180
+
+
+def test_env_driven_temperature_paper_cycle_runner_runs_maintenance_between_hours(monkeypatch) -> None:
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+    runner = EnvDrivenTemperaturePaperCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 3, 10, 0, 0, tzinfo=UTC)
+    runner._maintenance_cycle_inputs = [object()]
+    expected = TemperaturePaperCycleReport(
+        cycle_number=2,
+        started_at="2026-04-03T10:03:00+00:00",
+        finished_at="2026-04-03T10:03:01+00:00",
+        step_count=1,
+        discovery_mode="t1_maintenance",
+        configured_city_filter_count=1,
+        global_top_k_buckets=10,
+        resolved_city_count=0,
+        eligible_event_count=1,
+        rejected_event_count=0,
+        warnings=[],
+    )
+    seen = {}
+
+    def _run_maintenance_cycle(*, cycle_number: int, started_at: datetime) -> TemperaturePaperCycleReport:
+        seen["cycle_number"] = cycle_number
+        seen["started_at"] = started_at
+        return expected
+
+    monkeypatch.setattr(runner, "_run_maintenance_cycle", _run_maintenance_cycle)
+    monkeypatch.setattr(
+        "pm_path_arb.app.temperature_paper_daemon.utc_now",
+        lambda: datetime(2026, 4, 3, 10, 3, 0, tzinfo=UTC),
+    )
+
+    report = runner.run_cycle(2)
+
+    assert report.discovery_mode == "t1_maintenance"
+    assert seen["cycle_number"] == 2
+
+
 def test_temperature_paper_daemon_waits_until_next_hour(monkeypatch) -> None:
     daemon = TemperaturePaperDaemonService(cycle_runner=_FakeRunner())
     fixed_now = datetime(2026, 4, 3, 10, 15, 30, tzinfo=UTC)

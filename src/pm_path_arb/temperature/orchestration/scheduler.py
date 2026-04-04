@@ -55,6 +55,7 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     next_day_no_anchor_state: TemperatureNextDayNoAnchorState | None = None
     remaining_t1_cycles: int | None = None
     fee_rate_bps: Decimal = Decimal("0")
+    maintenance_only: bool = False
 
 
 class TemperaturePaperCycleOutput(TemperatureBaseModel):
@@ -156,11 +157,15 @@ class TemperaturePaperScheduler:
                 approved.envelope.candidate.candidate_id: approved.envelope.candidate.side
                 for approved in cycle_result.risk_batch.approved
             }
-            executable_entry_intents = [
-                intent
-                for intent in cycle_result.execution_intents
-                if approved_side_by_candidate_id.get(intent.candidate_id or "") == "buy_no"
-            ]
+            executable_entry_intents = (
+                []
+                if cycle_input.maintenance_only
+                else [
+                    intent
+                    for intent in cycle_result.execution_intents
+                    if approved_side_by_candidate_id.get(intent.candidate_id or "") == "buy_no"
+                ]
+            )
             combined_intents: list[ExecutionIntent] = (
                 list(maintenance_result.execution_intents) + executable_entry_intents
             )

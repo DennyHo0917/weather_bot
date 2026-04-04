@@ -282,6 +282,39 @@ class TemperatureMarketCatalogService:
                 )
         return snapshot
 
+    def refresh_event(
+        self,
+        event: TemperatureMarketEvent,
+    ) -> TemperatureMarketEvent | None:
+        if self._search_source is None:
+            return None
+        detail_getter = getattr(self._search_source, "get_event", None)
+        if not callable(detail_getter):
+            return None
+        try:
+            payload = detail_getter(event.event_id)
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        normalized = self._normalize_event(
+            CatalogCityContext(
+                city_key=event.city_key,
+                display_name=event.display_name,
+                timezone=event.timezone,
+            ),
+            payload,
+        )
+        if isinstance(normalized, MarketRejectionRecord):
+            return None
+        return normalized.model_copy(
+            update={
+                "state": event.state,
+                "discovered_at": event.discovered_at,
+                "updated_at": event.updated_at,
+            }
+        )
+
     def _normalize_event(
         self,
         city: CatalogCityContext,

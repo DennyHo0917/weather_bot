@@ -236,7 +236,7 @@ def test_temperature_paper_session_timeline_reprices_resting_entry(tmp_path) -> 
                 side=Side.BUY,
                 status=TemperatureOrderState.RESTING,
                 candidate_id="cand-1",
-                price=Decimal("0.21"),
+                price=Decimal("0.20"),
                 original_size=Decimal("50"),
                 open_size=Decimal("50"),
                 created_at=now,
@@ -277,7 +277,7 @@ def test_temperature_paper_session_timeline_reprices_resting_entry(tmp_path) -> 
     assert len(result.step_results) == 2
     assert result.step_results[1].outputs[0].maintenance_result.execution_intents[0].action.value == "replace"
     repriced_order = result.batch_result.ledger.open_orders["event-1:token-1:create"]
-    assert repriced_order.price == Decimal("0.22")
+    assert repriced_order.price == Decimal("0.21")
     assert repriced_order.repricing_count == 1
 
 
@@ -292,7 +292,7 @@ def test_temperature_paper_session_run_t1_session_reprices_resting_entry() -> No
                 side=Side.BUY,
                 status=TemperatureOrderState.RESTING,
                 candidate_id="cand-1",
-                price=Decimal("0.21"),
+                price=Decimal("0.20"),
                 original_size=Decimal("50"),
                 open_size=Decimal("50"),
                 created_at=now,

@@ -17,6 +17,7 @@ _BUY_NO_SAME_DAY_REASON = "buy_no_same_day_breakout_entry"
 _BUY_NO_NEXT_DAY_REASON = "buy_no_next_day_band_entry"
 _EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
 _EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
+_PASSIVE_EXIT_THRESHOLD_QUOTE = Decimal("0.99")
 
 
 def _floor_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
@@ -51,6 +52,45 @@ def _meets_passive_exit_inventory_threshold(
         configured_order_shares * _EXIT_ORDER_SHARES_TOLERANCE_RATIO,
     )
     return position.open_size >= max(Decimal("0"), configured_order_shares - tolerance)
+
+
+def _entry_quote_from_live_book(
+    *,
+    bucket: TemperatureBucketMarket,
+    fair_value: BucketFairValue,
+    execution: TemperatureExecutionConfig,
+) -> Decimal:
+    economic_ceiling = _floor_to_tick(
+        fair_value.entry_price_target
+        - (Decimal(execution.entry_buffer_ticks) * bucket.tick_size),
+        bucket.tick_size,
+    )
+    passive_improvement = (
+        bucket.tick_size
+        if bucket.best_bid is None
+        else bucket.best_bid + (Decimal(execution.maker_tick_improvement) * bucket.tick_size)
+    )
+    return min(economic_ceiling, passive_improvement)
+
+
+def _exit_quote_from_live_book(
+    *,
+    bucket: TemperatureBucketMarket,
+    fair_value: BucketFairValue,
+    execution: TemperatureExecutionConfig,
+    threshold_reached: bool,
+) -> Decimal:
+    if threshold_reached:
+        return _PASSIVE_EXIT_THRESHOLD_QUOTE
+    economic_floor = _ceil_to_tick(
+        fair_value.exit_price_target
+        + (Decimal(execution.exit_buffer_ticks) * bucket.tick_size),
+        bucket.tick_size,
+    )
+    passive_ask_improvement = bucket.best_ask - (
+        Decimal(execution.maker_tick_improvement) * bucket.tick_size
+    )
+    return max(economic_floor, passive_ask_improvement)
 
 
 class TemperatureExecutionPlanner:
@@ -125,17 +165,11 @@ class TemperatureExecutionPlanner:
                 created_at=now,
             )
 
-        economic_ceiling = _floor_to_tick(
-            fair_value.entry_price_target
-            - (Decimal(execution.entry_buffer_ticks) * bucket.tick_size),
-            bucket.tick_size,
+        entry_quote = _entry_quote_from_live_book(
+            bucket=bucket,
+            fair_value=fair_value,
+            execution=execution,
         )
-        passive_improvement = (
-            bucket.tick_size
-            if bucket.best_bid is None
-            else bucket.best_bid + (Decimal(execution.maker_tick_improvement) * bucket.tick_size)
-        )
-        entry_quote = min(economic_ceiling, passive_improvement)
         size = approved.decision.proposed_size or Decimal("0")
 
         if entry_quote <= 0:
@@ -230,15 +264,12 @@ class TemperatureExecutionPlanner:
                 created_at=now,
             )
 
-        economic_floor = _ceil_to_tick(
-            fair_value.exit_price_target
-            + (Decimal(execution.exit_buffer_ticks) * bucket.tick_size),
-            bucket.tick_size,
+        exit_quote = _exit_quote_from_live_book(
+            bucket=bucket,
+            fair_value=fair_value,
+            execution=execution,
+            threshold_reached=threshold_reached,
         )
-        passive_ask_improvement = bucket.best_ask - (
-            Decimal(execution.maker_tick_improvement) * bucket.tick_size
-        )
-        exit_quote = max(economic_floor, passive_ask_improvement)
 
         if exit_quote <= 0 or exit_quote >= 1:
             return ExecutionIntent(
@@ -382,13 +413,13 @@ class TemperatureExecutionPlanner:
                 created_at=now,
             )
 
-        next_passive_improvement = _ceil_to_tick(
-            order.price + (Decimal(execution.reprice_step_ticks) * bucket.tick_size),
-            bucket.tick_size,
+        next_quote = _entry_quote_from_live_book(
+            bucket=bucket,
+            fair_value=fair_value,
+            execution=execution,
         )
-        next_quote = min(economic_ceiling_now, next_passive_improvement)
 
-        if next_quote <= order.price:
+        if next_quote == order.price:
             return ExecutionIntent(
                 intent_id=f"{order.order_id}:hold",
                 action=ExecutionIntentAction.HOLD,
@@ -396,7 +427,7 @@ class TemperatureExecutionPlanner:
                 order_id=order.order_id,
                 candidate_id=order.candidate_id,
                 position_id=order.position_id,
-                reason="no_better_passive_quote",
+                reason="quote_aligned_with_book",
                 created_at=now,
             )
         if bucket.best_ask is not None and next_quote >= bucket.best_ask:
@@ -523,25 +554,21 @@ class TemperatureExecutionPlanner:
                 created_at=now,
             )
 
-        economic_floor_now = _ceil_to_tick(
-            fair_value.exit_price_target
-            + (Decimal(execution.exit_buffer_ticks) * bucket.tick_size),
-            bucket.tick_size,
+        next_quote = _exit_quote_from_live_book(
+            bucket=bucket,
+            fair_value=fair_value,
+            execution=execution,
+            threshold_reached=threshold_reached,
         )
-        next_passive_quote = _floor_to_tick(
-            order.price - (Decimal(execution.reprice_step_ticks) * bucket.tick_size),
-            bucket.tick_size,
-        )
-        next_quote = max(economic_floor_now, next_passive_quote)
 
-        if next_quote >= order.price:
+        if next_quote == order.price:
             return ExecutionIntent(
                 intent_id=f"{order.order_id}:hold",
                 action=ExecutionIntentAction.HOLD,
                 token_id=order.token_id,
                 order_id=order.order_id,
                 position_id=order.position_id,
-                reason="no_better_passive_quote",
+                reason="quote_aligned_with_book",
                 created_at=now,
             )
         if bucket.best_bid is not None and next_quote <= bucket.best_bid:

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from pm_path_arb.common.types import Side
@@ -147,24 +147,48 @@ def test_build_exit_intent_lists_sell_when_position_is_near_order_shares() -> No
 
     assert intent.action is ExecutionIntentAction.EXIT
     assert intent.side is Side.SELL
+    assert intent.price == Decimal("0.99")
     assert intent.size == Decimal("14.91")
 
 
 def test_review_resting_exit_keeps_sell_when_position_is_near_order_shares() -> None:
     planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
 
     intent = planner.review_resting_exit(
         position=_position(exit_required=False, open_size="14.91", status=PositionState.OPEN),
-        order=_resting_exit_order(),
+        order=_resting_exit_order().model_copy(
+            update={"created_at": now, "price": Decimal("0.80")}
+        ),
         bucket=_bucket(best_bid="0.55", best_ask="0.60"),
         fair_value=_fair_value(exit_target="0.56", ev_net_exit="-0.01"),
         execution=TemperatureExecutionConfig(),
-        now=datetime.now(UTC),
+        now=now,
         configured_order_shares=Decimal("15"),
     )
 
-    assert intent.action is not ExecutionIntentAction.CANCEL
-    assert intent.reason != "hold_preferred"
+    assert intent.action is ExecutionIntentAction.HOLD
+    assert intent.reason == "min_quote_lifetime_not_reached"
+
+
+def test_review_resting_exit_reprices_threshold_sell_to_99c() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+
+    intent = planner.review_resting_exit(
+        position=_position(exit_required=False, open_size="14.91", status=PositionState.OPEN),
+        order=_resting_exit_order().model_copy(
+            update={"created_at": now - timedelta(seconds=181), "price": Decimal("0.80")}
+        ),
+        bucket=_bucket(best_bid="0.55", best_ask="0.60"),
+        fair_value=_fair_value(exit_target="0.56", ev_net_exit="-0.01"),
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert intent.action is ExecutionIntentAction.REPLACE
+    assert intent.price == Decimal("0.99")
 
 
 def test_order_lifecycle_and_entry_fill_open_position() -> None:

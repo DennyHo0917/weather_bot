@@ -328,7 +328,7 @@ def test_build_entry_intent_holds_when_event_is_locked_or_book_invalid() -> None
 def test_review_resting_entry_replaces_quote_on_t1() -> None:
     planner = TemperatureExecutionPlanner()
     now = datetime.now(UTC)
-    order = _resting_order(created_at=now - timedelta(seconds=181), price="0.21", repricing_count=0)
+    order = _resting_order(created_at=now - timedelta(seconds=181), price="0.20", repricing_count=0)
 
     intent = planner.review_resting_entry(
         order=order,
@@ -339,9 +339,27 @@ def test_review_resting_entry_replaces_quote_on_t1() -> None:
     )
 
     assert intent.action is ExecutionIntentAction.REPLACE
-    assert intent.price == Decimal("0.22")
+    assert intent.price == Decimal("0.21")
     assert intent.size == Decimal("50")
     assert intent.order_id == "order-1"
+
+
+def test_review_resting_entry_reprices_to_current_book_when_market_moves_lower() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+    order = _resting_order(created_at=now - timedelta(seconds=181), price="0.24", repricing_count=0)
+
+    intent = planner.review_resting_entry(
+        order=order,
+        bucket=_bucket(best_bid="0.18", best_ask="0.30"),
+        fair_value=_fair_value(entry_target="0.28"),
+        execution=TemperatureExecutionConfig(),
+        now=now,
+    )
+
+    assert intent.action is ExecutionIntentAction.REPLACE
+    assert intent.price == Decimal("0.19")
+    assert intent.size == Decimal("50")
 
 
 def test_review_resting_entry_holds_or_cancels_on_boundary_conditions() -> None:

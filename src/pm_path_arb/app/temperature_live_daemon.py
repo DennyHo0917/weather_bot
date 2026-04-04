@@ -15,6 +15,8 @@ from pm_path_arb.app.temperature_paper_daemon import (
 )
 from pm_path_arb.app.temperature_paper_daemon import (
     _HOURLY_CYCLE_INTERVAL_SECONDS,
+    _build_maintenance_cycle_inputs,
+    _local_hour_start,
     TemperatureIntentLogRow,
     build_temperature_intent_rows,
     daemon_report_json,
@@ -24,9 +26,13 @@ from pm_path_arb.common.time import utc_now
 from pm_path_arb.domain.entities.settlement import SettlementReport
 from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
+from pm_path_arb.marketdata.orderbooks import LocalOrderBookCache
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models import TemperatureMarketEvent, TemperatureNextDayNoAnchorState
-from pm_path_arb.temperature.orchestration import TemperatureAutomationCityResult
+from pm_path_arb.temperature.orchestration import (
+    TemperatureAutomationCityResult,
+    TemperaturePaperCycleInput,
+)
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
 
 _USDC_SCALE = Decimal("1000000")
@@ -125,6 +131,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._exposure = TemperatureExposureSnapshot()
         self._exposure_builder = TemperatureExposureBuilder()
         self._tracked_events_by_id: dict[str, TemperatureMarketEvent] = {}
+        self._maintenance_cycle_inputs: list[TemperaturePaperCycleInput] = []
+        self._last_forecast_cycle_at = None
+        self._orderbook_cache = (
+            None
+            if getattr(self._stack, "public_client", None) is None
+            else LocalOrderBookCache(self._stack.public_client)
+        )
         run_state_store = getattr(self._stack, "run_state_store", None)
         self._next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] = (
             {}
@@ -160,9 +173,32 @@ class EnvDrivenTemperatureLiveCycleRunner:
             return "kill_switch_active"
         return None
 
+    def next_wait_seconds(self, now=None) -> int:
+        reference_time = now or utc_now()
+        if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
+            from pm_path_arb.app.temperature_paper_daemon import _seconds_until_next_hour
+
+            return _seconds_until_next_hour(reference_time)
+        from pm_path_arb.app.temperature_paper_daemon import _seconds_until_next_hour
+
+        return min(
+            self._stack.strategy_config.execution.t1_seconds,
+            _seconds_until_next_hour(reference_time),
+        )
+
     def run_cycle(self, cycle_number: int) -> TemperatureLiveCycleReport:
         self._raise_if_stopping("cycle bootstrap")
         started_at = utc_now()
+        if self._should_run_forecast_cycle(started_at):
+            return self._run_forecast_cycle(cycle_number=cycle_number, started_at=started_at)
+        return self._run_maintenance_cycle(cycle_number=cycle_number, started_at=started_at)
+
+    def _run_forecast_cycle(
+        self,
+        *,
+        cycle_number: int,
+        started_at,
+    ) -> TemperatureLiveCycleReport:
         self._log_balance_snapshot()
         pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
             ledger=self._ledger,
@@ -208,6 +244,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
             ]
             for event in current_events:
                 self._tracked_events_by_id[event.market_event_id] = event
+            self._maintenance_cycle_inputs = [
+                output.cycle_input.model_copy(update={"maintenance_only": True})
+                for output in result.session_result.batch_result.outputs
+            ]
             reconciliation = self._stack.live_reconciliation_service.reconcile(
                 ledger=self._ledger,
                 now=started_at,
@@ -218,6 +258,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
             reconciliation_mismatch_count = len(
                 reconciliation.reconciliation.snapshot.position_size_mismatches
             )
+        else:
+            self._maintenance_cycle_inputs = []
         if self._config.auto_redeem:
             self._raise_if_stopping("settlement watcher")
             settlement = self._stack.settlement_service.run_cycle()
@@ -233,16 +275,129 @@ class EnvDrivenTemperatureLiveCycleRunner:
             previous=self._exposure,
         )
         finished_at = utc_now()
+        self._last_forecast_cycle_at = started_at
         self._prune_next_day_no_anchor_states(now=finished_at)
         self._persist_next_day_no_anchor_states()
+        return self._build_cycle_report(
+            cycle_number=cycle_number,
+            started_at=started_at,
+            finished_at=finished_at,
+            session_result=result.session_result,
+            discovery_mode="global_scan",
+            city_results=result.city_results,
+            eligible_event_count=result.eligible_event_count,
+            rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
+            reconciliation_healthy=reconciliation_healthy,
+            reconciliation_actions=reconciliation_actions,
+            reconciliation_mismatch_count=reconciliation_mismatch_count,
+            settlement=settlement,
+        )
+
+    def _run_maintenance_cycle(
+        self,
+        *,
+        cycle_number: int,
+        started_at,
+    ) -> TemperatureLiveCycleReport:
+        if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
+            raise RuntimeError("maintenance cycle requested before forecast cache is available")
+        pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
+            ledger=self._ledger,
+            now=started_at,
+        )
+        self._ledger = pre_reconciliation.ledger
+        self._exposure = self._exposure_builder.from_observed_portfolio(
+            observed=pre_reconciliation.observed,
+            previous=self._exposure,
+        )
+        if self._tracked_events_by_id:
+            self._exposure = self._exposure_builder.from_ledger(
+                ledger=self._ledger,
+                events=list(self._tracked_events_by_id.values()),
+                previous=self._exposure,
+            )
+        maintenance_inputs = _build_maintenance_cycle_inputs(
+            self._maintenance_cycle_inputs,
+            catalog_service=self._stack.catalog_service,
+            now=started_at,
+            t1_seconds=self._stack.strategy_config.execution.t1_seconds,
+            last_forecast_cycle_at=self._last_forecast_cycle_at,
+        )
+        maintenance_inputs = self._overlay_live_orderbooks(maintenance_inputs)
+        session_result = self._stack.session_service.run_session(
+            strategy_config=self._stack.strategy_config,
+            cycle_inputs=maintenance_inputs,
+            now=started_at,
+            run_id=f"temperature-live-daemon-maintenance-{cycle_number}",
+            export_replay_dataset=False,
+            initial_ledger=self._ledger,
+            initial_exposure=self._exposure,
+            initial_next_day_no_anchor_states=self._next_day_no_anchor_states,
+        )
+        self._ledger = session_result.batch_result.ledger.model_copy(deep=True)
+        self._exposure = session_result.batch_result.exposure.model_copy(deep=True)
+        self._next_day_no_anchor_states = {
+            market_event_id: state.model_copy(deep=True)
+            for market_event_id, state in session_result.next_day_no_anchor_states.items()
+        }
+        for output in session_result.batch_result.outputs:
+            self._tracked_events_by_id[output.cycle_input.event.market_event_id] = output.cycle_input.event
+        self._maintenance_cycle_inputs = [
+            output.cycle_input.model_copy(update={"maintenance_only": True})
+            for output in session_result.batch_result.outputs
+        ]
+        reconciliation = self._stack.live_reconciliation_service.reconcile(
+            ledger=self._ledger,
+            now=started_at,
+        )
+        self._ledger = reconciliation.ledger
+        reconciliation_healthy = reconciliation.reconciliation.snapshot.healthy
+        reconciliation_actions = list(reconciliation.reconciliation.snapshot.actions)
+        reconciliation_mismatch_count = len(
+            reconciliation.reconciliation.snapshot.position_size_mismatches
+        )
+        finished_at = utc_now()
+        self._prune_next_day_no_anchor_states(now=finished_at)
+        self._persist_next_day_no_anchor_states()
+        return self._build_cycle_report(
+            cycle_number=cycle_number,
+            started_at=started_at,
+            finished_at=finished_at,
+            session_result=session_result,
+            discovery_mode="t1_maintenance",
+            city_results=[],
+            eligible_event_count=len(maintenance_inputs),
+            rejected_event_count=0,
+            reconciliation_healthy=reconciliation_healthy,
+            reconciliation_actions=reconciliation_actions,
+            reconciliation_mismatch_count=reconciliation_mismatch_count,
+            settlement=None,
+        )
+
+    def _build_cycle_report(
+        self,
+        *,
+        cycle_number: int,
+        started_at,
+        finished_at,
+        session_result,
+        discovery_mode: str,
+        city_results: list[TemperatureAutomationCityResult],
+        eligible_event_count: int,
+        rejected_event_count: int,
+        reconciliation_healthy,
+        reconciliation_actions,
+        reconciliation_mismatch_count: int,
+        settlement,
+    ) -> TemperatureLiveCycleReport:
         warnings = [
             warning
-            for city_result in result.city_results
+            for city_result in city_results
             for warning in city_result.warnings
         ]
         intent_rows = (
-            build_temperature_intent_rows(result.session_result)
-            if result.session_result is not None
+            build_temperature_intent_rows(session_result)
+            if session_result is not None
             else []
         )
         if settlement is not None:
@@ -252,14 +407,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
             started_at=started_at.isoformat(),
             finished_at=finished_at.isoformat(),
             step_count=self._config.step_count,
-            discovery_mode="global_scan",
+            discovery_mode=discovery_mode,
             configured_city_filter_count=len(self._stack.strategy_config.universe.target_cities),
             global_top_k_buckets=self._stack.strategy_config.universe.global_top_k_buckets,
-            resolved_city_count=sum(1 for city_result in result.city_results if city_result.status == "resolved"),
-            eligible_event_count=result.eligible_event_count,
-            rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
-            session_run_id=result.run.run_id if result.run is not None else None,
-            city_results=result.city_results,
+            resolved_city_count=sum(1 for city_result in city_results if city_result.status == "resolved"),
+            eligible_event_count=eligible_event_count,
+            rejected_event_count=rejected_event_count,
+            session_run_id=session_result.run.run_id if session_result is not None else None,
+            city_results=city_results,
             reconciliation_healthy=reconciliation_healthy,
             reconciliation_actions=reconciliation_actions,
             reconciliation_mismatch_count=reconciliation_mismatch_count,
@@ -267,6 +422,57 @@ class EnvDrivenTemperatureLiveCycleRunner:
             intent_rows=intent_rows,
             warnings=warnings,
         )
+
+    def _should_run_forecast_cycle(self, now) -> bool:
+        if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
+            return True
+        return _local_hour_start(now) > _local_hour_start(self._last_forecast_cycle_at)
+
+    def _overlay_live_orderbooks(
+        self,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+    ) -> list[TemperaturePaperCycleInput]:
+        if self._orderbook_cache is None or not cycle_inputs:
+            return cycle_inputs
+        token_ids: list[str] = []
+        for cycle_input in cycle_inputs:
+            for bucket in cycle_input.event.buckets:
+                token_ids.append(bucket.primary_yes_token_id)
+                if bucket.no_token_id is not None:
+                    token_ids.append(bucket.no_token_id)
+        try:
+            self._orderbook_cache.prefetch(token_ids, refresh=True)
+        except Exception:
+            return cycle_inputs
+        refreshed_inputs: list[TemperaturePaperCycleInput] = []
+        for cycle_input in cycle_inputs:
+            refreshed_buckets = []
+            for bucket in cycle_input.event.buckets:
+                updates = {}
+                try:
+                    yes_book = self._orderbook_cache.get(bucket.primary_yes_token_id)
+                    updates["best_bid"] = yes_book.best_bid
+                    updates["best_ask"] = yes_book.best_ask
+                except Exception:
+                    pass
+                if bucket.no_token_id is not None:
+                    try:
+                        no_book = self._orderbook_cache.get(bucket.no_token_id)
+                        updates["no_best_bid"] = no_book.best_bid
+                        updates["no_best_ask"] = no_book.best_ask
+                    except Exception:
+                        pass
+                refreshed_buckets.append(
+                    bucket if not updates else bucket.model_copy(update=updates)
+                )
+            refreshed_inputs.append(
+                cycle_input.model_copy(
+                    update={
+                        "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
+                    }
+                )
+            )
+        return refreshed_inputs
 
     def _kill_switch_active(self) -> bool:
         kill_switch_path = self._stack.strategy_config.runtime.kill_switch_file

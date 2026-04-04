@@ -17,6 +17,7 @@ from pm_path_arb.temperature.execution import (
     TemperaturePaperExecutionSimulator,
 )
 from pm_path_arb.temperature.models import (
+    ExecutionIntent,
     ForecastSnapshot,
     PositionThesis,
     ProviderForecast,
@@ -25,6 +26,7 @@ from pm_path_arb.temperature.models import (
     TemperatureDistribution,
     TemperatureMarketEvent,
     TemperatureOrder,
+    TradeCandidate,
 )
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
 from pm_path_arb.temperature.models.system import CycleSummaryRecord, PricingSnapshot, TemperatureRun
@@ -36,8 +38,11 @@ from pm_path_arb.temperature.orchestration import (
 )
 from pm_path_arb.temperature.orchestration.cycle import TemperatureEntryCycleResult
 from pm_path_arb.temperature.persistence import FileDecisionLogStore, FileExecutionJournalStore
+from pm_path_arb.temperature.risk.limits import CandidateEnvelope, RiskApprovedCandidate, RiskDecision
 from pm_path_arb.temperature.risk import RiskEvaluationBatch, TemperatureExposureSnapshot, TemperatureKillSwitchState
 from pm_path_arb.temperature.types import (
+    CandidateRiskStatus,
+    CandidateState,
     ExecutionIntentAction,
     ForecastLifecycleState,
     PositionState,
@@ -451,6 +456,115 @@ class _FakeRuntime:
         )
 
 
+class _MaintenanceOnlyRuntime:
+    def run_entry_cycle(self, **kwargs):
+        event = kwargs["event"]
+        distribution = kwargs["distribution"]
+        forecast_snapshot = kwargs["forecast_snapshot"]
+        now = kwargs["now"]
+        run = kwargs["run"]
+        bucket = event.buckets[0]
+        fair_value = BucketFairValue(
+            pricing_id=f"pricing:{bucket.token_id}",
+            token_id=bucket.token_id,
+            bucket_probability=Decimal("0.65"),
+            fair_value=Decimal("0.65"),
+            entry_price_target=Decimal("0.23"),
+            exit_price_target=Decimal("0.45"),
+            ev_net_entry=Decimal("0.05"),
+            ev_net_exit=Decimal("-0.01"),
+            explanation=PricingExplanation(
+                provider_ids=["open_meteo"],
+                fee_cost=Decimal("0"),
+                fill_penalty=Decimal("0.01"),
+                stale_penalty=Decimal("0"),
+                entry_price_assumption=Decimal("0.21"),
+                exit_price_assumption=Decimal("0.23"),
+            ),
+        )
+        candidate = TradeCandidate(
+            candidate_id="cand-maintenance-only",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            side="buy_no",
+            fair_value=fair_value.fair_value,
+            market_price=Decimal("0.21"),
+            edge=Decimal("0.44"),
+            ev_net=fair_value.ev_net_entry,
+            forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+            risk_status=CandidateRiskStatus.APPROVED,
+            state=CandidateState.RISK_APPROVED,
+            decision_reason="next_day_prediction_outside_range_no",
+        )
+        approved = RiskApprovedCandidate(
+            envelope=CandidateEnvelope(
+                candidate=candidate,
+                event=event,
+                bucket=bucket.as_no_bucket(),
+                fair_value=fair_value.model_copy(update={"token_id": bucket.no_token_id}),
+                bucket_index=0,
+                bucket_width_c=1,
+                expected_entry_price=Decimal("0.79"),
+            ),
+            decision=RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=bucket.no_token_id,
+                approved=True,
+                reason="risk_approved",
+                proposed_price=Decimal("0.79"),
+                proposed_size=Decimal("5"),
+                reserved_notional_usd=Decimal("3.95"),
+                decided_at=now,
+            ),
+        )
+        return (
+            TemperatureEntryCycleResult(
+                fair_values=[fair_value],
+                risk_batch=RiskEvaluationBatch(approved=[approved]),
+                execution_intents=[
+                    ExecutionIntent(
+                        intent_id="cand-maintenance-only:create",
+                        action=ExecutionIntentAction.CREATE,
+                        token_id=bucket.no_token_id,
+                        side=Side.BUY,
+                        candidate_id=candidate.candidate_id,
+                        price=Decimal("0.79"),
+                        size=Decimal("5"),
+                        reason="buy_no_next_day_band_entry",
+                        created_at=now,
+                    )
+                ],
+            ),
+            PricingSnapshot(
+                snapshot_id=f"pricing:{event.market_event_id}",
+                market_event_id=event.market_event_id,
+                city_key=event.city_key,
+                target_date=event.target_date,
+                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                distribution_id=distribution.distribution_id,
+                fair_values=[fair_value],
+                created_at=now,
+            ),
+            CycleSummaryRecord(
+                summary_id=f"summary:{event.market_event_id}",
+                run_id=run.run_id,
+                mode=TemperatureRuntimeMode.PAPER,
+                city_key=event.city_key,
+                target_date=event.target_date,
+                market_event_id=event.market_event_id,
+                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                distribution_id=distribution.distribution_id,
+                fair_value_count=1,
+                candidate_count=1,
+                risk_approved_count=1,
+                intent_count=1,
+                alpha_status=TemperatureAlphaStatus.DISABLED,
+                created_at=now,
+            ),
+        )
+
+
 class _RecordingExecutionBackend:
     def __init__(self) -> None:
         self.seen_fair_value_tokens: set[str] = set()
@@ -569,3 +683,81 @@ def test_temperature_scheduler_passes_supplemental_exit_fair_values_to_execution
 
     assert "no-token-31" in backend.seen_fair_value_tokens
     assert ExecutionIntentAction.EXIT.value in backend.seen_actions
+
+
+def test_temperature_scheduler_skips_entry_execution_for_maintenance_only_cycle_inputs() -> None:
+    now = datetime.now(UTC)
+    backend = _RecordingExecutionBackend()
+    scheduler = TemperaturePaperScheduler(
+        runtime=_MaintenanceOnlyRuntime(),
+        execution_backend=backend,
+        maintenance_service=TemperatureInventoryMaintenanceService(),
+    )
+    event = TemperatureMarketEvent(
+        market_event_id="event-maintenance-only",
+        city_key="chicago",
+        display_name="Chicago",
+        timezone="America/Chicago",
+        target_date=date(2026, 4, 4),
+        event_id="evt-maintenance-only",
+        event_slug="evt-maintenance-only",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KORD",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-17",
+                token_id="yes-token-17",
+                yes_token_id="yes-token-17",
+                no_token_id="no-token-17",
+                condition_id="condition-17",
+                raw_label="17C",
+                bucket_label="17C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("17"),
+                upper_bound_c=Decimal("17"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.24"),
+                no_best_bid=Decimal("0.76"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    run = TemperatureRun(
+        run_id="scheduler-maintenance-only-test",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+
+    batch = scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=event,
+                distribution=_distribution("dist-maintenance-only", "chicago", 17),
+                forecast_snapshot=_forecast_snapshot("forecast-maintenance-only", "chicago", "17"),
+                maintenance_only=True,
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(order_shares=Decimal("15")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        ledger=PaperExecutionLedger(),
+    )
+
+    assert batch.outputs[0].cycle_result.execution_intents[0].action is ExecutionIntentAction.CREATE
+    assert batch.outputs[0].execution_result is None
+    assert backend.seen_actions == []
