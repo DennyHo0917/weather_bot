@@ -128,6 +128,7 @@ def build_temperature_live_stack(
         task_store=FileRedemptionTaskStore(
             context.env_settings.polymarket_automation_redemption_ledger_json
         ),
+        market_status_client=gamma_client,
         poll_interval_seconds=max(context.env_settings.polymarket_redeem_check_interval_minutes, 0) * 60,
         max_retries=context.env_settings.polymarket_automation_redeem_max_retries,
         backoff_seconds=context.env_settings.polymarket_automation_redeem_backoff_seconds,

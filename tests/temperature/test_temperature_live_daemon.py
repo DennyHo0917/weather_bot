@@ -113,6 +113,20 @@ class _FakeTradingClient:
         return self._payload
 
 
+class _FakeDataApiClient:
+    def __init__(self, payload) -> None:
+        self._payload = payload
+
+    def get_value(self, *, user: str):
+        assert user == "0xportfolio"
+        return self._payload
+
+
+class _FakePortfolioService:
+    def __init__(self, funder_address: str = "0xportfolio") -> None:
+        self.funder_address = funder_address
+
+
 class _FakeAutomationService:
     def __init__(self) -> None:
         self.calls = []
@@ -394,6 +408,8 @@ def test_env_driven_temperature_live_cycle_runner_logs_account_balances() -> Non
                 "allowances": {"default": "0"},
             }
         ),
+        data_api_client=_FakeDataApiClient([{"value": "15.5"}]),
+        portfolio_service=_FakePortfolioService(),
     )
     context = SimpleNamespace(
         env_settings=EnvSettings(polymarket_automation_enabled=True),
@@ -409,7 +425,7 @@ def test_env_driven_temperature_live_cycle_runner_logs_account_balances() -> Non
     runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
     runner.run_cycle(1)
 
-    assert "账户余额：84.960976，可交易余额：59.960976" in logger.messages
+    assert "账户总资产：100.460976，现金余额：84.960976，可交易余额：59.960976，持仓市值：15.5" in logger.messages
 
 
 def test_env_driven_temperature_live_cycle_runner_carries_forward_ledger_between_cycles() -> None:

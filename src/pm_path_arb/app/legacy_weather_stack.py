@@ -76,6 +76,7 @@ def build_live_polymarket_stack(context: BootstrapContext) -> LivePolymarketStac
         task_store=FileRedemptionTaskStore(
             context.env_settings.polymarket_automation_redemption_ledger_json
         ),
+        market_status_client=gamma_client,
         poll_interval_seconds=max(runtime_config.trading.redeem_check_interval_minutes, 0) * 60,
         max_retries=context.env_settings.polymarket_automation_redeem_max_retries,
         backoff_seconds=context.env_settings.polymarket_automation_redeem_backoff_seconds,

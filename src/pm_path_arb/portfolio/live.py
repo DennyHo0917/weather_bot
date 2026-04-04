@@ -118,6 +118,7 @@ class LivePortfolioService:
         market_id: str | None = None,
         event_id: str | None = None,
         activity_type: str | None = None,
+        size_threshold: float | None = 1.0,
         limit: int = 100,
         offset: int = 0,
     ) -> LivePortfolioSnapshot:
@@ -125,6 +126,7 @@ class LivePortfolioService:
             user=self.funder_address,
             market_id=market_id,
             event_id=event_id,
+            size_threshold=size_threshold,
             limit=limit,
             offset=offset,
         )
@@ -136,6 +138,7 @@ class LivePortfolioService:
             closed_positions_payload = _filter_position_payload(
                 self._data_api_client.get_closed_positions(
                     user=self.funder_address,
+                    size_threshold=size_threshold,
                 ),
                 market_id=market_id,
                 event_id=event_id,
@@ -177,6 +180,7 @@ class LivePortfolioService:
         market_id: str | None = None,
         event_id: str | None = None,
         activity_type: str | None = None,
+        size_threshold: float | None = 1.0,
         limit: int = 100,
         offset: int = 0,
     ) -> LivePortfolioReconciliationReport:
@@ -186,6 +190,7 @@ class LivePortfolioService:
             market_id=market_id,
             event_id=event_id,
             activity_type=activity_type,
+            size_threshold=size_threshold,
             limit=limit,
             offset=offset,
         )

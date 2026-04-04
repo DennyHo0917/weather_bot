@@ -67,6 +67,18 @@ def _format_balance(value: Decimal | None) -> str:
     return format(normalized, "f")
 
 
+def _extract_positions_value(payload: object) -> Decimal | None:
+    if not isinstance(payload, list) or not payload:
+        return None
+    first = payload[0]
+    if not isinstance(first, dict):
+        return None
+    value = first.get("value")
+    if value in (None, ""):
+        return None
+    return parse_decimal(value)
+
+
 class TemperatureLiveCycleReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -494,12 +506,19 @@ class EnvDrivenTemperatureLiveCycleRunner:
         logger = getattr(self._context, "logger", None)
         if logger is None:
             return
-        balance = self._available_balance_usd()
-        tradable = self._effective_available_balance_usd(balance)
+        cash_balance = self._available_balance_usd()
+        positions_value = self._positions_value_usd()
+        total_assets = self._total_assets_usd(
+            cash_balance=cash_balance,
+            positions_value=positions_value,
+        )
+        tradable = self._effective_available_balance_usd(cash_balance)
         logger.info(
-            "账户余额：%s，可交易余额：%s",
-            _format_balance(balance),
+            "账户总资产：%s，现金余额：%s，可交易余额：%s，持仓市值：%s",
+            _format_balance(total_assets),
+            _format_balance(cash_balance),
             _format_balance(tradable),
+            _format_balance(positions_value),
         )
 
     def _available_balance_usd(self) -> Decimal | None:
@@ -511,6 +530,28 @@ class EnvDrivenTemperatureLiveCycleRunner:
         except Exception:
             return None
         return _extract_collateral_balance(payload)
+
+    def _positions_value_usd(self) -> Decimal | None:
+        data_api_client = getattr(self._stack, "data_api_client", None)
+        portfolio_service = getattr(self._stack, "portfolio_service", None)
+        funder_address = getattr(portfolio_service, "funder_address", None)
+        if data_api_client is None or not funder_address:
+            return None
+        try:
+            payload = data_api_client.get_value(user=funder_address)
+        except Exception:
+            return None
+        return _extract_positions_value(payload)
+
+    @staticmethod
+    def _total_assets_usd(
+        *,
+        cash_balance: Decimal | None,
+        positions_value: Decimal | None,
+    ) -> Decimal | None:
+        if cash_balance is None and positions_value is None:
+            return None
+        return (cash_balance or Decimal("0")) + (positions_value or Decimal("0"))
 
     def _effective_available_balance_usd(self, balance: Decimal | None) -> Decimal | None:
         if balance is None:

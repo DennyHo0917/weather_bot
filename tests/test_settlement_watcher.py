@@ -13,9 +13,10 @@ class _FakePortfolioService:
     def __init__(self, snapshots: list[LivePortfolioSnapshot]) -> None:
         self._snapshots = snapshots
         self._index = 0
+        self.calls: list[dict[str, object]] = []
 
     def snapshot(self, **kwargs) -> LivePortfolioSnapshot:
-        del kwargs
+        self.calls.append(kwargs)
         idx = min(self._index, len(self._snapshots) - 1)
         snapshot = self._snapshots[idx]
         self._index += 1
@@ -77,6 +78,16 @@ class _MissingTransactionIdRelayerClient(_FakeRelayerClient):
     def execute_redeem_positions(self, *, condition_id: str, index_sets: list[int], metadata: str | None = None):
         self.redeem_calls.append((condition_id, index_sets, metadata))
         return {"transaction_id": None, "transaction_hash": "0xmissing"}
+
+
+class _FakeMarketStatusClient:
+    def __init__(self, payloads_by_event_id: dict[str, dict[str, object]]) -> None:
+        self._payloads_by_event_id = payloads_by_event_id
+        self.calls: list[str] = []
+
+    def get_event(self, event_id: str) -> dict[str, object]:
+        self.calls.append(event_id)
+        return self._payloads_by_event_id[event_id]
 
 
 def _snapshot(*positions: LivePositionSnapshot) -> LivePortfolioSnapshot:
@@ -228,6 +239,65 @@ def test_settlement_watcher_routes_negative_risk_redeem_through_adapter(tmp_path
     ]
     assert first.tasks[0].negative_risk is True
     assert first.tasks[0].redeem_amounts == [10_000_000, 0]
+
+
+def test_settlement_watcher_redeems_gamma_resolved_negative_risk_positions_even_when_data_api_lags(
+    tmp_path: Path,
+) -> None:
+    relayer = _FakeRelayerClient()
+    portfolio = _FakePortfolioService(
+        [
+            _snapshot(
+                LivePositionSnapshot(
+                    proxy_wallet="0x2222222222222222222222222222222222222222",
+                    asset="yes-asset",
+                    event_id="322584",
+                    condition_id="0xcond-neg-risk",
+                    size="0.6",
+                    redeemable=False,
+                    outcome="Yes",
+                    outcome_index=0,
+                    negative_risk=True,
+                ),
+            ),
+        ]
+    )
+    market_status = _FakeMarketStatusClient(
+        {
+            "322584": {
+                "markets": [
+                    {
+                        "closed": True,
+                        "umaResolutionStatus": "resolved",
+                        "clobTokenIds": ["yes-asset", "no-asset"],
+                    }
+                ]
+            }
+        }
+    )
+    service = SettlementWatcherService(
+        portfolio_service=portfolio,
+        trading_client=_FakeTradingClient(),
+        relayer_client=relayer,
+        task_store=FileRedemptionTaskStore(tmp_path / "ledger.json"),
+        market_status_client=market_status,
+        poll_interval_seconds=0,
+        max_retries=3,
+        backoff_seconds=0,
+    )
+
+    first = service.run_cycle()
+
+    assert portfolio.calls[0]["size_threshold"] == 0.0
+    assert first.submitted_count == 1
+    assert relayer.neg_risk_redeem_calls == [
+        (
+            "0xcond-neg-risk",
+            [600_000, 0],
+            first.tasks[0].task_key,
+        )
+    ]
+    assert market_status.calls == ["322584"]
 
 
 def test_settlement_watcher_replaces_legacy_standard_redeem_task_for_negative_risk_position(tmp_path: Path) -> None:

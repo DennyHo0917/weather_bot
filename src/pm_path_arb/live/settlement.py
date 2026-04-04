@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
+import json
 from typing import Any
 
 from pm_path_arb.common.time import utc_now
@@ -35,6 +36,32 @@ def _task_sort_key(task: RedemptionTask) -> tuple[int, str, str]:
     return (action_rank, task.condition_id, task.task_key)
 
 
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value in (None, ""):
+        return False
+    return str(value).strip().casefold() == "true"
+
+
+def _clob_token_ids(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [token_id for item in value if (token_id := _string_or_none(item)) is not None]
+    if not isinstance(value, str):
+        return []
+    text = value.strip()
+    if not text:
+        return []
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, list):
+            return [token_id for item in parsed if (token_id := _string_or_none(item)) is not None]
+    return [token_id for part in text.split(",") if (token_id := _string_or_none(part)) is not None]
+
+
 def _neg_risk_redeem_amounts(*, position: LivePositionSnapshot, amount_raw: int) -> list[int] | None:
     if amount_raw <= 0:
         return None
@@ -62,6 +89,7 @@ class SettlementWatcherService:
         trading_client,
         relayer_client,
         task_store,
+        market_status_client=None,
         poll_interval_seconds: int,
         max_retries: int,
         backoff_seconds: int,
@@ -72,6 +100,7 @@ class SettlementWatcherService:
         self._trading_client = trading_client
         self._relayer_client = relayer_client
         self._task_store = task_store
+        self._market_status_client = market_status_client
         self._poll_interval_seconds = max(poll_interval_seconds, 0)
         self._max_retries = max(max_retries, 0)
         self._backoff_seconds = max(backoff_seconds, 0)
@@ -114,6 +143,7 @@ class SettlementWatcherService:
             include_activity=False,
             limit=min(self._portfolio_limit, 100),
             offset=self._portfolio_offset,
+            size_threshold=0.0,
         )
         candidates = self._discover_candidates(snapshot=snapshot, now=now)
         candidate_keys = set(candidates.keys())
@@ -346,13 +376,17 @@ class SettlementWatcherService:
     ) -> dict[str, RedemptionTask]:
         candidates: dict[str, RedemptionTask] = {}
         merge_groups: dict[tuple[str, str], dict[str, Any]] = defaultdict(dict)
+        gamma_resolved_tokens_by_event: dict[str, set[str]] = {}
 
         for position in snapshot.current_positions:
             amount_raw = self._position_amount_raw(position)
             if amount_raw <= 0 or position.condition_id is None:
                 continue
 
-            if position.redeemable:
+            if position.redeemable or self._is_gamma_resolved_negative_risk_position(
+                position,
+                gamma_resolved_tokens_by_event=gamma_resolved_tokens_by_event,
+            ):
                 redeem_amounts = (
                     _neg_risk_redeem_amounts(position=position, amount_raw=amount_raw)
                     if position.negative_risk
@@ -414,6 +448,47 @@ class SettlementWatcherService:
             candidates[task.task_key] = task
 
         return candidates
+
+    def _is_gamma_resolved_negative_risk_position(
+        self,
+        position: LivePositionSnapshot,
+        *,
+        gamma_resolved_tokens_by_event: dict[str, set[str]],
+    ) -> bool:
+        if self._market_status_client is None or not position.negative_risk:
+            return False
+        event_id = _string_or_none(position.event_id)
+        asset = _string_or_none(position.asset)
+        if event_id is None or asset is None:
+            return False
+        resolved_tokens = gamma_resolved_tokens_by_event.get(event_id)
+        if resolved_tokens is None:
+            try:
+                resolved_tokens = self._resolved_tokens_for_event(event_id)
+            except Exception:
+                resolved_tokens = set()
+            gamma_resolved_tokens_by_event[event_id] = resolved_tokens
+        return asset in resolved_tokens
+
+    def _resolved_tokens_for_event(self, event_id: str) -> set[str]:
+        if self._market_status_client is None:
+            return set()
+        payload = self._market_status_client.get_event(event_id)
+        if not isinstance(payload, dict):
+            return set()
+        markets = payload.get("markets")
+        if not isinstance(markets, list):
+            return set()
+        resolved_tokens: set[str] = set()
+        for market in markets:
+            if not isinstance(market, dict):
+                continue
+            if not _truthy(market.get("closed")):
+                continue
+            if (_string_or_none(market.get("umaResolutionStatus")) or "").casefold() != "resolved":
+                continue
+            resolved_tokens.update(_clob_token_ids(market.get("clobTokenIds")))
+        return resolved_tokens
 
     @staticmethod
     def _position_amount_raw(position: LivePositionSnapshot) -> int:
