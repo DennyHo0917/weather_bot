@@ -18,6 +18,7 @@ _BUY_NO_EXIT_PRICE = Decimal("0.99")
 
 class TemperatureMaintenanceCycleResult(TemperatureBaseModel):
     execution_intents: list[ExecutionIntent] = Field(default_factory=list)
+    supplemental_fair_values: list[BucketFairValue] = Field(default_factory=list)
 
 
 def _synthetic_buy_no_exit_fair_value(
@@ -89,6 +90,7 @@ class TemperatureInventoryMaintenanceService:
         }
 
         intents: list[ExecutionIntent] = []
+        supplemental_fair_values: dict[str, BucketFairValue] = {}
         open_exit_tokens: set[str] = set()
 
         for order in sorted(open_orders, key=lambda item: (item.token_id, item.order_id)):
@@ -107,6 +109,7 @@ class TemperatureInventoryMaintenanceService:
                     tick_size=bucket.tick_size,
                     execution=execution,
                 )
+                supplemental_fair_values[order.token_id] = fair_value
             if fair_value is None or bucket is None:
                 if (
                     cancel_stale_next_day_buy_no_orders
@@ -183,6 +186,7 @@ class TemperatureInventoryMaintenanceService:
                     tick_size=bucket.tick_size,
                     execution=execution,
                 )
+                supplemental_fair_values[token_id] = fair_value
             if fair_value is None or bucket is None:
                 continue
             intents.append(
@@ -197,4 +201,7 @@ class TemperatureInventoryMaintenanceService:
                 )
             )
 
-        return TemperatureMaintenanceCycleResult(execution_intents=intents)
+        return TemperatureMaintenanceCycleResult(
+            execution_intents=intents,
+            supplemental_fair_values=list(supplemental_fair_values.values()),
+        )

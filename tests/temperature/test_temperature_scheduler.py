@@ -7,10 +7,13 @@ from pm_path_arb.temperature.config import (
     TemperatureForecastConfig,
     TemperaturePricingConfig,
     TemperatureRiskConfig,
+    TemperatureRuntimeConfig,
 )
 from pm_path_arb.temperature.execution import (
+    PaperExecutionBatchResult,
     PaperExecutionLedger,
     PaperFillModel,
+    PaperExecutionIntentResult,
     TemperaturePaperExecutionSimulator,
 )
 from pm_path_arb.temperature.models import (
@@ -24,24 +27,30 @@ from pm_path_arb.temperature.models import (
     TemperatureOrder,
 )
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
+from pm_path_arb.temperature.models.system import CycleSummaryRecord, PricingSnapshot, TemperatureRun
 from pm_path_arb.temperature.orchestration import (
     TemperatureInventoryMaintenanceService,
     TemperaturePaperCycleInput,
     TemperaturePaperRuntime,
     TemperaturePaperScheduler,
 )
+from pm_path_arb.temperature.orchestration.cycle import TemperatureEntryCycleResult
 from pm_path_arb.temperature.persistence import FileDecisionLogStore, FileExecutionJournalStore
-from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
+from pm_path_arb.temperature.risk import RiskEvaluationBatch, TemperatureExposureSnapshot, TemperatureKillSwitchState
 from pm_path_arb.temperature.types import (
+    ExecutionIntentAction,
     ForecastLifecycleState,
     PositionState,
     ProviderKind,
     ProviderStatus,
     ResolutionState,
+    TemperatureAlphaStatus,
     TemperatureBucketShape,
     TemperatureMetric,
     TemperatureMarketState,
     TemperatureOrderState,
+    TemperatureRunState,
+    TemperatureRuntimeMode,
 )
 
 
@@ -400,3 +409,163 @@ def test_temperature_inventory_maintenance_synthesizes_exit_for_held_no_token_wi
     assert result.execution_intents[0].action.value == "exit"
     assert result.execution_intents[0].reason == "passive_exit"
     assert result.execution_intents[0].price == Decimal("0.99")
+
+
+class _FakeRuntime:
+    def run_entry_cycle(self, **kwargs):
+        event = kwargs["event"]
+        distribution = kwargs["distribution"]
+        forecast_snapshot = kwargs["forecast_snapshot"]
+        now = kwargs["now"]
+        run = kwargs["run"]
+        return (
+            TemperatureEntryCycleResult(
+                risk_batch=RiskEvaluationBatch(),
+            ),
+            PricingSnapshot(
+                snapshot_id=f"pricing:{event.market_event_id}",
+                market_event_id=event.market_event_id,
+                city_key=event.city_key,
+                target_date=event.target_date,
+                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                distribution_id=distribution.distribution_id,
+                fair_values=[],
+                created_at=now,
+            ),
+            CycleSummaryRecord(
+                summary_id=f"summary:{event.market_event_id}",
+                run_id=run.run_id,
+                mode=TemperatureRuntimeMode.PAPER,
+                city_key=event.city_key,
+                target_date=event.target_date,
+                market_event_id=event.market_event_id,
+                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                distribution_id=distribution.distribution_id,
+                fair_value_count=0,
+                candidate_count=0,
+                risk_approved_count=0,
+                intent_count=0,
+                alpha_status=TemperatureAlphaStatus.DISABLED,
+                created_at=now,
+            ),
+        )
+
+
+class _RecordingExecutionBackend:
+    def __init__(self) -> None:
+        self.seen_fair_value_tokens: set[str] = set()
+        self.seen_actions: list[str] = []
+
+    def execute_batch(
+        self,
+        *,
+        intents,
+        buckets_by_token,
+        fair_values_by_token,
+        distribution_id,
+        now,
+        ledger,
+        journal_store,
+    ):
+        del buckets_by_token, distribution_id, now, journal_store
+        self.seen_fair_value_tokens = set(fair_values_by_token)
+        self.seen_actions = [intent.action.value for intent in intents]
+        return PaperExecutionBatchResult(
+            ledger=ledger.model_copy(deep=True),
+            intent_results=[PaperExecutionIntentResult(intent=intent) for intent in intents],
+        )
+
+
+def test_temperature_scheduler_passes_supplemental_exit_fair_values_to_execution_backend() -> None:
+    now = datetime.now(UTC)
+    backend = _RecordingExecutionBackend()
+    scheduler = TemperaturePaperScheduler(
+        runtime=_FakeRuntime(),
+        execution_backend=backend,
+        maintenance_service=TemperatureInventoryMaintenanceService(),
+    )
+    event = TemperatureMarketEvent(
+        market_event_id="event-no-exit",
+        city_key="toronto",
+        display_name="Toronto",
+        timezone="America/Toronto",
+        target_date=date(2026, 4, 4),
+        event_id="evt-no-exit",
+        event_slug="evt-no-exit",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Toronto",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="CYYZ",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-31",
+                token_id="yes-token-31",
+                yes_token_id="yes-token-31",
+                no_token_id="no-token-31",
+                condition_id="condition-31",
+                raw_label="31C",
+                bucket_label="31C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("31"),
+                upper_bound_c=Decimal("31"),
+                best_bid=Decimal("0.02"),
+                best_ask=Decimal("0.04"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    ledger = PaperExecutionLedger(
+        positions={
+            "no-token-31": PositionThesis(
+                position_id="pos:no-token-31",
+                token_id="no-token-31",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("1"),
+                latest_fair_value=Decimal("1"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.95"),
+                current_price=Decimal("0.95"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+    run = TemperatureRun(
+        run_id="scheduler-maintenance-test",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+
+    scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=event,
+                distribution=_distribution("dist-no-exit", "toronto", 31),
+                forecast_snapshot=_forecast_snapshot("forecast-no-exit", "toronto", "31"),
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(),
+        risk=TemperatureRiskConfig(order_shares=Decimal("15")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        ledger=ledger,
+    )
+
+    assert "no-token-31" in backend.seen_fair_value_tokens
+    assert ExecutionIntentAction.EXIT.value in backend.seen_actions

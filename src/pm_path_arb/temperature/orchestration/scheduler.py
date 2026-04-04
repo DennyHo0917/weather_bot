@@ -165,10 +165,19 @@ class TemperaturePaperScheduler:
                 list(maintenance_result.execution_intents) + executable_entry_intents
             )
             if self._execution_backend is not None and combined_intents:
+                fair_values_by_token = {
+                    fair_value.token_id: fair_value for fair_value in cycle_result.fair_values
+                }
+                fair_values_by_token.update(
+                    {
+                        fair_value.token_id: fair_value
+                        for fair_value in maintenance_result.supplemental_fair_values
+                    }
+                )
                 execution_result = self._execution_backend.execute_batch(
                     intents=combined_intents,
                     buckets_by_token=build_tradable_bucket_map(cycle_input.event.buckets),
-                    fair_values_by_token={fair_value.token_id: fair_value for fair_value in cycle_result.fair_values},
+                    fair_values_by_token=fair_values_by_token,
                     distribution_id=cycle_input.distribution.distribution_id,
                     now=now,
                     ledger=working_ledger,
