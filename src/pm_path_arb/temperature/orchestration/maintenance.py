@@ -10,12 +10,46 @@ from pm_path_arb.temperature.execution import PaperExecutionLedger, TemperatureE
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.decisions import ExecutionIntent
 from pm_path_arb.temperature.models.markets import TemperatureMarketEvent, build_tradable_bucket_map
-from pm_path_arb.temperature.models.pricing import BucketFairValue
+from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
 from pm_path_arb.temperature.types import ExecutionIntentAction
+
+_BUY_NO_EXIT_PRICE = Decimal("0.99")
 
 
 class TemperatureMaintenanceCycleResult(TemperatureBaseModel):
     execution_intents: list[ExecutionIntent] = Field(default_factory=list)
+
+
+def _synthetic_buy_no_exit_fair_value(
+    *,
+    token_id: str,
+    current_ask: Decimal,
+    tick_size: Decimal,
+    execution: TemperatureExecutionConfig,
+) -> BucketFairValue:
+    target_exit = max(
+        Decimal("0"),
+        _BUY_NO_EXIT_PRICE - (Decimal(execution.exit_buffer_ticks) * tick_size),
+    )
+    return BucketFairValue(
+        pricing_id=f"synthetic-exit:{token_id}",
+        token_id=token_id,
+        bucket_probability=Decimal("1"),
+        fair_value=Decimal("1"),
+        entry_price_target=current_ask,
+        exit_price_target=target_exit,
+        ev_net_entry=Decimal("0"),
+        ev_net_exit=Decimal("1"),
+        explanation=PricingExplanation(
+            provider_ids=[],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0"),
+            stale_penalty=Decimal("0"),
+            formula_version="buy_no_position_maintenance_v1",
+            entry_price_assumption=current_ask,
+            exit_price_assumption=_BUY_NO_EXIT_PRICE,
+        ),
+    )
 
 
 class TemperatureInventoryMaintenanceService:
@@ -36,6 +70,11 @@ class TemperatureInventoryMaintenanceService:
     ) -> TemperatureMaintenanceCycleResult:
         fair_values_by_token = {fair_value.token_id: fair_value for fair_value in fair_values}
         buckets_by_token = build_tradable_bucket_map(event.buckets)
+        no_token_ids = {
+            bucket.no_token_id
+            for bucket in event.buckets
+            if bucket.no_token_id is not None
+        }
         event_token_ids = set(buckets_by_token)
 
         open_orders = [
@@ -55,6 +94,19 @@ class TemperatureInventoryMaintenanceService:
         for order in sorted(open_orders, key=lambda item: (item.token_id, item.order_id)):
             fair_value = fair_values_by_token.get(order.token_id)
             bucket = buckets_by_token.get(order.token_id)
+            if (
+                fair_value is None
+                and bucket is not None
+                and order.position_id is not None
+                and order.token_id in no_token_ids
+                and bucket.best_ask is not None
+            ):
+                fair_value = _synthetic_buy_no_exit_fair_value(
+                    token_id=order.token_id,
+                    current_ask=bucket.best_ask,
+                    tick_size=bucket.tick_size,
+                    execution=execution,
+                )
             if fair_value is None or bucket is None:
                 if (
                     cancel_stale_next_day_buy_no_orders
@@ -119,6 +171,18 @@ class TemperatureInventoryMaintenanceService:
                 continue
             fair_value = fair_values_by_token.get(token_id)
             bucket = buckets_by_token.get(token_id)
+            if (
+                fair_value is None
+                and bucket is not None
+                and token_id in no_token_ids
+                and bucket.best_ask is not None
+            ):
+                fair_value = _synthetic_buy_no_exit_fair_value(
+                    token_id=token_id,
+                    current_ask=bucket.best_ask,
+                    tick_size=bucket.tick_size,
+                    execution=execution,
+                )
             if fair_value is None or bucket is None:
                 continue
             intents.append(
