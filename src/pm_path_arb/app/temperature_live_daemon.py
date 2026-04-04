@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 import threading
 from pathlib import Path
@@ -185,6 +186,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._stack.strategy_config.execution.t1_seconds,
             _seconds_until_next_hour(reference_time),
         )
+
+    def should_log_next_wait(self, now=None) -> bool:
+        reference_time = now or utc_now()
+        wait_seconds = self.next_wait_seconds(reference_time)
+        if wait_seconds <= 0:
+            return True
+        return self._should_run_forecast_cycle(reference_time + timedelta(seconds=wait_seconds))
 
     def run_cycle(self, cycle_number: int) -> TemperatureLiveCycleReport:
         self._raise_if_stopping("cycle bootstrap")

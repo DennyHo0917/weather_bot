@@ -78,6 +78,14 @@ class _FakeLogger:
         self.messages.append(message % args if args else message)
 
 
+class _FakeTelegramNotifier:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+
+    def send_cycle_update(self, *, summary: str, table: str | None = None) -> None:
+        self.calls.append((summary, table))
+
+
 class _IntentRunner(_FakeRunner):
     def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
         report = super().run_cycle(cycle_number)
@@ -101,6 +109,17 @@ class _IntentRunner(_FakeRunner):
                         shares="10",
                     ),
                 ]
+            }
+        )
+
+
+class _MaintenanceRunner(_IntentRunner):
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        return super().run_cycle(cycle_number).model_copy(
+            update={
+                "discovery_mode": "t1_maintenance",
+                "resolved_city_count": 0,
+                "eligible_event_count": 12,
             }
         )
 
@@ -147,6 +166,23 @@ class _CooperativeRunner(_FakeRunner):
         while not self._stop_event.is_set():
             time.sleep(0.01)
         raise CycleStopRequestedError("cycle stop requested during test")
+
+
+class _SilentWaitRunner(_FakeRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self._ran = False
+
+    def stop_reason(self) -> str | None:
+        return "test_stop" if self._ran else None
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        self._ran = True
+        return super().run_cycle(cycle_number)
+
+    def should_log_next_wait(self, now: datetime | None = None) -> bool:
+        del now
+        return False
 
 
 class _FakeAutomationService:
@@ -254,6 +290,21 @@ def test_temperature_paper_daemon_logs_intent_table() -> None:
     assert "买NO" in intent_log
 
 
+def test_temperature_paper_daemon_keeps_maintenance_cycles_silent() -> None:
+    logger = _FakeLogger()
+    telegram = _FakeTelegramNotifier()
+    daemon = TemperaturePaperDaemonService(
+        cycle_runner=_MaintenanceRunner(),
+        logger=logger,
+        telegram_notifier=telegram,
+    )
+
+    daemon.run(max_cycles=1)
+
+    assert logger.messages == []
+    assert telegram.calls == []
+
+
 def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:
     cycle = TemperaturePaperCycleReport(
         cycle_number=1,
@@ -317,6 +368,32 @@ def test_temperature_paper_daemon_logs_next_run_time(monkeypatch) -> None:
     daemon.run(max_cycles=2)
 
     assert any("下次运行时间 19:00:00" in message for message in logger.messages)
+    assert stop_event.waits[:1] == [65]
+
+
+def test_temperature_paper_daemon_suppresses_next_run_log_for_background_maintenance(monkeypatch) -> None:
+    logger = _FakeLogger()
+    stop_event = _FakeStopEvent()
+    daemon = TemperaturePaperDaemonService(
+        cycle_runner=_SilentWaitRunner(),
+        logger=logger,
+        stop_event=stop_event,
+    )
+
+    monkeypatch.setattr(
+        TemperaturePaperDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 65,
+    )
+    monkeypatch.setattr(
+        "pm_path_arb.app.temperature_paper_daemon.utc_now",
+        lambda: datetime(2026, 4, 3, 10, 58, 55, tzinfo=UTC),
+    )
+
+    report = daemon.run()
+
+    assert report.stop_reason == "test_stop"
+    assert all("下次运行时间" not in message for message in logger.messages)
     assert stop_event.waits[:1] == [65]
 
 

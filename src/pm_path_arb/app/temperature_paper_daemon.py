@@ -518,6 +518,13 @@ class EnvDrivenTemperaturePaperCycleRunner:
             _seconds_until_next_hour(reference_time),
         )
 
+    def should_log_next_wait(self, now: datetime | None = None) -> bool:
+        reference_time = now or utc_now()
+        wait_seconds = self.next_wait_seconds(reference_time)
+        if wait_seconds <= 0:
+            return True
+        return self._should_run_forecast_cycle(reference_time + timedelta(seconds=wait_seconds))
+
     def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
         self._raise_if_stopping("cycle bootstrap")
         started_at = utc_now()
@@ -712,6 +719,21 @@ class TemperaturePaperDaemonService:
         self._heartbeat_path = heartbeat_path
         self._telegram_notifier = telegram_notifier
 
+    @staticmethod
+    def _should_surface_cycle(cycle_report: TemperaturePaperCycleReport) -> bool:
+        return cycle_report.discovery_mode != "t1_maintenance"
+
+    def _should_log_next_wait(self, *, backoff_override_seconds: int | None) -> bool:
+        if backoff_override_seconds is not None:
+            return True
+        runner_decider = getattr(self._cycle_runner, "should_log_next_wait", None)
+        if callable(runner_decider):
+            try:
+                return bool(runner_decider(utc_now()))
+            except TypeError:
+                return bool(runner_decider())
+        return True
+
     def request_stop(self, reason: str = "manual_stop") -> None:
         self._stop_reason = reason
         self._stop_event.set()
@@ -766,7 +788,7 @@ class TemperaturePaperDaemonService:
                 cycles.append(cycle_report)
                 consecutive_failures = 0
                 override_wait_seconds = None
-                if self._logger is not None:
+                if self._logger is not None and self._should_surface_cycle(cycle_report):
                     self._logger.info("temperature paper daemon %s", _format_cycle_summary(cycle_report))
                     intent_table = _format_cycle_intent_table(cycle_report)
                     if intent_table is not None:
@@ -774,7 +796,7 @@ class TemperaturePaperDaemonService:
                 else:
                     intent_table = _format_cycle_intent_table(cycle_report)
                 telegram_intent_table = _format_cycle_intent_telegram_table(cycle_report)
-                if self._telegram_notifier is not None:
+                if self._telegram_notifier is not None and self._should_surface_cycle(cycle_report):
                     try:
                         self._telegram_notifier.send_cycle_update(
                             summary=_format_cycle_summary(cycle_report),
@@ -878,7 +900,12 @@ class TemperaturePaperDaemonService:
                 )
 
             wait_seconds = self._next_wait_seconds(backoff_override_seconds=override_wait_seconds)
-            if wait_seconds > 0 and self._logger is not None and not self._stop_event.is_set():
+            if (
+                wait_seconds > 0
+                and self._logger is not None
+                and not self._stop_event.is_set()
+                and self._should_log_next_wait(backoff_override_seconds=override_wait_seconds)
+            ):
                 self._logger.info("下次运行时间 %s", _format_next_run_time(wait_seconds=wait_seconds))
             if wait_seconds > 0 and self._stop_event.wait(wait_seconds):
                 if self._stop_reason is None:
