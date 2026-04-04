@@ -32,7 +32,7 @@ def configure_logging(
     root = logging.getLogger()
     configured_level = getattr(logging, level.upper(), logging.INFO)
     file_formatter = logging.Formatter(
-        "%(asctime)s %(levelname)s %(name)s %(message)s"
+        "%(asctime)s %(levelname)s %(name)s pid=%(process)d %(message)s"
     )
     stream_formatter = logging.Formatter("%(message)s")
 

@@ -14,6 +14,8 @@ from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementRep
 _ZERO = Decimal("0")
 _PORTFOLIO_PAGE_SIZE = 100
 _MAX_FILTERED_PORTFOLIO_PAGES = 10
+_MAX_REDEEM_ACTIVITY_WARNINGS = 20
+_ACTIVITY_LOOKBACK_LIMIT = 500
 
 
 def _normalize_open_orders(payload: Any) -> list[dict[str, Any]]:
@@ -44,6 +46,23 @@ def _truthy(value: Any) -> bool:
     if value in (None, ""):
         return False
     return str(value).strip().casefold() == "true"
+
+
+def _normalize_activity_type(value: Any) -> str | None:
+    text = _string_or_none(value)
+    if text is None:
+        return None
+    return text.strip().upper()
+
+
+def _is_temperature_market_text(*values: str | None) -> bool:
+    for value in values:
+        if value is None:
+            continue
+        normalized = value.strip().casefold()
+        if "highest-temperature" in normalized or "highest temperature" in normalized:
+            return True
+    return False
 
 
 def _clob_token_ids(value: Any) -> list[str]:
@@ -144,6 +163,7 @@ class SettlementWatcherService:
         canceled_open_order_count = 0
 
         snapshot = self._load_snapshot()
+        warnings.extend(self._redeem_activity_warnings(snapshot))
         candidates = self._discover_candidates(snapshot=snapshot, now=now)
         candidate_keys = set(candidates.keys())
 
@@ -277,9 +297,10 @@ class SettlementWatcherService:
     def _load_snapshot(self) -> LivePortfolioSnapshot:
         page_size = min(max(self._portfolio_limit, 1), _PORTFOLIO_PAGE_SIZE)
         base_offset = max(self._portfolio_offset, 0)
+        first_page_limit = max(page_size, _ACTIVITY_LOOKBACK_LIMIT) if self._position_filter is None else page_size
         first_page = self._portfolio_service.snapshot(
-            include_activity=False,
-            limit=page_size,
+            include_activity=True,
+            limit=first_page_limit,
             offset=base_offset,
             size_threshold=0.0,
         )
@@ -312,6 +333,43 @@ class SettlementWatcherService:
             offset += page_size
 
         return first_page.model_copy(update={"current_positions": filtered_positions})
+
+    def _redeem_activity_warnings(self, snapshot: LivePortfolioSnapshot) -> list[str]:
+        visible_condition_ids = {
+            condition_id
+            for position in [*snapshot.current_positions, *snapshot.closed_positions]
+            if (condition_id := _string_or_none(position.condition_id)) is not None
+        }
+        temperature_warnings: list[str] = []
+        other_warnings: list[str] = []
+        seen_conditions: set[str] = set()
+
+        activities = sorted(
+            snapshot.recent_activity,
+            key=lambda item: item.timestamp or snapshot.generated_at,
+            reverse=True,
+        )
+
+        for activity in activities:
+            if _normalize_activity_type(activity.activity_type) != "REDEEM":
+                continue
+            condition_id = _string_or_none(activity.condition_id)
+            if condition_id is None or condition_id in visible_condition_ids or condition_id in seen_conditions:
+                continue
+
+            seen_conditions.add(condition_id)
+            descriptor = _string_or_none(activity.slug) or _string_or_none(activity.title) or condition_id
+            if activity.usdc_size == _ZERO:
+                warning = f"redeem_recorded_zero_payout_hidden_position:{descriptor}:{condition_id}"
+            else:
+                warning = f"redeem_recorded_hidden_position:{descriptor}:{condition_id}"
+            if _is_temperature_market_text(activity.slug, activity.title):
+                temperature_warnings.append(warning)
+            else:
+                other_warnings.append(warning)
+
+        combined = [*temperature_warnings, *other_warnings]
+        return combined[:_MAX_REDEEM_ACTIVITY_WARNINGS]
 
     def _refresh_task(
         self,

@@ -99,6 +99,124 @@ def test_temperature_live_reconciliation_restores_ambiguous_order_from_observed_
     assert order_records[0].trigger == "reconciled_live_order"
 
 
+def test_temperature_live_reconciliation_claims_observed_order_and_backfills_partial_fill(
+    tmp_path,
+) -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    journal_store = FileExecutionJournalStore(tmp_path / "execution")
+    service = TemperatureLivePortfolioReconciliationService(
+        portfolio_service=_FakePortfolioService(
+            LivePortfolioSnapshot(
+                funder_address="0xabc",
+                api_credentials_loaded=True,
+                current_positions=[LivePositionSnapshot(asset="token-1", size=Decimal("10"))],
+                closed_positions=[],
+                recent_activity=[],
+                open_orders=[
+                    {
+                        "id": "exchange-1",
+                        "asset_id": "token-1",
+                        "side": "BUY",
+                        "price": "0.21",
+                        "size": "5",
+                    }
+                ],
+                generated_at=now,
+            )
+        ),
+        execution_journal_store=journal_store,
+    )
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "internal-1": TemperatureOrder(
+                order_id="internal-1",
+                token_id="token-1",
+                side=Side.BUY,
+                status=TemperatureOrderState.ERROR_PENDING_RECONCILE,
+                candidate_id="cand-1",
+                price=Decimal("0.21"),
+                original_size=Decimal("15"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+
+    result = service.reconcile(
+        ledger=ledger,
+        now=now,
+    )
+
+    restored_order = result.ledger.open_orders["exchange-1"]
+    assert restored_order.status is TemperatureOrderState.RESTING
+    assert restored_order.open_size == Decimal("5")
+    assert result.ledger.positions["token-1"].open_size == Decimal("10")
+    assert result.reconciliation.snapshot.healthy is True
+
+    fill_records = journal_store.load_fill_records()
+    assert fill_records[0].order_id == "exchange-1"
+    assert fill_records[0].size == Decimal("10")
+
+
+def test_temperature_live_reconciliation_backfills_position_only_and_cancels_unobserved_residual(
+    tmp_path,
+) -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    journal_store = FileExecutionJournalStore(tmp_path / "execution")
+    service = TemperatureLivePortfolioReconciliationService(
+        portfolio_service=_FakePortfolioService(
+            LivePortfolioSnapshot(
+                funder_address="0xabc",
+                api_credentials_loaded=True,
+                current_positions=[LivePositionSnapshot(asset="token-1", size=Decimal("10"))],
+                closed_positions=[],
+                recent_activity=[],
+                open_orders=[],
+                generated_at=now,
+            )
+        ),
+        execution_journal_store=journal_store,
+    )
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "internal-1": TemperatureOrder(
+                order_id="internal-1",
+                token_id="token-1",
+                side=Side.BUY,
+                status=TemperatureOrderState.ERROR_PENDING_RECONCILE,
+                candidate_id="cand-1",
+                price=Decimal("0.21"),
+                original_size=Decimal("15"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+
+    result = service.reconcile(
+        ledger=ledger,
+        now=now,
+    )
+
+    assert result.ledger.open_orders["internal-1"].status is TemperatureOrderState.CANCELED
+    assert result.ledger.open_orders["internal-1"].open_size == Decimal("5")
+    assert result.ledger.positions["token-1"].open_size == Decimal("10")
+    assert result.reconciliation.snapshot.healthy is True
+
+    order_records = journal_store.load_order_records()
+    assert [record.trigger for record in order_records] == [
+        "reconciled_live_order",
+        "partial_fill",
+        "request_cancel",
+        "confirm_canceled",
+    ]
+    fill_records = journal_store.load_fill_records()
+    assert fill_records[0].size == Decimal("10")
+    assert fill_records[0].remaining_order_size == Decimal("5")
+
+
 def test_temperature_live_reconciliation_synthesizes_missing_observed_position() -> None:
     now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
     service = TemperatureLivePortfolioReconciliationService(

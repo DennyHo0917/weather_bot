@@ -146,6 +146,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._tracked_events_by_id: dict[str, TemperatureMarketEvent] = {}
         self._maintenance_cycle_inputs: list[TemperaturePaperCycleInput] = []
         self._last_forecast_cycle_at = None
+        self._maintenance_hour_start = None
+        self._next_cycle_mode = "global_scan"
         self._orderbook_cache = (
             None
             if getattr(self._stack, "public_client", None) is None
@@ -188,7 +190,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
 
     def next_wait_seconds(self, now=None) -> int:
         reference_time = now or utc_now()
-        if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
+        if self._scheduled_discovery_mode(reference_time) != "t1_maintenance":
             from pm_path_arb.app.temperature_paper_daemon import _seconds_until_next_hour
 
             return _seconds_until_next_hour(reference_time)
@@ -206,10 +208,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
             return True
         return self._should_run_forecast_cycle(reference_time + timedelta(seconds=wait_seconds))
 
+    def planned_discovery_mode(self, now=None) -> str:
+        reference_time = now or utc_now()
+        return self._scheduled_discovery_mode(reference_time)
+
     def run_cycle(self, cycle_number: int) -> TemperatureLiveCycleReport:
         self._raise_if_stopping("cycle bootstrap")
         started_at = utc_now()
-        if self._should_run_forecast_cycle(started_at):
+        if self._scheduled_discovery_mode(started_at) == "global_scan":
             return self._run_forecast_cycle(cycle_number=cycle_number, started_at=started_at)
         return self._run_maintenance_cycle(cycle_number=cycle_number, started_at=started_at)
 
@@ -296,6 +302,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
         )
         finished_at = utc_now()
         self._last_forecast_cycle_at = started_at
+        self._maintenance_hour_start = (
+            _local_hour_start(started_at) if self._maintenance_cycle_inputs else None
+        )
+        self._next_cycle_mode = (
+            "t1_maintenance" if self._maintenance_hour_start is not None else "global_scan"
+        )
         self._prune_next_day_no_anchor_states(now=finished_at)
         self._persist_next_day_no_anchor_states()
         return self._build_cycle_report(
@@ -377,6 +389,17 @@ class EnvDrivenTemperatureLiveCycleRunner:
             reconciliation.reconciliation.snapshot.position_size_mismatches
         )
         finished_at = utc_now()
+        if not self._maintenance_cycle_inputs:
+            self._maintenance_hour_start = None
+            self._next_cycle_mode = "global_scan"
+        elif self._maintenance_hour_start is None:
+            self._maintenance_hour_start = _local_hour_start(started_at)
+            self._next_cycle_mode = "t1_maintenance"
+        elif _local_hour_start(finished_at) > self._maintenance_hour_start:
+            self._maintenance_hour_start = None
+            self._next_cycle_mode = "global_scan"
+        else:
+            self._next_cycle_mode = "t1_maintenance"
         self._prune_next_day_no_anchor_states(now=finished_at)
         self._persist_next_day_no_anchor_states()
         return self._build_cycle_report(
@@ -444,9 +467,23 @@ class EnvDrivenTemperatureLiveCycleRunner:
         )
 
     def _should_run_forecast_cycle(self, now) -> bool:
-        if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
-            return True
-        return _local_hour_start(now) > _local_hour_start(self._last_forecast_cycle_at)
+        return self._scheduled_discovery_mode(now) == "global_scan"
+
+    def _scheduled_discovery_mode(self, now) -> str:
+        if (
+            self._next_cycle_mode == "t1_maintenance"
+            and self._maintenance_hour_start is not None
+            and self._maintenance_cycle_inputs
+            and _local_hour_start(now) == self._maintenance_hour_start
+        ):
+            return "t1_maintenance"
+        if (
+            self._maintenance_hour_start is not None
+            and _local_hour_start(now) > self._maintenance_hour_start
+        ):
+            self._maintenance_hour_start = None
+            self._next_cycle_mode = "global_scan"
+        return "global_scan"
 
     def _overlay_live_orderbooks(
         self,

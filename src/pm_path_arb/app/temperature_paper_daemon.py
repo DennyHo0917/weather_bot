@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 import threading
 import unicodedata
@@ -461,6 +462,12 @@ class TemperaturePaperCycleRunner(Protocol):
 
     def stop_reason(self) -> str | None: ...
 
+    def next_wait_seconds(self, now: datetime | None = None) -> int: ...
+
+    def should_log_next_wait(self, now: datetime | None = None) -> bool: ...
+
+    def planned_discovery_mode(self, now: datetime | None = None) -> str: ...
+
     def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport: ...
 
 
@@ -524,6 +531,10 @@ class EnvDrivenTemperaturePaperCycleRunner:
         if wait_seconds <= 0:
             return True
         return self._should_run_forecast_cycle(reference_time + timedelta(seconds=wait_seconds))
+
+    def planned_discovery_mode(self, now: datetime | None = None) -> str:
+        reference_time = now or utc_now()
+        return "global_scan" if self._should_run_forecast_cycle(reference_time) else "t1_maintenance"
 
     def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
         self._raise_if_stopping("cycle bootstrap")
@@ -720,6 +731,13 @@ class TemperaturePaperDaemonService:
         self._telegram_notifier = telegram_notifier
 
     @staticmethod
+    def _log_context(*, run_id: str, discovery_mode: str | None = None) -> str:
+        parts = [f"pid={os.getpid()}", f"run_id={run_id}"]
+        if discovery_mode is not None:
+            parts.append(f"discovery_mode={discovery_mode}")
+        return " ".join(parts)
+
+    @staticmethod
     def _should_surface_cycle(cycle_report: TemperaturePaperCycleReport) -> bool:
         return cycle_report.discovery_mode != "t1_maintenance"
 
@@ -749,8 +767,10 @@ class TemperaturePaperDaemonService:
         startup_wait_seconds = self._initial_start_wait_seconds()
         if startup_wait_seconds > 0:
             if self._logger is not None:
+                startup_mode = self._cycle_runner.planned_discovery_mode(utc_now())
                 self._logger.info(
-                    "当前非整点，等待到 %s 后启动",
+                    "%s 当前非整点，等待到 %s 后启动",
+                    self._log_context(run_id=str(system_run.run_id), discovery_mode=startup_mode),
                     _format_next_run_time(wait_seconds=startup_wait_seconds),
                 )
             self._write_heartbeat(
@@ -784,12 +804,20 @@ class TemperaturePaperDaemonService:
                 active_cycle_number=len(cycles) + 1,
             )
             try:
+                planned_mode = self._cycle_runner.planned_discovery_mode(utc_now())
                 cycle_report = self._cycle_runner.run_cycle(len(cycles) + 1)
                 cycles.append(cycle_report)
                 consecutive_failures = 0
                 override_wait_seconds = None
                 if self._logger is not None and self._should_surface_cycle(cycle_report):
-                    self._logger.info("temperature paper daemon %s", _format_cycle_summary(cycle_report))
+                    self._logger.info(
+                        "%s temperature paper daemon %s",
+                        self._log_context(
+                            run_id=str(system_run.run_id),
+                            discovery_mode=cycle_report.discovery_mode,
+                        ),
+                        _format_cycle_summary(cycle_report),
+                    )
                     intent_table = _format_cycle_intent_table(cycle_report)
                     if intent_table is not None:
                         self._logger.info(intent_table)
@@ -859,7 +887,11 @@ class TemperaturePaperDaemonService:
                 override_wait_seconds = self._retry_wait_seconds_for(exc, consecutive_failures)
                 if self._logger is not None:
                     self._logger.error(
-                        "temperature paper daemon %s",
+                        "%s temperature paper daemon %s",
+                        self._log_context(
+                            run_id=str(system_run.run_id),
+                            discovery_mode=planned_mode,
+                        ),
                         _format_cycle_failure(
                             cycle_number=len(cycles) + 1,
                             exc=exc,
@@ -906,7 +938,16 @@ class TemperaturePaperDaemonService:
                 and not self._stop_event.is_set()
                 and self._should_log_next_wait(backoff_override_seconds=override_wait_seconds)
             ):
-                self._logger.info("下次运行时间 %s", _format_next_run_time(wait_seconds=wait_seconds))
+                self._logger.info(
+                    "%s 下次运行时间 %s",
+                    self._log_context(
+                        run_id=str(system_run.run_id),
+                        discovery_mode=self._cycle_runner.planned_discovery_mode(
+                            utc_now() + timedelta(seconds=wait_seconds)
+                        ),
+                    ),
+                    _format_next_run_time(wait_seconds=wait_seconds),
+                )
             if wait_seconds > 0 and self._stop_event.wait(wait_seconds):
                 if self._stop_reason is None:
                     self._stop_reason = "manual_stop"

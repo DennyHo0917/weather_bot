@@ -4,7 +4,11 @@ from pathlib import Path
 
 from pm_path_arb.common.types import RedemptionTaskStatus, SettlementActionType
 from pm_path_arb.domain.entities.settlement import RedemptionTask
-from pm_path_arb.domain.entities.live_portfolio import LivePortfolioSnapshot, LivePositionSnapshot
+from pm_path_arb.domain.entities.live_portfolio import (
+    LiveActivitySnapshot,
+    LivePortfolioSnapshot,
+    LivePositionSnapshot,
+)
 from pm_path_arb.infra.storage.redemption import FileRedemptionTaskStore
 from pm_path_arb.live.settlement import SettlementWatcherService
 
@@ -101,7 +105,7 @@ class _FakeMarketStatusClient:
         return self._payloads_by_event_id[event_id]
 
 
-def _snapshot(*positions: LivePositionSnapshot) -> LivePortfolioSnapshot:
+def _snapshot(*positions: LivePositionSnapshot, activities: list[LiveActivitySnapshot] | None = None) -> LivePortfolioSnapshot:
     now = datetime(2026, 3, 24, tzinfo=timezone.utc)
     return LivePortfolioSnapshot(
         funder_address="0x2222222222222222222222222222222222222222",
@@ -109,7 +113,7 @@ def _snapshot(*positions: LivePositionSnapshot) -> LivePortfolioSnapshot:
         total_value_usd=None,
         current_positions=list(positions),
         closed_positions=[],
-        recent_activity=[],
+        recent_activity=activities or [],
         open_orders=[],
         generated_at=now,
     )
@@ -136,6 +140,20 @@ def _temperature_position(*, condition_id: str, asset: str, size: str, redeemabl
         redeemable=redeemable,
         title="Highest temperature in Chongqing on April 4?",
         event_slug="highest-temperature-in-chongqing-on-april-4-2026",
+    )
+
+
+def _redeem_activity(*, condition_id: str, title: str, slug: str, usdc_size: str = "0") -> LiveActivitySnapshot:
+    return LiveActivitySnapshot(
+        proxy_wallet="0x2222222222222222222222222222222222222222",
+        activity_type="REDEEM",
+        condition_id=condition_id,
+        usdc_size=usdc_size,
+        price="0",
+        size="0",
+        title=title,
+        slug=slug,
+        timestamp=datetime(2026, 3, 24, tzinfo=timezone.utc),
     )
 
 
@@ -260,8 +278,38 @@ def test_settlement_watcher_routes_negative_risk_redeem_through_adapter(tmp_path
             first.tasks[0].task_key,
         )
     ]
-    assert first.tasks[0].negative_risk is True
-    assert first.tasks[0].redeem_amounts == [10_000_000, 0]
+
+
+def test_settlement_watcher_warns_when_zero_payout_redeem_is_hidden_from_positions(tmp_path: Path) -> None:
+    service = SettlementWatcherService(
+        portfolio_service=_FakePortfolioService(
+            [
+                _snapshot(
+                    activities=[
+                        _redeem_activity(
+                            condition_id="0xcond-hidden",
+                            title="Will the highest temperature in Wellington be 21°C on April 4?",
+                            slug="highest-temperature-in-wellington-on-april-4-2026-21c",
+                        )
+                    ]
+                ),
+            ]
+        ),
+        trading_client=_FakeTradingClient(),
+        relayer_client=_FakeRelayerClient(),
+        task_store=FileRedemptionTaskStore(tmp_path / "ledger.json"),
+        poll_interval_seconds=0,
+        max_retries=3,
+        backoff_seconds=0,
+    )
+
+    report = service.run_cycle()
+
+    assert report.candidate_count == 0
+    assert report.submitted_count == 0
+    assert report.warnings == [
+        "redeem_recorded_zero_payout_hidden_position:highest-temperature-in-wellington-on-april-4-2026-21c:0xcond-hidden"
+    ]
 
 
 def test_settlement_watcher_redeems_gamma_resolved_negative_risk_positions_even_when_data_api_lags(

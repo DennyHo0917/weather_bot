@@ -7,7 +7,10 @@ from typing import Any
 from pm_path_arb.common.types import Side
 from pm_path_arb.domain.entities.live_portfolio import LivePortfolioSnapshot
 from pm_path_arb.state_machines.temperature_sm import TemperatureOrderStateMachine
-from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.execution import (
+    PaperExecutionLedger,
+    TemperatureOrderLifecycleService,
+)
 from pm_path_arb.temperature.models import (
     ObservedOpenOrder,
     ObservedPortfolioState,
@@ -137,6 +140,7 @@ class TemperatureLivePortfolioReconciliationService:
         self._reconciliation_service = reconciliation_service or TemperaturePortfolioReconciliationService()
         self._execution_journal_store = execution_journal_store
         self._order_sm = TemperatureOrderStateMachine()
+        self._order_lifecycle = TemperatureOrderLifecycleService()
 
     def reconcile(
         self,
@@ -154,8 +158,9 @@ class TemperatureLivePortfolioReconciliationService:
             tracked_token_ids=effective_tracked_token_ids or None,
         )
 
-        updated_orders = self._reconcile_ambiguous_orders(
+        updated_orders, updated_positions = self._repair_ambiguous_orders(
             orders=list(ledger.open_orders.values()),
+            positions=list(ledger.positions.values()),
             observed=observed,
             now=now,
         )
@@ -166,7 +171,7 @@ class TemperatureLivePortfolioReconciliationService:
         )
         reconciliation = self._reconciliation_service.reconcile(
             internal_orders=updated_orders,
-            internal_positions=list(ledger.positions.values()),
+            internal_positions=updated_positions,
             observed=observed,
             now=now,
         )
@@ -226,36 +231,297 @@ class TemperatureLivePortfolioReconciliationService:
             merged_orders[observed_order.order_id] = updated_order
         return list(merged_orders.values())
 
-    def _reconcile_ambiguous_orders(
+    def _repair_ambiguous_orders(
         self,
         *,
         orders: list[TemperatureOrder],
+        positions: list[PositionThesis],
         observed: ObservedPortfolioState,
         now: datetime,
-    ) -> list[TemperatureOrder]:
+    ) -> tuple[list[TemperatureOrder], list[PositionThesis]]:
+        unmatched_observed_orders = list(observed.open_orders)
         observed_order_ids = set(observed.open_order_ids)
+        positions_by_token = {position.token_id: position for position in positions if position.open_size > 0}
         updated_orders: list[TemperatureOrder] = []
+
         for order in orders:
-            if (
-                order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE
-                and order.order_id in observed_order_ids
-            ):
-                transitioned, record = self._order_sm.transition(
-                    order,
-                    TemperatureOrderState.RESTING,
-                    "reconciled_live_order",
+            updated_order = order.model_copy(update={"updated_at": now})
+            observed_order: ObservedOpenOrder | None = None
+
+            if order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE:
+                if order.order_id in observed_order_ids:
+                    updated_order = self._restore_order_by_existing_id(order=order, now=now)
+                else:
+                    observed_order = self._claim_matching_observed_open_order(
+                        order=order,
+                        unmatched_observed_orders=unmatched_observed_orders,
+                    )
+                if observed_order is not None:
+                    updated_order = self._restore_claimed_order(
+                        order=order,
+                        observed_order=observed_order,
+                        now=now,
+                    )
+
+                if order.side is Side.BUY:
+                    updated_order, updated_position = self._backfill_ambiguous_entry_fill(
+                        order=updated_order,
+                        existing_position=positions_by_token.get(order.token_id),
+                        observed_position_size=observed.position_sizes_by_token.get(order.token_id, Decimal("0")),
+                        matched_open_order=observed_order,
+                        original_open_size=order.open_size,
+                        now=now,
+                    )
+                    if updated_position is None or updated_position.open_size <= 0:
+                        positions_by_token.pop(order.token_id, None)
+                    else:
+                        positions_by_token[order.token_id] = updated_position
+
+            updated_orders.append(updated_order)
+
+        return updated_orders, list(positions_by_token.values())
+
+    def _restore_order_by_existing_id(
+        self,
+        *,
+        order: TemperatureOrder,
+        now: datetime,
+    ) -> TemperatureOrder:
+        transitioned, record = self._order_sm.transition(
+            order,
+            TemperatureOrderState.RESTING,
+            "reconciled_live_order",
+        )
+        reconciled_order = transitioned.model_copy(update={"updated_at": now})
+        if self._execution_journal_store is not None:
+            self._execution_journal_store.append_order_transition(
+                order=reconciled_order,
+                transition=record,
+                recorded_at=now,
+            )
+        return reconciled_order
+
+    def _claim_matching_observed_open_order(
+        self,
+        *,
+        order: TemperatureOrder,
+        unmatched_observed_orders: list[ObservedOpenOrder],
+    ) -> ObservedOpenOrder | None:
+        matches: list[tuple[tuple[Decimal, Decimal, str], int, ObservedOpenOrder]] = []
+        for index, observed_order in enumerate(unmatched_observed_orders):
+            if observed_order.token_id != order.token_id:
+                continue
+            if observed_order.side is not None and observed_order.side is not order.side:
+                continue
+            if observed_order.price is not None and observed_order.price != order.price:
+                continue
+            if observed_order.open_size > order.open_size:
+                continue
+
+            price_delta = abs((observed_order.price or order.price) - order.price)
+            size_delta = abs(order.open_size - observed_order.open_size)
+            matches.append(((price_delta, size_delta, observed_order.order_id), index, observed_order))
+
+        if not matches:
+            return None
+
+        _, match_index, matched_order = min(matches, key=lambda item: item[0])
+        unmatched_observed_orders.pop(match_index)
+        return matched_order
+
+    def _restore_claimed_order(
+        self,
+        *,
+        order: TemperatureOrder,
+        observed_order: ObservedOpenOrder,
+        now: datetime,
+    ) -> TemperatureOrder:
+        transitioned, record = self._order_sm.transition(
+            order,
+            TemperatureOrderState.RESTING,
+            "reconciled_live_order",
+            reason="matched_observed_open_order",
+            payload={"observed_order_id": observed_order.order_id},
+        )
+        reconciled_order = transitioned.model_copy(
+            update={
+                "order_id": observed_order.order_id,
+                "token_id": observed_order.token_id,
+                "side": observed_order.side or transitioned.side,
+                "price": observed_order.price if observed_order.price is not None else transitioned.price,
+                "open_size": observed_order.open_size,
+                "updated_at": now,
+            }
+        )
+        if self._execution_journal_store is not None:
+            self._execution_journal_store.append_order_transition(
+                order=reconciled_order,
+                transition=record,
+                recorded_at=now,
+            )
+        return reconciled_order
+
+    def _backfill_ambiguous_entry_fill(
+        self,
+        *,
+        order: TemperatureOrder,
+        existing_position: PositionThesis | None,
+        observed_position_size: Decimal,
+        matched_open_order: ObservedOpenOrder | None,
+        original_open_size: Decimal,
+        now: datetime,
+    ) -> tuple[TemperatureOrder, PositionThesis | None]:
+        internal_position_size = existing_position.open_size if existing_position is not None else Decimal("0")
+        position_delta = observed_position_size - internal_position_size
+        if position_delta <= 0:
+            return order, existing_position
+
+        if matched_open_order is not None:
+            max_fill_size = max(original_open_size - matched_open_order.open_size, Decimal("0"))
+            fill_size = min(position_delta, max_fill_size)
+            if fill_size <= 0:
+                return order, existing_position
+
+            updated_position = self._apply_entry_fill_to_position(
+                order=order,
+                existing_position=existing_position,
+                fill_size=fill_size,
+                now=now,
+            )
+            self._append_fill_event(
+                order=order,
+                position=updated_position,
+                fill_size=fill_size,
+                now=now,
+            )
+            return order, updated_position
+
+        fill_size = min(position_delta, order.open_size)
+        if fill_size <= 0:
+            return order, existing_position
+
+        working_order = order
+        if working_order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE:
+            transitioned, record = self._order_sm.transition(
+                working_order,
+                TemperatureOrderState.RESTING,
+                "reconciled_live_order",
+                reason="matched_observed_position",
+            )
+            working_order = transitioned.model_copy(update={"updated_at": now})
+            if self._execution_journal_store is not None:
+                self._execution_journal_store.append_order_transition(
+                    order=working_order,
+                    transition=record,
+                    recorded_at=now,
                 )
-                reconciled_order = transitioned.model_copy(update={"updated_at": now})
-                if self._execution_journal_store is not None:
+
+        fill_update = self._order_lifecycle.apply_fill(
+            order=working_order,
+            fill_size=fill_size,
+            filled_at=now,
+        )
+        working_order = fill_update.order
+        if self._execution_journal_store is not None:
+            for transition in fill_update.transitions:
+                self._execution_journal_store.append_order_transition(
+                    order=working_order,
+                    transition=transition,
+                    recorded_at=now,
+                )
+
+        updated_position = self._apply_entry_fill_to_position(
+            order=working_order,
+            existing_position=existing_position,
+            fill_size=fill_size,
+            now=now,
+        )
+        self._append_fill_event(
+            order=working_order,
+            position=updated_position,
+            fill_size=fill_size,
+            now=now,
+        )
+
+        if working_order.open_size > 0:
+            cancel_pending = self._order_lifecycle.request_cancel(
+                working_order,
+                reason="reconcile_unobserved_residual",
+            )
+            canceled = self._order_lifecycle.confirm_canceled(
+                cancel_pending.order,
+                reason="reconcile_unobserved_residual",
+            )
+            working_order = canceled.order.model_copy(update={"updated_at": now})
+            if self._execution_journal_store is not None:
+                for transition in [*cancel_pending.transitions, *canceled.transitions]:
                     self._execution_journal_store.append_order_transition(
-                        order=reconciled_order,
-                        transition=record,
+                        order=working_order,
+                        transition=transition,
                         recorded_at=now,
                     )
-                updated_orders.append(reconciled_order)
-                continue
-            updated_orders.append(order.model_copy(update={"updated_at": now}))
-        return updated_orders
+
+        return working_order, updated_position
+
+    @staticmethod
+    def _apply_entry_fill_to_position(
+        *,
+        order: TemperatureOrder,
+        existing_position: PositionThesis | None,
+        fill_size: Decimal,
+        now: datetime,
+    ) -> PositionThesis:
+        if existing_position is None:
+            return PositionThesis(
+                position_id=order.position_id or f"pos:{order.token_id}",
+                token_id=order.token_id,
+                status=PositionState.OPEN,
+                entry_fair_value=order.price,
+                latest_fair_value=order.price,
+                entry_distribution_id="live_observed_reconcile",
+                latest_distribution_id="live_observed_reconcile",
+                entry_price=order.price,
+                current_price=order.price,
+                open_size=fill_size,
+                created_at=now,
+                updated_at=now,
+            )
+
+        new_open_size = existing_position.open_size + fill_size
+        weighted_entry_price = (
+            (existing_position.entry_price * existing_position.open_size) + (order.price * fill_size)
+        ) / new_open_size
+        return existing_position.model_copy(
+            update={
+                "status": PositionState.OPEN,
+                "entry_price": weighted_entry_price,
+                "current_price": order.price,
+                "latest_fair_value": order.price,
+                "latest_distribution_id": "live_observed_reconcile",
+                "open_size": new_open_size,
+                "updated_at": now,
+            }
+        )
+
+    def _append_fill_event(
+        self,
+        *,
+        order: TemperatureOrder,
+        position: PositionThesis,
+        fill_size: Decimal,
+        now: datetime,
+    ) -> None:
+        if self._execution_journal_store is None:
+            return
+        self._execution_journal_store.append_fill_event(
+            fill_id=f"fill:reconcile:{order.order_id}:{now.isoformat()}:{fill_size}",
+            order=order,
+            position=position,
+            fill_role="entry",
+            fill_price=order.price,
+            fill_size=fill_size,
+            recorded_at=now,
+        )
 
     @staticmethod
     def _sync_positions_from_observed(

@@ -451,6 +451,62 @@ def test_env_driven_temperature_live_cycle_runner_carries_forward_ledger_between
     assert settlement_service.calls == 2
 
 
+def test_env_driven_temperature_live_cycle_runner_prefers_maintenance_between_hours(monkeypatch) -> None:
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._maintenance_hour_start = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC).astimezone().replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    runner._maintenance_cycle_inputs = [object()]
+    runner._next_cycle_mode = "t1_maintenance"
+    expected = TemperaturePaperCycleReport(
+        cycle_number=2,
+        started_at="2026-04-04T15:03:00+00:00",
+        finished_at="2026-04-04T15:03:01+00:00",
+        step_count=1,
+        discovery_mode="t1_maintenance",
+        configured_city_filter_count=1,
+        global_top_k_buckets=10,
+        resolved_city_count=0,
+        eligible_event_count=1,
+        rejected_event_count=0,
+        warnings=[],
+    )
+    seen = {}
+
+    def _run_maintenance_cycle(*, cycle_number: int, started_at: datetime) -> TemperaturePaperCycleReport:
+        seen["cycle_number"] = cycle_number
+        seen["started_at"] = started_at
+        return expected
+
+    monkeypatch.setattr(runner, "_run_maintenance_cycle", _run_maintenance_cycle)
+    monkeypatch.setattr(
+        "pm_path_arb.app.temperature_live_daemon.utc_now",
+        lambda: datetime(2026, 4, 4, 15, 3, 0, tzinfo=UTC),
+    )
+
+    assert runner.planned_discovery_mode(datetime(2026, 4, 4, 15, 3, 0, tzinfo=UTC)) == "t1_maintenance"
+    assert runner.next_wait_seconds(datetime(2026, 4, 4, 15, 0, 1, tzinfo=UTC)) == 180
+
+    report = runner.run_cycle(2)
+
+    assert report.discovery_mode == "t1_maintenance"
+    assert seen["cycle_number"] == 2
+
+
 def test_env_driven_temperature_live_cycle_runner_carries_forward_next_day_anchor_states() -> None:
     automation_service = _FakeAutomationServiceWithNextDayAnchor()
     settlement_service = _FakeSettlementService()
