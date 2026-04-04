@@ -44,6 +44,16 @@ from pm_path_arb.temperature.types import TemperatureRuntimeMode
 from pm_path_arb.weather.cities import CityResolutionService, FileCityResolutionCache
 
 
+def _is_temperature_position(position) -> bool:
+    event_slug = getattr(position, "event_slug", None)
+    if isinstance(event_slug, str) and event_slug.strip().casefold().startswith("highest-temperature-in-"):
+        return True
+    title = getattr(position, "title", None)
+    if isinstance(title, str) and title.strip().casefold().startswith("highest temperature in "):
+        return True
+    return False
+
+
 @dataclass(slots=True)
 class TemperatureLiveStack:
     strategy_config: TemperatureStrategyConfig
@@ -129,6 +139,7 @@ def build_temperature_live_stack(
             context.env_settings.polymarket_automation_redemption_ledger_json
         ),
         market_status_client=gamma_client,
+        position_filter=_is_temperature_position,
         poll_interval_seconds=max(context.env_settings.polymarket_redeem_check_interval_minutes, 0) * 60,
         max_retries=context.env_settings.polymarket_automation_redeem_max_retries,
         backoff_seconds=context.env_settings.polymarket_automation_redeem_backoff_seconds,

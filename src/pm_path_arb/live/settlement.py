@@ -12,6 +12,8 @@ from pm_path_arb.domain.entities.live_portfolio import LivePortfolioSnapshot, Li
 from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
 
 _ZERO = Decimal("0")
+_PORTFOLIO_PAGE_SIZE = 100
+_MAX_FILTERED_PORTFOLIO_PAGES = 10
 
 
 def _normalize_open_orders(payload: Any) -> list[dict[str, Any]]:
@@ -90,6 +92,7 @@ class SettlementWatcherService:
         relayer_client,
         task_store,
         market_status_client=None,
+        position_filter=None,
         poll_interval_seconds: int,
         max_retries: int,
         backoff_seconds: int,
@@ -101,6 +104,7 @@ class SettlementWatcherService:
         self._relayer_client = relayer_client
         self._task_store = task_store
         self._market_status_client = market_status_client
+        self._position_filter = position_filter
         self._poll_interval_seconds = max(poll_interval_seconds, 0)
         self._max_retries = max(max_retries, 0)
         self._backoff_seconds = max(backoff_seconds, 0)
@@ -139,12 +143,7 @@ class SettlementWatcherService:
         failed_count = 0
         canceled_open_order_count = 0
 
-        snapshot = self._portfolio_service.snapshot(
-            include_activity=False,
-            limit=min(self._portfolio_limit, 100),
-            offset=self._portfolio_offset,
-            size_threshold=0.0,
-        )
+        snapshot = self._load_snapshot()
         candidates = self._discover_candidates(snapshot=snapshot, now=now)
         candidate_keys = set(candidates.keys())
 
@@ -274,6 +273,45 @@ class SettlementWatcherService:
             warnings=warnings,
             tasks=sorted(tasks.values(), key=_task_sort_key),
         )
+
+    def _load_snapshot(self) -> LivePortfolioSnapshot:
+        page_size = min(max(self._portfolio_limit, 1), _PORTFOLIO_PAGE_SIZE)
+        base_offset = max(self._portfolio_offset, 0)
+        first_page = self._portfolio_service.snapshot(
+            include_activity=False,
+            limit=page_size,
+            offset=base_offset,
+            size_threshold=0.0,
+        )
+        if self._position_filter is None:
+            return first_page
+
+        filtered_positions: list[LivePositionSnapshot] = [
+            position
+            for position in first_page.current_positions
+            if self._position_filter(position)
+        ]
+        current_page_size = len(first_page.current_positions)
+        pages_loaded = 1
+        offset = base_offset + page_size
+
+        while current_page_size >= page_size and pages_loaded < _MAX_FILTERED_PORTFOLIO_PAGES:
+            page = self._portfolio_service.snapshot(
+                include_activity=False,
+                limit=page_size,
+                offset=offset,
+                size_threshold=0.0,
+            )
+            filtered_positions.extend(
+                position
+                for position in page.current_positions
+                if self._position_filter(position)
+            )
+            current_page_size = len(page.current_positions)
+            pages_loaded += 1
+            offset += page_size
+
+        return first_page.model_copy(update={"current_positions": filtered_positions})
 
     def _refresh_task(
         self,

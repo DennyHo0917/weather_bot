@@ -23,6 +23,17 @@ class _FakePortfolioService:
         return snapshot
 
 
+class _PagedFakePortfolioService:
+    def __init__(self, snapshots_by_offset: dict[int, LivePortfolioSnapshot]) -> None:
+        self._snapshots_by_offset = snapshots_by_offset
+        self.calls: list[dict[str, object]] = []
+
+    def snapshot(self, **kwargs) -> LivePortfolioSnapshot:
+        self.calls.append(kwargs)
+        offset = int(kwargs.get("offset", 0))
+        return self._snapshots_by_offset[offset]
+
+
 class _FakeTradingClient:
     def __init__(self) -> None:
         self.cancelled: list[str] = []
@@ -113,6 +124,18 @@ def _position(*, condition_id: str, asset: str, size: str, redeemable: bool = Fa
         redeemable=redeemable,
         mergeable=mergeable,
         opposite_asset=opposite_asset,
+    )
+
+
+def _temperature_position(*, condition_id: str, asset: str, size: str, redeemable: bool = False) -> LivePositionSnapshot:
+    return LivePositionSnapshot(
+        proxy_wallet="0x2222222222222222222222222222222222222222",
+        asset=asset,
+        condition_id=condition_id,
+        size=size,
+        redeemable=redeemable,
+        title="Highest temperature in Chongqing on April 4?",
+        event_slug="highest-temperature-in-chongqing-on-april-4-2026",
     )
 
 
@@ -298,6 +321,51 @@ def test_settlement_watcher_redeems_gamma_resolved_negative_risk_positions_even_
         )
     ]
     assert market_status.calls == ["322584"]
+
+
+def test_settlement_watcher_pages_and_filters_positions_for_scoped_daemons(tmp_path: Path) -> None:
+    relayer = _FakeRelayerClient()
+    portfolio = _PagedFakePortfolioService(
+        {
+            0: _snapshot(
+                *[
+                    _position(
+                        condition_id=f"0xcond-btc-{idx}",
+                        asset=f"btc-winner-{idx}",
+                        size="0.5",
+                        redeemable=True,
+                    )
+                    for idx in range(100)
+                ],
+            ),
+            100: _snapshot(
+                _temperature_position(
+                    condition_id="0xcond-temp",
+                    asset="temp-winner",
+                    size="12",
+                    redeemable=True,
+                ),
+            ),
+        }
+    )
+    service = SettlementWatcherService(
+        portfolio_service=portfolio,
+        trading_client=_FakeTradingClient(),
+        relayer_client=relayer,
+        task_store=FileRedemptionTaskStore(tmp_path / "ledger.json"),
+        position_filter=lambda position: str(position.event_slug or "").startswith("highest-temperature-in-"),
+        poll_interval_seconds=0,
+        max_retries=3,
+        backoff_seconds=0,
+    )
+
+    report = service.run_cycle()
+
+    assert [call["offset"] for call in portfolio.calls] == [0, 100]
+    assert report.candidate_count == 1
+    assert relayer.redeem_calls == [
+        ("0xcond-temp", [1, 2], report.tasks[0].task_key)
+    ]
 
 
 def test_settlement_watcher_replaces_legacy_standard_redeem_task_for_negative_risk_position(tmp_path: Path) -> None:
