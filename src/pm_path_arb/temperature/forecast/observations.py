@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+from collections.abc import Callable
 from datetime import UTC, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
@@ -119,13 +120,14 @@ class TemperatureOfficialObservationService:
                 reason="wunderground_observation_not_yet_available",
             )
 
+        bucket_mapper = _truncate_temperature_bucket
         observed_high_c = max(
             (point.temp_c for point in hourly_points),
             default=None if same_local_day else reference.high_c,
         )
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
         latest_observed_bucket_c = (
-            _round_temperature_bucket(latest_observed_temp_c)
+            bucket_mapper(latest_observed_temp_c)
             if latest_observed_temp_c is not None
             else None
         )
@@ -134,11 +136,12 @@ class TemperatureOfficialObservationService:
             timezone_name=request.timezone,
         )
         observed_high_bucket_c = (
-            _round_temperature_bucket(observed_high_c) if observed_high_c is not None else None
+            bucket_mapper(observed_high_c) if observed_high_c is not None else None
         )
         previous_high_bucket_c, new_high_at = _detect_new_high_breakout(
             hourly_points,
             built_at=built_at,
+            bucket_mapper=bucket_mapper,
         )
         minutes_since_peak = None
         if peak_point is not None:
@@ -213,13 +216,14 @@ class TemperatureOfficialObservationService:
                 reason=str(exc),
             )
 
+        bucket_mapper = _round_temperature_bucket
         observed_high_c = max((point.temp_c for point in hourly_points), default=None)
         observed_high_bucket_c = (
-            _round_temperature_bucket(observed_high_c) if observed_high_c is not None else None
+            bucket_mapper(observed_high_c) if observed_high_c is not None else None
         )
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
         latest_observed_bucket_c = (
-            _round_temperature_bucket(latest_observed_temp_c)
+            bucket_mapper(latest_observed_temp_c)
             if latest_observed_temp_c is not None
             else None
         )
@@ -230,6 +234,7 @@ class TemperatureOfficialObservationService:
         previous_high_bucket_c, new_high_at = _detect_new_high_breakout(
             hourly_points,
             built_at=built_at,
+            bucket_mapper=bucket_mapper,
         )
         minutes_since_peak = None
         if peak_point is not None:
@@ -405,10 +410,15 @@ def _round_temperature_bucket(value: Decimal) -> int:
     return int(value.to_integral_value(rounding=ROUND_HALF_UP))
 
 
+def _truncate_temperature_bucket(value: Decimal) -> int:
+    return int(value)
+
+
 def _detect_new_high_breakout(
     hourly_points,
     *,
     built_at: datetime,
+    bucket_mapper: Callable[[Decimal], int],
 ) -> tuple[int | None, datetime | None]:
     if len(hourly_points) < 2:
         return None, None
@@ -417,8 +427,8 @@ def _detect_new_high_breakout(
     prior_high_c = max((point.temp_c for point in prior_points), default=None)
     if prior_high_c is None:
         return None, None
-    latest_bucket = _round_temperature_bucket(latest_point.temp_c)
-    prior_bucket = _round_temperature_bucket(prior_high_c)
+    latest_bucket = bucket_mapper(latest_point.temp_c)
+    prior_bucket = bucket_mapper(prior_high_c)
     age_minutes = max(0, int((built_at - latest_point.ts_utc).total_seconds() // 60))
     if latest_bucket <= prior_bucket:
         return None, None

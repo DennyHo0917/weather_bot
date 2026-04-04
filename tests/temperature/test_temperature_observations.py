@@ -128,6 +128,55 @@ def test_wunderground_same_day_observation_ignores_future_hourly_points() -> Non
     assert snapshot.observation_finalized is False
 
 
+def test_wunderground_same_day_observation_truncates_bucket_before_breakout() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/es/madrid/LEMD"
+    hourly_url = "https://www.wunderground.com/hourly/es/madrid/LEMD/date/2026-04-04"
+    daily_html = (
+        '"calendarDayTemperatureMax":[75],'
+        '"temperatureMax":[75],'
+        '"validTimeLocal":["2026-04-04T07:00:00+0200"]'
+    )
+    hourly_html = (
+        daily_html
+        + '"temperature":[74,75],'
+        '"temperatureFeelsLike":[74,75],'
+        '"wxPhraseShort":["Sunny","Sunny"],'
+        '"validTimeLocal":["2026-04-04T17:00:00+0200","2026-04-04T18:00:00+0200"]'
+    )
+    provider = WundergroundTemperatureProvider(
+        http_client=_MappedHttpClient({daily_url: daily_html, hourly_url: hourly_html})
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Madrid",
+            display_name="Madrid",
+            timezone="Europe/Madrid",
+            target_date=date(2026, 4, 4),
+            latitude=40.4893,
+            longitude=-3.5676,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Europe/Madrid",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="LEMD",
+                station_name="Adolfo Suarez Madrid-Barajas Airport",
+                url=daily_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 4, 16, 5, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("23.889")
+    assert snapshot.observed_high_bucket_c == 23
+    assert snapshot.latest_observed_bucket_c == 23
+    assert snapshot.prior_observed_high_bucket_c is None
+    assert snapshot.new_high_detected is False
+
+
 def test_wunderground_same_day_observation_fails_when_only_future_points_exist() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
     hourly_url = "https://www.wunderground.com/hourly/us/ga/atlanta/KATL/date/2026-04-03"
