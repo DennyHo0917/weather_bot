@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from pm_path_arb.common.types import RedemptionTaskStatus, SettlementActionType, Side
 from pm_path_arb.app.temperature_live_daemon import (
     EnvDrivenTemperatureLiveCycleRunner,
+    TemperatureLiveCycleReport,
     TemperatureLiveDaemonService,
+    TemperatureLiveDaemonReport,
 )
 from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperCycleReport
 from pm_path_arb.config.settings import EnvSettings
@@ -61,8 +63,38 @@ class _FakeLiveRunner:
     def stop_reason(self) -> str | None:
         return self._stop_reason
 
+    def next_wait_seconds(self, now: datetime | None = None) -> int:
+        del now
+        return 0
+
+    def should_log_next_wait(self, now: datetime | None = None) -> bool:
+        del now
+        return True
+
+    def planned_discovery_mode(self, now: datetime | None = None) -> str:
+        del now
+        return "global_scan"
+
     def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
         return TemperaturePaperCycleReport(
+            cycle_number=cycle_number,
+            started_at="2026-04-01T00:00:00+00:00",
+            finished_at="2026-04-01T00:00:01+00:00",
+            step_count=1,
+            discovery_mode="global_scan",
+            configured_city_filter_count=1,
+            global_top_k_buckets=10,
+            resolved_city_count=1,
+            eligible_event_count=1,
+            rejected_event_count=0,
+            session_run_id="temperature-live-daemon-1",
+            warnings=[],
+        )
+
+
+class _FakeStructuredLiveRunner(_FakeLiveRunner):
+    def run_cycle(self, cycle_number: int) -> TemperatureLiveCycleReport:
+        return TemperatureLiveCycleReport(
             cycle_number=cycle_number,
             started_at="2026-04-01T00:00:00+00:00",
             finished_at="2026-04-01T00:00:01+00:00",
@@ -338,6 +370,29 @@ def test_temperature_live_daemon_runs_multiple_cycles_and_stops_at_max_cycles(mo
     assert report.final_status == "STOPPED"
     assert report.stop_reason == "max_cycles_reached"
     assert report.cycle_count == 2
+
+
+def test_temperature_live_daemon_supports_live_report_model(monkeypatch) -> None:
+    monkeypatch.setattr(
+        TemperatureLiveDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 0,
+    )
+    monkeypatch.setattr(
+        TemperatureLiveDaemonService,
+        "_initial_start_wait_seconds",
+        lambda self: 0,
+    )
+    daemon = TemperatureLiveDaemonService(
+        cycle_runner=_FakeStructuredLiveRunner(),
+        report_model=TemperatureLiveDaemonReport,
+    )
+
+    report = daemon.run(max_cycles=1)
+
+    assert isinstance(report, TemperatureLiveDaemonReport)
+    assert report.final_status == "STOPPED"
+    assert report.cycle_count == 1
 
 
 def test_temperature_live_daemon_waits_for_next_hour_on_start(monkeypatch) -> None:

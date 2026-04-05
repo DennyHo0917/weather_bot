@@ -188,3 +188,27 @@ def test_position_and_resolution_state_machines_progress_to_terminal_states() ->
 
     assert closed.status is PositionState.CLOSED
     assert redeemed.resolution_state is ResolutionState.REDEEM_PENDING
+
+
+def test_position_state_machine_allows_reducing_to_orphaned_for_reconciliation() -> None:
+    position = PositionThesis(
+        position_id="pos-reconcile",
+        token_id="token-1",
+        status=PositionState.REDUCING,
+        entry_fair_value=Decimal("0.42"),
+        latest_fair_value=Decimal("0.39"),
+        entry_distribution_id="dist-1",
+        latest_distribution_id="dist-2",
+        entry_price=Decimal("0.28"),
+        open_size=Decimal("4"),
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+
+    transitioned, _ = PositionStateMachine().transition(
+        position,
+        PositionState.ORPHANED_NEEDS_RECONCILE,
+        "reconciliation_mismatch",
+    )
+
+    assert transitioned.status is PositionState.ORPHANED_NEEDS_RECONCILE

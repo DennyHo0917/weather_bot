@@ -154,11 +154,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
             if getattr(self._stack, "public_client", None) is None
             else LocalOrderBookCache(self._stack.public_client)
         )
-        run_state_store = getattr(self._stack, "run_state_store", None)
         self._next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] = (
-            {}
-            if run_state_store is None
-            else run_state_store.load_next_day_no_anchor_states()
+            self._load_next_day_no_anchor_states()
         )
         self._config = TemperatureLiveDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
@@ -177,6 +174,26 @@ class EnvDrivenTemperatureLiveCycleRunner:
             auto_redeem=context.env_settings.polymarket_automation_auto_redeem_enabled,
             align_start_to_hour=True,
         )
+
+    def _load_next_day_no_anchor_states(self) -> dict[str, TemperatureNextDayNoAnchorState]:
+        run_state_store = getattr(self._stack, "run_state_store", None)
+        if run_state_store is None:
+            return {}
+        return run_state_store.load_next_day_no_anchor_states()
+
+    def _reset_runtime_state(self) -> None:
+        self._ledger = PaperExecutionLedger()
+        self._exposure = TemperatureExposureSnapshot()
+        self._tracked_events_by_id = {}
+        self._maintenance_cycle_inputs = []
+        self._last_forecast_cycle_at = None
+        self._maintenance_hour_start = None
+        self._next_cycle_mode = "global_scan"
+        self._next_day_no_anchor_states = self._load_next_day_no_anchor_states()
+
+    def recover_from_error(self, error: Exception) -> None:
+        del error
+        self._reset_runtime_state()
 
     @property
     def config(self) -> TemperatureLiveDaemonConfig:
@@ -643,6 +660,7 @@ def build_env_temperature_live_daemon(context: BootstrapContext) -> TemperatureL
             else None
         ),
         telegram_notifier=build_env_telegram_notifier(context.env_settings, logger=context.logger),
+        report_model=TemperatureLiveDaemonReport,
     )
 
 

@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
@@ -14,9 +15,13 @@ from pm_path_arb.temperature.models.forecasts import (
     ProviderForecast,
 )
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
+from pm_path_arb.temperature.models.orders import TemperatureOrder
+from pm_path_arb.temperature.models.positions import PositionThesis
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
+from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.risk import (
     TemperatureCandidateSelector,
+    TemperatureExposureBuilder,
     TemperatureExposureSnapshot,
     TemperatureKillSwitchState,
     TemperatureRiskPolicyService,
@@ -31,6 +36,7 @@ from pm_path_arb.temperature.types import (
     TemperatureBucketShape,
     TemperatureMarketState,
     TemperatureMetric,
+    TemperatureOrderState,
 )
 
 
@@ -193,6 +199,48 @@ def test_temperature_risk_policy_approves_candidate_with_remaining_capacity() ->
 
     assert len(result.approved) == 1
     assert result.approved[0].decision.proposed_size == Decimal("74.074074")
+
+
+def test_temperature_exposure_builder_does_not_double_count_sell_exit_orders() -> None:
+    now = datetime.now(UTC)
+    exposure = TemperatureExposureBuilder().from_ledger(
+        ledger=PaperExecutionLedger(
+            open_orders={
+                "exit-1": TemperatureOrder(
+                    order_id="exit-1",
+                    token_id="token-2",
+                    side=Side.SELL,
+                    status=TemperatureOrderState.RESTING,
+                    position_id="pos-1",
+                    price=Decimal("0.99"),
+                    original_size=Decimal("15"),
+                    open_size=Decimal("15"),
+                    created_at=now,
+                    updated_at=now,
+                )
+            },
+            positions={
+                "token-2": PositionThesis(
+                    position_id="pos-1",
+                    token_id="token-2",
+                    entry_fair_value=Decimal("0.62"),
+                    latest_fair_value=Decimal("0.62"),
+                    entry_distribution_id="dist-1",
+                    latest_distribution_id="dist-1",
+                    entry_price=Decimal("0.62"),
+                    current_price=Decimal("0.62"),
+                    open_size=Decimal("15"),
+                    created_at=now,
+                    updated_at=now,
+                )
+            },
+        ),
+        events=[_event()],
+    )
+
+    assert exposure.global_notional_usd == Decimal("9.30")
+    assert exposure.open_order_reserved_collateral_usd == Decimal("0")
+    assert exposure.open_order_size("token-2") == Decimal("15")
 
 
 def test_temperature_risk_policy_uses_configured_order_shares() -> None:

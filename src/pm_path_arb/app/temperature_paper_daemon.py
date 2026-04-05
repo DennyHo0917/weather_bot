@@ -470,6 +470,8 @@ class TemperaturePaperCycleRunner(Protocol):
 
     def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport: ...
 
+    def recover_from_error(self, error: Exception) -> None: ...
+
 
 class EnvDrivenTemperaturePaperCycleRunner:
     def __init__(
@@ -504,6 +506,17 @@ class EnvDrivenTemperaturePaperCycleRunner:
             step_count=1,
             align_start_to_hour=False,
         )
+
+    def _reset_runtime_state(self) -> None:
+        self._ledger = PaperExecutionLedger()
+        self._exposure = TemperatureExposureSnapshot()
+        self._tracked_events_by_id = {}
+        self._maintenance_cycle_inputs = []
+        self._last_forecast_cycle_at = None
+
+    def recover_from_error(self, error: Exception) -> None:
+        del error
+        self._reset_runtime_state()
 
     @property
     def config(self) -> TemperaturePaperDaemonConfig:
@@ -719,6 +732,7 @@ class TemperaturePaperDaemonService:
         report_path: Path | None = None,
         heartbeat_path: Path | None = None,
         telegram_notifier=None,
+        report_model: type[BaseModel] | None = None,
     ) -> None:
         self._cycle_runner = cycle_runner
         self._runtime_controller = runtime_controller or LiveRuntimeController()
@@ -729,6 +743,7 @@ class TemperaturePaperDaemonService:
         self._report_path = report_path
         self._heartbeat_path = heartbeat_path
         self._telegram_notifier = telegram_notifier
+        self._report_model = report_model or TemperaturePaperDaemonReport
 
     @staticmethod
     def _log_context(*, run_id: str, discovery_mode: str | None = None) -> str:
@@ -755,6 +770,13 @@ class TemperaturePaperDaemonService:
     def request_stop(self, reason: str = "manual_stop") -> None:
         self._stop_reason = reason
         self._stop_event.set()
+
+    def _recover_cycle_runner(self, error: Exception) -> bool:
+        recover = getattr(self._cycle_runner, "recover_from_error", None)
+        if not callable(recover):
+            return False
+        recover(error)
+        return True
 
     def run(self, *, max_cycles: int | None = None) -> TemperaturePaperDaemonReport:
         started_at = utc_now()
@@ -851,24 +873,58 @@ class TemperaturePaperDaemonService:
                     self.request_stop("max_cycles_reached")
                     break
             except IllegalStateTransitionError as exc:
-                system_run, emergency_records = self._runtime_controller.handle_illegal_transition(
-                    system_run,
-                    exc,
-                    trigger="illegal_transition",
-                    payload={"source": "temperature_paper_daemon"},
-                )
-                transition_records.extend(emergency_records)
                 errors.append(f"{type(exc).__name__}: {exc}")
-                self._stop_reason = "illegal_transition"
+                consecutive_failures += 1
+                override_wait_seconds = self._retry_wait_seconds_for(exc, consecutive_failures)
+                recovered_runner = self._recover_cycle_runner(exc)
+                if self._logger is not None:
+                    recovery_suffix = "，已重置运行态准备重试" if recovered_runner else ""
+                    self._logger.error(
+                        "%s temperature paper daemon %s%s",
+                        self._log_context(
+                            run_id=str(system_run.run_id),
+                            discovery_mode=planned_mode,
+                        ),
+                        _format_cycle_failure(
+                            cycle_number=len(cycles) + 1,
+                            exc=exc,
+                            retry_in_seconds=override_wait_seconds or 0,
+                        ),
+                        recovery_suffix,
+                    )
+                if system_run.status == SystemRunState.READY:
+                    system_run, degraded = self._runtime_controller.transition(
+                        system_run,
+                        SystemRunState.DEGRADED,
+                        trigger="cycle_failed",
+                        reason=type(exc).__name__,
+                        payload={"error": str(exc), "source": "temperature_paper_daemon"},
+                    )
+                    transition_records.extend(degraded)
+                if (
+                    consecutive_failures >= self._cycle_runner.config.max_consecutive_failures
+                    and system_run.status in {SystemRunState.READY, SystemRunState.DEGRADED}
+                ):
+                    system_run, paused = self._runtime_controller.transition(
+                        system_run,
+                        SystemRunState.PAUSED,
+                        trigger="consecutive_failures_exceeded",
+                        reason=type(exc).__name__,
+                        payload={
+                            "error": str(exc),
+                            "consecutive_failures": consecutive_failures,
+                            "source": "temperature_paper_daemon",
+                        },
+                    )
+                    transition_records.extend(paused)
                 self._write_heartbeat(
                     run_id=str(system_run.run_id),
                     status=system_run.status.value,
                     cycles=cycles,
                     errors=errors,
-                    phase="illegal_transition",
+                    phase="illegal_transition_recovered",
                     active_cycle_number=len(cycles) + 1,
                 )
-                break
             except CycleStopRequestedError:
                 if self._stop_reason is None:
                     self._stop_reason = "manual_stop"
@@ -959,7 +1015,7 @@ class TemperaturePaperDaemonService:
         )
         transition_records.extend(stop_records)
         finished_at = utc_now()
-        report = TemperaturePaperDaemonReport(
+        report = self._report_model(
             run_id=str(system_run.run_id),
             final_status=system_run.status.value,
             stop_reason=self._stop_reason,

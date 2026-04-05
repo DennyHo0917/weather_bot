@@ -192,6 +192,7 @@ class PositionStateMachine(BaseStateMachine):
         PositionState.REDUCING.value: {
             PositionState.OPEN.value,
             PositionState.CLOSED.value,
+            PositionState.ORPHANED_NEEDS_RECONCILE.value,
         },
         PositionState.ORPHANED_NEEDS_RECONCILE.value: {
             PositionState.OPEN.value,

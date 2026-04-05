@@ -10,7 +10,7 @@ if [[ -x "$WORKDIR/.venv/bin/python" ]]; then
 else
   readonly PYTHON_BIN="$(command -v python)"
 fi
-readonly START_CMD="export PYTHONUNBUFFERED=1; exec \"$PYTHON_BIN\" scripts/run_temperature_live_daemon.py"
+readonly START_CMD="export PYTHONUNBUFFERED=1; exec bash scripts/run_temperature_live_daemon_tmux_loop.sh"
 
 has_session() {
   "$TMUX_BIN" has-session -t "$SESSION_NAME" 2>/dev/null

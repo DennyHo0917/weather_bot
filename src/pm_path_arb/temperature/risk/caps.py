@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from pydantic import Field
 
+from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.models.audit import ObservedPortfolioState, OrderJournalRecord
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.markets import TemperatureMarketEvent, build_tradable_bucket_map
@@ -207,6 +208,15 @@ class TemperatureExposureBuilder:
         event: TemperatureMarketEvent,
         order: TemperatureOrder,
     ) -> None:
+        if order.side is Side.SELL:
+            self._register_open_order(
+                snapshot,
+                active_tokens_by_event,
+                event=event,
+                token_id=order.token_id,
+                size=order.open_size,
+            )
+            return
         self._accumulate_notional(
             snapshot,
             active_tokens_by_event,
@@ -225,6 +235,15 @@ class TemperatureExposureBuilder:
         event: TemperatureMarketEvent,
         record: OrderJournalRecord,
     ) -> None:
+        if record.side is Side.SELL:
+            self._register_open_order(
+                snapshot,
+                active_tokens_by_event,
+                event=event,
+                token_id=record.token_id,
+                size=record.open_size,
+            )
+            return
         self._accumulate_notional(
             snapshot,
             active_tokens_by_event,
@@ -280,6 +299,19 @@ class TemperatureExposureBuilder:
         if count_as_open_position:
             snapshot.open_position_token_ids.add(token_id)
             snapshot.open_position_sizes_by_token[token_id] = snapshot.open_position_size(token_id) + size
+
+    @staticmethod
+    def _register_open_order(
+        snapshot: TemperatureExposureSnapshot,
+        active_tokens_by_event: dict[str, set[str]],
+        *,
+        event: TemperatureMarketEvent,
+        token_id: str,
+        size: Decimal,
+    ) -> None:
+        active_tokens_by_event.setdefault(event.market_event_id, set()).add(token_id)
+        snapshot.open_order_token_ids.add(token_id)
+        snapshot.open_order_sizes_by_token[token_id] = snapshot.open_order_size(token_id) + size
 
 
 _TERMINAL_ORDER_STATES = {

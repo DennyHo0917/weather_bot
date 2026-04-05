@@ -18,7 +18,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
     _should_print_intent,
     _seconds_until_next_hour,
 )
-from pm_path_arb.common.errors import CycleStopRequestedError
+from pm_path_arb.common.errors import CycleStopRequestedError, IllegalStateTransitionError
 from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
@@ -48,6 +48,17 @@ class _FakeRunner:
 
     def stop_reason(self) -> str | None:
         return self._stop_reason
+
+    def next_wait_seconds(self, now: datetime | None = None) -> int:
+        return _seconds_until_next_hour(now or datetime.now(UTC))
+
+    def should_log_next_wait(self, now: datetime | None = None) -> bool:
+        del now
+        return True
+
+    def planned_discovery_mode(self, now: datetime | None = None) -> str:
+        del now
+        return "global_scan"
 
     def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
         return TemperaturePaperCycleReport(
@@ -138,6 +149,26 @@ class _AlwaysFailRunner(_FakeRunner):
         del cycle_number
         self._calls += 1
         raise httpx.ConnectError("temporary network failure", request=httpx.Request("GET", "https://example.com"))
+
+
+class _RecoveringIllegalTransitionRunner(_FakeRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self._calls = 0
+        self.recovered_errors: list[str] = []
+
+    def stop_reason(self) -> str | None:
+        return "test_stop" if self._calls >= 2 else None
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        del cycle_number
+        self._calls += 1
+        if self._calls == 1:
+            raise IllegalStateTransitionError("illegal transition for position_thesis: reducing -> orphaned_needs_reconcile")
+        return super().run_cycle(self._calls)
+
+    def recover_from_error(self, error: Exception) -> None:
+        self.recovered_errors.append(str(error))
 
 
 class _FakeStopEvent:
@@ -250,6 +281,28 @@ def test_temperature_paper_daemon_applies_exponential_backoff_for_failures() -> 
     assert report.stop_reason == "test_stop"
     assert len(report.errors) == 2
     assert stop_event.waits[:2] == [5, 10]
+
+
+def test_temperature_paper_daemon_recovers_from_illegal_transition_without_exiting(monkeypatch) -> None:
+    stop_event = _FakeStopEvent()
+    runner = _RecoveringIllegalTransitionRunner()
+    daemon = TemperaturePaperDaemonService(cycle_runner=runner, stop_event=stop_event)
+
+    monkeypatch.setattr(
+        TemperaturePaperDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 0,
+    )
+
+    report = daemon.run()
+
+    assert report.final_status == "STOPPED"
+    assert report.stop_reason == "test_stop"
+    assert report.cycle_count == 1
+    assert len(report.errors) == 1
+    assert runner.recovered_errors == [
+        "illegal transition for position_thesis: reducing -> orphaned_needs_reconcile"
+    ]
 
 
 def test_temperature_paper_daemon_writes_report_and_heartbeat_files(tmp_path) -> None:
