@@ -767,7 +767,7 @@ def test_temperature_risk_policy_rejects_next_day_buy_no_after_reaching_order_sh
     assert result.rejected[0].reason == "buy_no_size_limit_reached"
 
 
-def test_temperature_risk_policy_allows_same_day_breakout_buy_no_up_to_double_order_shares() -> None:
+def test_temperature_risk_policy_sizes_same_day_breakout_buy_no_at_double_order_shares() -> None:
     event = _event().model_copy(update={"target_date": date(2026, 4, 2)})
     bucket = event.buckets[0].model_copy(update={"token_id": "no-token-breakout"})
     fair_value = BucketFairValue(
@@ -827,7 +827,21 @@ def test_temperature_risk_policy_allows_same_day_breakout_buy_no_up_to_double_or
         }
     )
 
-    approved = TemperatureRiskPolicyService().evaluate_candidates(
+    no_inventory = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=snapshot,
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 2, 13, tzinfo=UTC),
+    )
+
+    assert len(no_inventory.approved) == 1
+    assert no_inventory.approved[0].decision.proposed_size == Decimal("20.000000")
+
+    with_inventory = TemperatureRiskPolicyService().evaluate_candidates(
         candidates=[envelope],
         exposure=TemperatureExposureSnapshot(
             open_position_token_ids={"no-token-breakout"},
@@ -841,10 +855,10 @@ def test_temperature_risk_policy_allows_same_day_breakout_buy_no_up_to_double_or
         now=datetime(2026, 4, 2, 13, tzinfo=UTC),
     )
 
-    assert len(approved.approved) == 1
-    assert approved.approved[0].decision.proposed_size == Decimal("10.000000")
+    assert len(with_inventory.approved) == 1
+    assert with_inventory.approved[0].decision.proposed_size == Decimal("20.000000")
 
-    rejected = TemperatureRiskPolicyService().evaluate_candidates(
+    larger_inventory = TemperatureRiskPolicyService().evaluate_candidates(
         candidates=[envelope],
         exposure=TemperatureExposureSnapshot(
             open_position_token_ids={"no-token-breakout"},
@@ -858,5 +872,5 @@ def test_temperature_risk_policy_allows_same_day_breakout_buy_no_up_to_double_or
         now=datetime(2026, 4, 2, 13, tzinfo=UTC),
     )
 
-    assert rejected.approved == []
-    assert rejected.rejected[0].reason == "buy_no_size_limit_reached"
+    assert len(larger_inventory.approved) == 1
+    assert larger_inventory.approved[0].decision.proposed_size == Decimal("20.000000")

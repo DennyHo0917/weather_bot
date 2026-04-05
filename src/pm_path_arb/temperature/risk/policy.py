@@ -366,7 +366,11 @@ class TemperatureRiskPolicyService:
                 details="token already has open inventory or resting order",
                 decided_at=now,
             )
-        if buy_no_size_cap is not None and token_active_size >= buy_no_size_cap:
+        if (
+            buy_no_size_cap is not None
+            and not _is_same_day_breakout_no_candidate(candidate)
+            and token_active_size >= buy_no_size_cap
+        ):
             return RiskDecision(
                 candidate_id=candidate.candidate_id,
                 token_id=candidate.token_id,
@@ -440,7 +444,9 @@ class TemperatureRiskPolicyService:
 
         if risk.order_shares is not None:
             requested_size = risk.order_shares
-            if buy_no_size_cap is not None:
+            if _is_same_day_breakout_no_candidate(candidate) and buy_no_size_cap is not None:
+                requested_size = buy_no_size_cap
+            elif buy_no_size_cap is not None:
                 requested_size = min(
                     requested_size,
                     max(buy_no_size_cap - token_active_size, Decimal("0")),
