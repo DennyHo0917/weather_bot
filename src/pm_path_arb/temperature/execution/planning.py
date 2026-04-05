@@ -40,6 +40,14 @@ def _book_is_invalid(bucket: TemperatureBucketMarket) -> bool:
     return False
 
 
+def _is_next_day_buy_no_order(order: TemperatureOrder) -> bool:
+    return (
+        order.side is Side.BUY
+        and order.position_id is None
+        and order.rationale == _BUY_NO_NEXT_DAY_REASON
+    )
+
+
 def _meets_passive_exit_inventory_threshold(
     *,
     position: PositionThesis,
@@ -439,6 +447,17 @@ class TemperatureExecutionPlanner:
                 candidate_id=order.candidate_id,
                 position_id=order.position_id,
                 reason="replacement_would_cross_spread",
+                created_at=now,
+            )
+        if _is_next_day_buy_no_order(order):
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="ordinary_next_day_buy_no_reprice_disabled",
                 created_at=now,
             )
 

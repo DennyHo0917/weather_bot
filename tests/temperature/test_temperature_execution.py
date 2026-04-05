@@ -234,13 +234,20 @@ def _approved_next_day_buy_no_candidate() -> RiskApprovedCandidate:
     return RiskApprovedCandidate(envelope=envelope, decision=decision)
 
 
-def _resting_order(*, created_at: datetime, price: str = "0.21", repricing_count: int = 0) -> TemperatureOrder:
+def _resting_order(
+    *,
+    created_at: datetime,
+    price: str = "0.21",
+    repricing_count: int = 0,
+    rationale: str | None = None,
+) -> TemperatureOrder:
     return TemperatureOrder(
         order_id="order-1",
         token_id="token-1",
         side=Side.BUY,
         status=TemperatureOrderState.RESTING,
         candidate_id="cand-1",
+        rationale=rationale,
         price=Decimal(price),
         original_size=Decimal("50"),
         open_size=Decimal("50"),
@@ -359,6 +366,52 @@ def test_review_resting_entry_reprices_to_current_book_when_market_moves_lower()
 
     assert intent.action is ExecutionIntentAction.REPLACE
     assert intent.price == Decimal("0.19")
+    assert intent.size == Decimal("50")
+
+
+def test_review_resting_entry_holds_next_day_buy_no_when_reprice_would_be_needed() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+    order = _resting_order(
+        created_at=now - timedelta(seconds=181),
+        price="0.20",
+        repricing_count=0,
+        rationale="buy_no_next_day_band_entry",
+    )
+
+    intent = planner.review_resting_entry(
+        order=order,
+        bucket=_bucket(best_bid="0.20", best_ask="0.30"),
+        fair_value=_fair_value(entry_target="0.28"),
+        execution=TemperatureExecutionConfig(),
+        now=now,
+    )
+
+    assert intent.action is ExecutionIntentAction.HOLD
+    assert intent.reason == "ordinary_next_day_buy_no_reprice_disabled"
+    assert intent.order_id == "order-1"
+
+
+def test_review_resting_entry_still_replaces_breakout_buy_no() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+    order = _resting_order(
+        created_at=now - timedelta(seconds=181),
+        price="0.20",
+        repricing_count=0,
+        rationale="buy_no_same_day_breakout_entry",
+    )
+
+    intent = planner.review_resting_entry(
+        order=order,
+        bucket=_bucket(best_bid="0.20", best_ask="0.30"),
+        fair_value=_fair_value(entry_target="0.28"),
+        execution=TemperatureExecutionConfig(),
+        now=now,
+    )
+
+    assert intent.action is ExecutionIntentAction.REPLACE
+    assert intent.price == Decimal("0.21")
     assert intent.size == Decimal("50")
 
 
