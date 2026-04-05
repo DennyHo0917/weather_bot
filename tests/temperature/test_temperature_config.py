@@ -13,6 +13,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="Shanghai, London, Shanghai",
         polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_yes=True,
         polymarket_temperature_buy_no=False,
     )
 
@@ -28,6 +29,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.alpha.min_feature_coverage == Decimal("0.80")
     assert config.pricing.entry_ev_threshold == Decimal("0.04")
     assert config.execution.t1_seconds == 180
+    assert config.execution.buy_yes is True
     assert config.execution.buy_no is False
     assert config.execution.next_day_shift_threshold_c == 2
     assert config.execution.next_day_shift_threshold_f == 3
@@ -42,6 +44,7 @@ def test_load_temperature_strategy_config_allows_global_scan_without_target_citi
         polymarket_temperature_mode="paper",
         polymarket_temperature_target_cities="",
         polymarket_temperature_global_top_k_buckets=10,
+        polymarket_temperature_buy_yes=True,
     )
 
     config = load_temperature_strategy_config(env_settings=settings)
@@ -54,6 +57,7 @@ def test_load_temperature_strategy_config_uses_max_days_ahead() -> None:
     settings = EnvSettings(
         polymarket_temperature_mode="paper",
         polymarket_temperature_max_days_ahead=1,
+        polymarket_temperature_buy_yes=True,
     )
 
     config = load_temperature_strategy_config(env_settings=settings)
@@ -65,6 +69,7 @@ def test_load_temperature_strategy_config_uses_calibration_table_path() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="Shanghai",
         polymarket_temperature_calibration_table_json=".runtime/temperature/calibration.json",
+        polymarket_temperature_buy_yes=True,
     )
 
     config = load_temperature_strategy_config(env_settings=settings)
@@ -78,6 +83,7 @@ def test_load_temperature_strategy_config_uses_alpha_manifest_path() -> None:
         polymarket_temperature_target_cities="Shanghai",
         polymarket_temperature_alpha_enabled=True,
         polymarket_temperature_alpha_manifest_json=".runtime/temperature/models/model_manifest.json",
+        polymarket_temperature_buy_yes=True,
     )
 
     config = load_temperature_strategy_config(env_settings=settings)
@@ -90,6 +96,7 @@ def test_load_temperature_strategy_config_uses_alpha_manifest_path() -> None:
 def test_load_temperature_strategy_config_reads_buy_no_toggle() -> None:
     settings = EnvSettings(
         polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_yes=True,
         polymarket_temperature_buy_no=True,
     )
 
@@ -98,9 +105,21 @@ def test_load_temperature_strategy_config_reads_buy_no_toggle() -> None:
     assert config.execution.buy_no is True
 
 
+def test_load_temperature_strategy_config_reads_buy_yes_toggle() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_yes=False,
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.execution.buy_yes is False
+
+
 def test_load_temperature_strategy_config_reads_next_day_shift_controls() -> None:
     settings = EnvSettings(
         polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_yes=True,
         polymarket_temperature_next_day_shift_threshold_c=3,
         polymarket_temperature_next_day_shift_threshold_f=4,
         polymarket_temperature_next_day_shift_confirmations=3,
@@ -120,6 +139,7 @@ def test_load_temperature_strategy_config_validates_quorum() -> None:
         polymarket_temperature_target_cities="Shanghai",
         polymarket_temperature_forecast_providers="open_meteo,icon",
         polymarket_temperature_forecast_min_quorum=3,
+        polymarket_temperature_buy_yes=True,
     )
 
     with pytest.raises(ConfigurationError):
@@ -131,6 +151,7 @@ def test_load_temperature_strategy_config_validates_quorum_against_primary_provi
         polymarket_temperature_target_cities="Shanghai",
         polymarket_temperature_forecast_providers="open_meteo,windy",
         polymarket_temperature_forecast_min_quorum=2,
+        polymarket_temperature_buy_yes=True,
     )
 
     with pytest.raises(ConfigurationError):
@@ -142,6 +163,7 @@ def test_load_temperature_strategy_config_validates_risk_cap_order() -> None:
         polymarket_temperature_target_cities="Shanghai",
         polymarket_temperature_max_order_notional_usd=Decimal("50"),
         polymarket_temperature_max_bucket_notional_usd=Decimal("40"),
+        polymarket_temperature_buy_yes=True,
     )
 
     with pytest.raises(ConfigurationError):
@@ -151,6 +173,7 @@ def test_load_temperature_strategy_config_validates_risk_cap_order() -> None:
 def test_load_temperature_strategy_config_rejects_non_positive_global_top_k() -> None:
     settings = EnvSettings(
         polymarket_temperature_global_top_k_buckets=0,
+        polymarket_temperature_buy_yes=True,
     )
 
     with pytest.raises(ConfigurationError):
@@ -160,6 +183,7 @@ def test_load_temperature_strategy_config_rejects_non_positive_global_top_k() ->
 def test_load_temperature_strategy_config_rejects_negative_max_days_ahead() -> None:
     settings = EnvSettings(
         polymarket_temperature_max_days_ahead=-1,
+        polymarket_temperature_buy_yes=True,
     )
 
     with pytest.raises(ConfigurationError):

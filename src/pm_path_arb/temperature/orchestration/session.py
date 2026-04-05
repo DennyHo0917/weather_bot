@@ -361,7 +361,10 @@ class TemperaturePaperSessionService:
     ) -> TemperaturePaperCycleInput:
         local_today = now.astimezone(ZoneInfo(cycle_input.event.timezone)).date()
         days_ahead = (cycle_input.event.target_date - local_today).days
-        allow_buy_yes = 0 <= days_ahead <= strategy_config.universe.max_days_ahead
+        allow_buy_yes = (
+            strategy_config.execution.buy_yes
+            and 0 <= days_ahead <= strategy_config.universe.max_days_ahead
+        )
         allow_buy_no = strategy_config.execution.buy_no and days_ahead in {0, 1}
         return cycle_input.model_copy(
             update={

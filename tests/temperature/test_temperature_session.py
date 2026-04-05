@@ -433,3 +433,29 @@ def test_temperature_paper_session_strategy_gating_marks_next_day_as_no_only() -
 
     assert annotated.allow_buy_yes is False
     assert annotated.allow_buy_no is True
+
+
+def test_temperature_paper_session_strategy_gating_can_disable_yes_chain_entirely() -> None:
+    service = TemperaturePaperSessionService()
+    same_day_input = TemperaturePaperCycleInput(
+        event=_event().model_copy(update={"target_date": date(2026, 4, 1)}),
+        distribution=_distribution(),
+        forecast_snapshot=_forecast_snapshot(),
+    )
+    strategy_config = TemperatureStrategyConfig(
+        universe=TemperatureUniverseConfig(target_cities=["london"], max_days_ahead=1),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_yes=False, buy_no=True),
+        risk=TemperatureRiskConfig(),
+        runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+    )
+
+    annotated = service._annotate_cycle_input_strategy(
+        cycle_input=same_day_input,
+        strategy_config=strategy_config,
+        now=datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+    )
+
+    assert annotated.allow_buy_yes is False
+    assert annotated.allow_buy_no is True

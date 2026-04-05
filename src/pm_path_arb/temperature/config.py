@@ -103,6 +103,7 @@ class TemperatureAlphaConfig(TemperatureBaseConfig):
 class TemperatureExecutionConfig(TemperatureBaseConfig):
     t1_seconds: int = 180
     max_quote_age_seconds: int = 900
+    buy_yes: bool = True
     buy_no: bool = False
     buy_no_max_entry_price: Decimal = Decimal("0.95")
     next_day_shift_threshold_c: int = 2
@@ -225,6 +226,7 @@ def load_temperature_strategy_config(
         execution=TemperatureExecutionConfig(
             t1_seconds=settings.polymarket_temperature_t1_seconds,
             max_quote_age_seconds=settings.polymarket_temperature_max_quote_age_seconds,
+            buy_yes=settings.polymarket_temperature_buy_yes,
             buy_no=settings.polymarket_temperature_buy_no,
             buy_no_max_entry_price=settings.polymarket_temperature_buy_no_max_entry_price,
             next_day_shift_threshold_c=settings.polymarket_temperature_next_day_shift_threshold_c,

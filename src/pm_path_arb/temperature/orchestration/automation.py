@@ -291,7 +291,7 @@ class TemperaturePaperAutomationService:
             days_ahead = (event.target_date - local_today).days
             if days_ahead < 0:
                 continue
-            allow_buy_yes = days_ahead <= max_days_ahead
+            allow_buy_yes = strategy_config.execution.buy_yes and days_ahead <= max_days_ahead
             allow_buy_no = strategy_config.execution.buy_no and days_ahead in {0, 1}
             if not allow_buy_yes and not allow_buy_no:
                 continue

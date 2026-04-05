@@ -137,6 +137,7 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_local_start_time: str = "07:00"
     polymarket_temperature_t1_seconds: int = 180
     polymarket_temperature_max_quote_age_seconds: int = 900
+    polymarket_temperature_buy_yes: bool = True
     polymarket_temperature_buy_no: bool = False
     polymarket_temperature_buy_no_max_entry_price: Decimal = Decimal("0.95")
     polymarket_temperature_next_day_shift_threshold_c: int = 2
