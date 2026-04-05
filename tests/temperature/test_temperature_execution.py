@@ -392,6 +392,53 @@ def test_review_resting_entry_holds_next_day_buy_no_when_reprice_would_be_needed
     assert intent.order_id == "order-1"
 
 
+def test_review_resting_entry_replaces_stale_next_day_buy_no_at_current_ask() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+    order = _resting_order(
+        created_at=now - timedelta(seconds=901),
+        price="0.20",
+        repricing_count=9,
+        rationale="buy_no_next_day_band_entry",
+    )
+
+    intent = planner.review_resting_entry(
+        order=order,
+        bucket=_bucket(best_bid="0.20", best_ask="0.30"),
+        fair_value=_fair_value(entry_target="0.28"),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_max_entry_price=Decimal("0.95")),
+        now=now,
+    )
+
+    assert intent.action is ExecutionIntentAction.REPLACE
+    assert intent.price == Decimal("0.30")
+    assert intent.size == Decimal("50")
+    assert intent.maker_only is False
+    assert intent.reason == "quote_age_exceeded"
+
+
+def test_review_resting_entry_cancels_stale_next_day_buy_no_above_entry_cap() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+    order = _resting_order(
+        created_at=now - timedelta(seconds=901),
+        price="0.20",
+        repricing_count=0,
+        rationale="buy_no_next_day_band_entry",
+    )
+
+    intent = planner.review_resting_entry(
+        order=order,
+        bucket=_bucket(best_bid="0.20", best_ask="0.96"),
+        fair_value=_fair_value(entry_target="0.28"),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_max_entry_price=Decimal("0.95")),
+        now=now,
+    )
+
+    assert intent.action is ExecutionIntentAction.CANCEL
+    assert intent.reason == "buy_no_entry_price_exceeded"
+
+
 def test_review_resting_entry_still_replaces_breakout_buy_no() -> None:
     planner = TemperatureExecutionPlanner()
     now = datetime.now(UTC)

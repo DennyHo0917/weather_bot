@@ -417,6 +417,94 @@ def test_temperature_inventory_maintenance_synthesizes_exit_for_held_no_token_wi
     assert result.execution_intents[0].price == Decimal("0.99")
 
 
+def test_temperature_inventory_maintenance_does_not_list_exit_while_entry_order_is_still_open() -> None:
+    now = datetime.now(UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-no-entry-inflight",
+        city_key="toronto",
+        display_name="Toronto",
+        timezone="America/Toronto",
+        target_date=date(2026, 4, 4),
+        event_id="evt-no-entry-inflight",
+        event_slug="evt-no-entry-inflight",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Toronto",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="CYYZ",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-31",
+                token_id="yes-token-31",
+                yes_token_id="yes-token-31",
+                no_token_id="no-token-31",
+                condition_id="condition-31",
+                raw_label="31C",
+                bucket_label="31C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("31"),
+                upper_bound_c=Decimal("31"),
+                best_bid=Decimal("0.02"),
+                best_ask=Decimal("0.04"),
+                no_best_bid=Decimal("0.93"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "order-no-token-31": TemperatureOrder(
+                order_id="order-no-token-31",
+                token_id="no-token-31",
+                side=Side.BUY,
+                status=TemperatureOrderState.PARTIAL_FILL,
+                candidate_id="cand-no-token-31",
+                rationale="buy_no_next_day_band_entry",
+                price=Decimal("0.94"),
+                original_size=Decimal("15"),
+                open_size=Decimal("5"),
+                created_at=now,
+                updated_at=now,
+            )
+        },
+        positions={
+            "no-token-31": PositionThesis(
+                position_id="pos:no-token-31",
+                token_id="no-token-31",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("1"),
+                latest_fair_value=Decimal("1"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.94"),
+                current_price=Decimal("0.94"),
+                open_size=Decimal("10"),
+                created_at=now,
+                updated_at=now,
+            )
+        },
+    )
+
+    result = TemperatureInventoryMaintenanceService().review_event(
+        event=event,
+        fair_values=[],
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(buy_no=True),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert len(result.execution_intents) == 1
+    assert result.execution_intents[0].action is ExecutionIntentAction.HOLD
+    assert result.execution_intents[0].reason == "ordinary_next_day_buy_no_reprice_disabled"
+
+
 class _FakeRuntime:
     def run_entry_cycle(self, **kwargs):
         event = kwargs["event"]

@@ -21,6 +21,38 @@ class TemperatureMaintenanceCycleResult(TemperatureBaseModel):
     supplemental_fair_values: list[BucketFairValue] = Field(default_factory=list)
 
 
+def _synthetic_buy_no_entry_fair_value(
+    *,
+    token_id: str,
+    current_ask: Decimal,
+    tick_size: Decimal,
+    execution: TemperatureExecutionConfig,
+) -> BucketFairValue:
+    target_exit = max(
+        Decimal("0"),
+        _BUY_NO_EXIT_PRICE - (Decimal(execution.exit_buffer_ticks) * tick_size),
+    )
+    return BucketFairValue(
+        pricing_id=f"synthetic-entry:{token_id}",
+        token_id=token_id,
+        bucket_probability=Decimal("1"),
+        fair_value=Decimal("1"),
+        entry_price_target=current_ask,
+        exit_price_target=target_exit,
+        ev_net_entry=max(Decimal("0"), _BUY_NO_EXIT_PRICE - current_ask),
+        ev_net_exit=Decimal("1"),
+        explanation=PricingExplanation(
+            provider_ids=[],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0"),
+            stale_penalty=Decimal("0"),
+            formula_version="buy_no_order_maintenance_v1",
+            entry_price_assumption=current_ask,
+            exit_price_assumption=_BUY_NO_EXIT_PRICE,
+        ),
+    )
+
+
 def _synthetic_buy_no_exit_fair_value(
     *,
     token_id: str,
@@ -92,10 +124,45 @@ class TemperatureInventoryMaintenanceService:
         intents: list[ExecutionIntent] = []
         supplemental_fair_values: dict[str, BucketFairValue] = {}
         open_exit_tokens: set[str] = set()
+        open_entry_tokens: set[str] = set()
 
         for order in sorted(open_orders, key=lambda item: (item.token_id, item.order_id)):
             fair_value = fair_values_by_token.get(order.token_id)
             bucket = buckets_by_token.get(order.token_id)
+            if order.position_id is None:
+                open_entry_tokens.add(order.token_id)
+            if (
+                cancel_stale_next_day_buy_no_orders
+                and order.position_id is None
+                and order.rationale == "buy_no_next_day_band_entry"
+            ):
+                intents.append(
+                    ExecutionIntent(
+                        intent_id=f"{order.order_id}:cancel",
+                        action=ExecutionIntentAction.CANCEL,
+                        token_id=order.token_id,
+                        order_id=order.order_id,
+                        candidate_id=order.candidate_id,
+                        position_id=order.position_id,
+                        reason="forecast_anchor_shifted",
+                        created_at=now,
+                    )
+                )
+                continue
+            if (
+                fair_value is None
+                and bucket is not None
+                and order.position_id is None
+                and order.rationale == "buy_no_next_day_band_entry"
+                and bucket.best_ask is not None
+            ):
+                fair_value = _synthetic_buy_no_entry_fair_value(
+                    token_id=order.token_id,
+                    current_ask=bucket.best_ask,
+                    tick_size=bucket.tick_size,
+                    execution=execution,
+                )
+                supplemental_fair_values[order.token_id] = fair_value
             if (
                 fair_value is None
                 and bucket is not None
@@ -111,23 +178,6 @@ class TemperatureInventoryMaintenanceService:
                 )
                 supplemental_fair_values[order.token_id] = fair_value
             if fair_value is None or bucket is None:
-                if (
-                    cancel_stale_next_day_buy_no_orders
-                    and order.position_id is None
-                    and order.rationale == "buy_no_next_day_band_entry"
-                ):
-                    intents.append(
-                        ExecutionIntent(
-                            intent_id=f"{order.order_id}:cancel",
-                            action=ExecutionIntentAction.CANCEL,
-                            token_id=order.token_id,
-                            order_id=order.order_id,
-                            candidate_id=order.candidate_id,
-                            position_id=order.position_id,
-                            reason="forecast_anchor_shifted",
-                            created_at=now,
-                        )
-                    )
                 continue
             if order.position_id is not None:
                 open_exit_tokens.add(order.token_id)
@@ -170,7 +220,7 @@ class TemperatureInventoryMaintenanceService:
             )
 
         for token_id, position in sorted(positions_by_token.items(), key=lambda item: item[0]):
-            if token_id in open_exit_tokens:
+            if token_id in open_exit_tokens or token_id in open_entry_tokens:
                 continue
             fair_value = fair_values_by_token.get(token_id)
             bucket = buckets_by_token.get(token_id)

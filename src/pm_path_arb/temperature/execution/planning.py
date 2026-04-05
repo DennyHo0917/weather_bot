@@ -356,6 +356,69 @@ class TemperatureExecutionPlanner:
             )
 
         order_age = now - order.created_at
+        if _is_next_day_buy_no_order(order):
+            if order.open_size < bucket.min_order_size:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    candidate_id=order.candidate_id,
+                    position_id=order.position_id,
+                    reason="residual_below_min_order_size",
+                    created_at=now,
+                )
+            if order_age <= timedelta(seconds=execution.max_quote_age_seconds):
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    candidate_id=order.candidate_id,
+                    position_id=order.position_id,
+                    reason="ordinary_next_day_buy_no_reprice_disabled",
+                    created_at=now,
+                )
+
+            refresh_quote = bucket.best_ask
+            if refresh_quote is None or refresh_quote <= 0 or refresh_quote >= 1:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    candidate_id=order.candidate_id,
+                    position_id=order.position_id,
+                    reason="non_tradable_no_entry_price",
+                    created_at=now,
+                )
+            if refresh_quote > execution.buy_no_max_entry_price:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    candidate_id=order.candidate_id,
+                    position_id=order.position_id,
+                    reason="buy_no_entry_price_exceeded",
+                    created_at=now,
+                )
+
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:replace",
+                action=ExecutionIntentAction.REPLACE,
+                token_id=order.token_id,
+                side=order.side,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                price=refresh_quote,
+                size=order.open_size,
+                maker_only=False,
+                reason="quote_age_exceeded",
+                created_at=now,
+            )
+
         if order_age > timedelta(seconds=execution.max_quote_age_seconds):
             return ExecutionIntent(
                 intent_id=f"{order.order_id}:cancel",
@@ -449,18 +512,6 @@ class TemperatureExecutionPlanner:
                 reason="replacement_would_cross_spread",
                 created_at=now,
             )
-        if _is_next_day_buy_no_order(order):
-            return ExecutionIntent(
-                intent_id=f"{order.order_id}:hold",
-                action=ExecutionIntentAction.HOLD,
-                token_id=order.token_id,
-                order_id=order.order_id,
-                candidate_id=order.candidate_id,
-                position_id=order.position_id,
-                reason="ordinary_next_day_buy_no_reprice_disabled",
-                created_at=now,
-            )
-
         return ExecutionIntent(
             intent_id=f"{order.order_id}:replace",
             action=ExecutionIntentAction.REPLACE,
