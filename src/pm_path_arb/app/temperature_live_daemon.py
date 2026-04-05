@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 import os
 import threading
@@ -89,6 +89,15 @@ def _extract_positions_value(payload: object) -> Decimal | None:
     return parse_decimal(value)
 
 
+def _is_local_hour_boundary(timestamp: datetime) -> bool:
+    local_timestamp = timestamp.astimezone()
+    return (
+        local_timestamp.minute == 0
+        and local_timestamp.second == 0
+        and local_timestamp.microsecond == 0
+    )
+
+
 class TemperatureLiveCycleReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -132,6 +141,13 @@ class TemperatureLiveDaemonReport(BaseModel):
     transition_count: int
 
 
+class _PersistedLiveMaintenanceState(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    last_forecast_cycle_at: datetime | None = None
+    cycle_inputs: list[TemperaturePaperCycleInput] = Field(default_factory=list)
+
+
 @dataclass(frozen=True, slots=True)
 class TemperatureLiveDaemonConfig:
     enabled: bool
@@ -172,6 +188,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] = (
             self._load_next_day_no_anchor_states()
         )
+        bootstrap_now = utc_now()
+        restored_maintenance_state = self._restore_persisted_maintenance_state(bootstrap_now)
         self._config = TemperatureLiveDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
             cycle_interval_seconds=_HOURLY_CYCLE_INTERVAL_SECONDS,
@@ -187,7 +205,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             ),
             step_count=1,
             auto_redeem=context.env_settings.polymarket_automation_auto_redeem_enabled,
-            align_start_to_hour=not _resume_requested(),
+            align_start_to_hour=not _resume_requested() and not restored_maintenance_state,
         )
 
     def _load_next_day_no_anchor_states(self) -> dict[str, TemperatureNextDayNoAnchorState]:
@@ -205,6 +223,43 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._maintenance_hour_start = None
         self._next_cycle_mode = "global_scan"
         self._next_day_no_anchor_states = self._load_next_day_no_anchor_states()
+        self._restore_persisted_maintenance_state(utc_now())
+
+    def _load_persisted_maintenance_state(self) -> _PersistedLiveMaintenanceState | None:
+        run_state_store = getattr(self._stack, "run_state_store", None)
+        if run_state_store is None:
+            return None
+        raw_state = run_state_store.load_live_maintenance_state()
+        if not raw_state:
+            return None
+        try:
+            return _PersistedLiveMaintenanceState.model_validate(raw_state)
+        except Exception:
+            return None
+
+    def _restore_persisted_maintenance_state(self, now: datetime) -> bool:
+        persisted_state = self._load_persisted_maintenance_state()
+        if (
+            persisted_state is None
+            or persisted_state.last_forecast_cycle_at is None
+            or not persisted_state.cycle_inputs
+        ):
+            return False
+        maintenance_hour_start = _local_hour_start(persisted_state.last_forecast_cycle_at)
+        if _local_hour_start(now) != maintenance_hour_start or _is_local_hour_boundary(now):
+            return False
+        self._last_forecast_cycle_at = persisted_state.last_forecast_cycle_at
+        self._maintenance_hour_start = maintenance_hour_start
+        self._maintenance_cycle_inputs = [
+            cycle_input.model_copy(deep=True, update={"maintenance_only": True})
+            for cycle_input in persisted_state.cycle_inputs
+        ]
+        self._tracked_events_by_id = {
+            cycle_input.event.market_event_id: cycle_input.event.model_copy(deep=True)
+            for cycle_input in self._maintenance_cycle_inputs
+        }
+        self._next_cycle_mode = "t1_maintenance"
+        return True
 
     def recover_from_error(self, error: Exception) -> None:
         del error
@@ -348,6 +403,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         )
         self._prune_next_day_no_anchor_states(now=finished_at)
         self._persist_next_day_no_anchor_states()
+        self._persist_maintenance_state()
         return self._build_cycle_report(
             cycle_number=cycle_number,
             started_at=started_at,
@@ -440,6 +496,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._next_cycle_mode = "t1_maintenance"
         self._prune_next_day_no_anchor_states(now=finished_at)
         self._persist_next_day_no_anchor_states()
+        self._persist_maintenance_state()
         return self._build_cycle_report(
             cycle_number=cycle_number,
             started_at=started_at,
@@ -514,6 +571,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return self._scheduled_discovery_mode(now) == "global_scan"
 
     def _scheduled_discovery_mode(self, now) -> str:
+        if _is_local_hour_boundary(now):
+            return "global_scan"
         if (
             self._next_cycle_mode == "t1_maintenance"
             and self._maintenance_hour_start is not None
@@ -659,6 +718,16 @@ class EnvDrivenTemperatureLiveCycleRunner:
         if run_state_store is None:
             return
         run_state_store.save_next_day_no_anchor_states(self._next_day_no_anchor_states)
+
+    def _persist_maintenance_state(self) -> None:
+        run_state_store = getattr(self._stack, "run_state_store", None)
+        if run_state_store is None:
+            return
+        payload = _PersistedLiveMaintenanceState(
+            last_forecast_cycle_at=self._last_forecast_cycle_at,
+            cycle_inputs=self._maintenance_cycle_inputs,
+        )
+        run_state_store.save_live_maintenance_state(payload.model_dump(mode="json"))
 
 
 def build_env_temperature_live_daemon(context: BootstrapContext) -> TemperatureLiveDaemonService:

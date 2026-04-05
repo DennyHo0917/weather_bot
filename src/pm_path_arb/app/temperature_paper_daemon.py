@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from email.utils import parsedate_to_datetime
+from math import ceil
 from pathlib import Path
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -517,7 +518,7 @@ def _format_cycle_failure(*, cycle_number: int, exc: Exception, retry_in_seconds
 def _seconds_until_next_hour(now: datetime) -> int:
     local_now = now.astimezone()
     next_hour = local_now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-    return max(int((next_hour - local_now).total_seconds()), 0)
+    return max(ceil((next_hour - local_now).total_seconds()), 0)
 
 
 def _format_next_run_time(*, wait_seconds: int, now: datetime | None = None) -> str:

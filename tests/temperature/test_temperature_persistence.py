@@ -173,3 +173,15 @@ def test_file_temperature_run_state_store_round_trips_next_day_anchor_states(tmp
     store.save_next_day_no_anchor_states({"event-1": anchor_state})
 
     assert store.load_next_day_no_anchor_states() == {"event-1": anchor_state}
+
+
+def test_file_temperature_run_state_store_round_trips_live_maintenance_state(tmp_path) -> None:
+    store = FileTemperatureRunStateStore(tmp_path / "state")
+    payload = {
+        "last_forecast_cycle_at": "2026-04-05T06:00:00+00:00",
+        "cycle_inputs": [{"event": {"market_event_id": "event-1"}}],
+    }
+
+    store.save_live_maintenance_state(payload)
+
+    assert store.load_live_maintenance_state() == payload

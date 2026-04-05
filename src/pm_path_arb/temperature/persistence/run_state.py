@@ -32,6 +32,10 @@ class FileTemperatureRunStateStore:
     def next_day_no_anchor_state_path(self) -> Path:
         return self._root_dir / "next_day_no_anchor_states.json"
 
+    @property
+    def live_maintenance_state_path(self) -> Path:
+        return self._root_dir / "live_maintenance_state.json"
+
     def save_run(self, run: TemperatureRun) -> Path:
         path = self.run_state_path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -74,3 +78,18 @@ class FileTemperatureRunStateStore:
             str(market_event_id): TemperatureNextDayNoAnchorState.model_validate(raw_state)
             for market_event_id, raw_state in payload.items()
         }
+
+    def save_live_maintenance_state(self, payload: dict[str, object]) -> Path:
+        path = self.live_maintenance_state_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def load_live_maintenance_state(self) -> dict[str, object]:
+        path = self.live_maintenance_state_path
+        if not path.exists():
+            return {}
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return {}
+        return payload

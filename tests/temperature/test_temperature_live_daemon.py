@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -14,14 +14,19 @@ from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models import (
+    ForecastSnapshot,
     ObservedOpenOrder,
     ObservedPortfolioState,
     PortfolioReconciliationSnapshot,
     PositionThesis,
+    TemperatureBucketMarket,
+    TemperatureDistribution,
+    TemperatureMarketEvent,
     TemperatureNextDayNoAnchorState,
     TemperatureOrder,
     TemperatureRun,
 )
+from pm_path_arb.temperature.models.common import ResolutionSource
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
@@ -34,13 +39,18 @@ from pm_path_arb.temperature.config import (
 from pm_path_arb.temperature.orchestration import (
     TemperaturePaperAutomationResult,
     TemperaturePaperBatchResult,
+    TemperaturePaperCycleInput,
     TemperaturePaperSessionResult,
 )
+from pm_path_arb.temperature.persistence import FileTemperatureRunStateStore
 from pm_path_arb.temperature.portfolio import TemperatureSettlementFeedbackService
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot
 from pm_path_arb.temperature.types import (
     PositionState,
     ResolutionState,
+    TemperatureBucketShape,
+    TemperatureMarketState,
+    TemperatureMetric,
     TemperatureOrderState,
     TemperatureRuntimeMode,
 )
@@ -352,6 +362,66 @@ def _strategy_config() -> TemperatureStrategyConfig:
     )
 
 
+def _maintenance_cycle_input(now: datetime) -> TemperaturePaperCycleInput:
+    event = TemperatureMarketEvent(
+        market_event_id="london:evt-1",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 4),
+        event_id="evt-1",
+        event_slug="evt-1",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-1",
+                token_id="token-1",
+                yes_token_id="token-1",
+                no_token_id="token-1-no",
+                condition_id="condition-1",
+                raw_label="21C",
+                bucket_label="21C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("21"),
+                upper_bound_c=Decimal("21"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.24"),
+                no_best_bid=Decimal("0.76"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    return TemperaturePaperCycleInput(
+        event=event,
+        distribution=TemperatureDistribution(
+            distribution_id="dist-1",
+            city_key="london",
+            target_date=event.target_date,
+            probabilities_by_temp_c={21: Decimal("1")},
+            support_min_c=21,
+            support_max_c=21,
+            generated_at=now,
+        ),
+        forecast_snapshot=ForecastSnapshot(
+            forecast_snapshot_id="forecast-1",
+            city_key="london",
+            target_date=event.target_date,
+            providers=[],
+            built_at=now,
+            freshness_ok=True,
+            provider_disagreement_score=Decimal("0"),
+        ),
+    )
+
+
 def test_temperature_live_daemon_runs_multiple_cycles_and_stops_at_max_cycles(monkeypatch) -> None:
     monkeypatch.setattr(
         TemperatureLiveDaemonService,
@@ -465,6 +535,73 @@ def test_env_driven_temperature_live_cycle_runner_disables_startup_alignment_on_
     runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
 
     assert runner.config.align_start_to_hour is False
+
+
+def test_env_driven_temperature_live_cycle_runner_restores_same_hour_maintenance_state(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    now = datetime(2026, 4, 4, 15, 3, 0, tzinfo=UTC)
+    last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    cycle_input = _maintenance_cycle_input(last_forecast_cycle_at)
+    run_state_store = FileTemperatureRunStateStore(tmp_path / "state")
+    run_state_store.save_live_maintenance_state(
+        {
+            "last_forecast_cycle_at": last_forecast_cycle_at.isoformat(),
+            "cycle_inputs": [cycle_input.model_dump(mode="json")],
+        }
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+        run_state_store=run_state_store,
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    monkeypatch.setattr("pm_path_arb.app.temperature_live_daemon.utc_now", lambda: now)
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+
+    assert runner.config.align_start_to_hour is False
+    assert runner.planned_discovery_mode(now) == "t1_maintenance"
+    assert runner._last_forecast_cycle_at == last_forecast_cycle_at
+    assert list(runner._tracked_events_by_id) == [cycle_input.event.market_event_id]
+
+
+def test_env_driven_temperature_live_cycle_runner_prefers_global_scan_on_exact_hour(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    now = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    cycle_input = _maintenance_cycle_input(last_forecast_cycle_at)
+    run_state_store = FileTemperatureRunStateStore(tmp_path / "state")
+    run_state_store.save_live_maintenance_state(
+        {
+            "last_forecast_cycle_at": last_forecast_cycle_at.isoformat(),
+            "cycle_inputs": [cycle_input.model_dump(mode="json")],
+        }
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+        run_state_store=run_state_store,
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    monkeypatch.setattr("pm_path_arb.app.temperature_live_daemon.utc_now", lambda: now)
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+
+    assert runner.planned_discovery_mode(now) == "global_scan"
 
 
 def test_env_driven_temperature_live_cycle_runner_logs_account_balances() -> None:

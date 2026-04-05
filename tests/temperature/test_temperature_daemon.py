@@ -739,3 +739,9 @@ def test_temperature_paper_daemon_waits_until_next_hour(monkeypatch) -> None:
     assert _seconds_until_next_hour(fixed_now) == 2670
     assert daemon._next_wait_seconds() == 2670
     assert _format_next_run_time(wait_seconds=2670, now=fixed_now) == "19:00:00"
+
+
+def test_temperature_paper_daemon_waits_past_subsecond_top_of_hour_boundary() -> None:
+    fixed_now = datetime(2026, 4, 3, 10, 59, 59, 100000, tzinfo=UTC)
+
+    assert _seconds_until_next_hour(fixed_now) == 1
