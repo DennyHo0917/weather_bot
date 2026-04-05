@@ -32,6 +32,7 @@ from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExpla
 from pm_path_arb.temperature.models.system import CycleSummaryRecord, PricingSnapshot, TemperatureRun
 from pm_path_arb.temperature.orchestration import (
     TemperatureInventoryMaintenanceService,
+    TemperatureMaintenanceCycleResult,
     TemperaturePaperCycleInput,
     TemperaturePaperRuntime,
     TemperaturePaperScheduler,
@@ -590,6 +591,51 @@ class _RecordingExecutionBackend:
         )
 
 
+class _ExposureRecordingRuntime(_FakeRuntime):
+    def __init__(self) -> None:
+        self.seen_exposures: list[TemperatureExposureSnapshot] = []
+
+    def run_entry_cycle(self, **kwargs):
+        self.seen_exposures.append(kwargs["exposure"].model_copy(deep=True))
+        return super().run_entry_cycle(**kwargs)
+
+
+class _HoldMaintenanceService:
+    def review_event(self, *, event, now, **kwargs):
+        del kwargs
+        return TemperatureMaintenanceCycleResult(
+            execution_intents=[
+                ExecutionIntent(
+                    intent_id=f"{event.market_event_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=event.buckets[0].token_id,
+                    candidate_id=f"{event.market_event_id}:hold",
+                    reason="exposure_refresh",
+                    created_at=now,
+                )
+            ]
+        )
+
+
+class _PassthroughExecutionBackend:
+    def execute_batch(
+        self,
+        *,
+        intents,
+        buckets_by_token,
+        fair_values_by_token,
+        distribution_id,
+        now,
+        ledger,
+        journal_store,
+    ):
+        del buckets_by_token, fair_values_by_token, distribution_id, now, journal_store
+        return PaperExecutionBatchResult(
+            ledger=ledger.model_copy(deep=True),
+            intent_results=[PaperExecutionIntentResult(intent=intent) for intent in intents],
+        )
+
+
 def test_temperature_scheduler_passes_supplemental_exit_fair_values_to_execution_backend() -> None:
     now = datetime.now(UTC)
     backend = _RecordingExecutionBackend()
@@ -683,6 +729,70 @@ def test_temperature_scheduler_passes_supplemental_exit_fair_values_to_execution
 
     assert "no-token-31" in backend.seen_fair_value_tokens
     assert ExecutionIntentAction.EXIT.value in backend.seen_actions
+
+
+def test_temperature_scheduler_preserves_inventory_for_events_outside_current_iteration() -> None:
+    now = datetime.now(UTC)
+    runtime = _ExposureRecordingRuntime()
+    scheduler = TemperaturePaperScheduler(
+        runtime=runtime,
+        execution_backend=_PassthroughExecutionBackend(),
+        maintenance_service=_HoldMaintenanceService(),
+    )
+    run = TemperatureRun(
+        run_id="scheduler-exposure-test",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+    ledger = PaperExecutionLedger(
+        positions={
+            "token-2": PositionThesis(
+                position_id="pos:token-2",
+                token_id="token-2",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("0.40"),
+                latest_fair_value=Decimal("0.41"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.21"),
+                current_price=Decimal("0.23"),
+                open_size=Decimal("10"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+
+    scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=_event("event-1", "token-1", "london"),
+                distribution=_distribution("dist-1", "london", 21),
+                forecast_snapshot=_forecast_snapshot("forecast-1", "london", "21"),
+            ),
+            TemperaturePaperCycleInput(
+                event=_event("event-2", "token-2", "manchester"),
+                distribution=_distribution("dist-2", "manchester", 21),
+                forecast_snapshot=_forecast_snapshot("forecast-2", "manchester", "21"),
+            ),
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        ledger=ledger,
+    )
+
+    assert len(runtime.seen_exposures) == 2
+    assert runtime.seen_exposures[0].open_position_token_ids == set()
+    assert runtime.seen_exposures[1].open_position_token_ids == {"token-2"}
 
 
 def test_temperature_scheduler_skips_entry_execution_for_maintenance_only_cycle_inputs() -> None:

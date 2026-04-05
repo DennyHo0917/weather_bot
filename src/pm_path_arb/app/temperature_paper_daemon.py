@@ -31,7 +31,11 @@ from pm_path_arb.temperature.orchestration import (
 )
 from pm_path_arb.temperature.orchestration.session import TemperaturePaperSessionResult
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
-from pm_path_arb.temperature.types import TemperatureBucketShape
+from pm_path_arb.temperature.types import (
+    ExecutionIntentAction,
+    TemperatureBucketShape,
+    TemperatureOrderState,
+)
 
 _HOURLY_CYCLE_INTERVAL_SECONDS = 3600
 _MIN_INTENT_PRINT_PROBABILITY = Decimal("0.55")
@@ -55,6 +59,20 @@ class TemperatureIntentLogRow(BaseModel):
     market_probability: str = ""
     official_temperature: str = ""
     predicted_temperature: str = ""
+    execution_status: str = ""
+
+
+class TemperatureExecutionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    screened_buy_yes_count: int = 0
+    approved_buy_no_count: int = 0
+    submitted_entry_count: int = 0
+    filled_entry_count: int = 0
+    submitted_exit_count: int = 0
+    filled_exit_count: int = 0
+    top_yes_summaries: list[str] = Field(default_factory=list)
+    intent_rows: list[TemperatureIntentLogRow] = Field(default_factory=list)
 
 
 def _display_width(text: str) -> int:
@@ -170,27 +188,136 @@ def _predicted_temperature_text(
     return _format_temperature_value(mean_temp_c, unit)
 
 
-def build_temperature_intent_rows(
+def _iter_order_transitions(intent_result) -> list[object]:
+    transitions = []
+    for update in getattr(intent_result, "order_transitions", []) or []:
+        transitions.extend(getattr(update, "transitions", []) or [])
+    return transitions
+
+
+def _is_entry_intent(intent) -> bool:
+    return (
+        intent.action in {ExecutionIntentAction.CREATE, ExecutionIntentAction.REPLACE}
+        and intent.position_id is None
+    )
+
+
+def _is_exit_intent(intent) -> bool:
+    return intent.action is ExecutionIntentAction.EXIT or (
+        intent.action is ExecutionIntentAction.REPLACE and intent.position_id is not None
+    )
+
+
+def _was_order_submitted(intent_result) -> bool:
+    order = getattr(intent_result, "order", None)
+    if order is None:
+        return False
+    if order.status in {
+        TemperatureOrderState.RESTING,
+        TemperatureOrderState.PARTIAL_FILL,
+        TemperatureOrderState.FILLED,
+    }:
+        return True
+    return any(
+        getattr(transition, "to_state", None) == TemperatureOrderState.RESTING.value
+        for transition in _iter_order_transitions(intent_result)
+    )
+
+
+def _was_order_filled(intent_result) -> bool:
+    order = getattr(intent_result, "order", None)
+    return bool(
+        getattr(intent_result, "filled", False)
+        or (order is not None and order.status is TemperatureOrderState.FILLED)
+    )
+
+
+def _execution_status_text(intent_result) -> str:
+    order = getattr(intent_result, "order", None)
+    if order is None:
+        return ""
+    if _was_order_filled(intent_result):
+        return "已成交"
+    if order.status in {TemperatureOrderState.RESTING, TemperatureOrderState.PARTIAL_FILL}:
+        return "已提交"
+    if order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE:
+        return "待对账"
+    if order.status is TemperatureOrderState.REJECTED:
+        return "已拒绝"
+    if order.status is TemperatureOrderState.CANCELED:
+        return "已撤单"
+    if _was_order_submitted(intent_result):
+        return "已提交"
+    return ""
+
+
+def build_temperature_execution_summary(
     session_result: TemperaturePaperSessionResult,
-) -> list[TemperatureIntentLogRow]:
+) -> TemperatureExecutionSummary:
+    screened_buy_yes_count = 0
+    approved_buy_no_count = 0
+    submitted_entry_count = 0
+    filled_entry_count = 0
+    submitted_exit_count = 0
+    filled_exit_count = 0
+    top_yes_candidates: list[tuple[float, str]] = []
     rows: list[TemperatureIntentLogRow] = []
+
     for output in session_result.batch_result.outputs:
         approved_by_candidate_id = {
             approved.envelope.candidate.candidate_id: approved
             for approved in output.cycle_result.risk_batch.approved
         }
-        for intent in output.cycle_result.execution_intents:
-            if intent.action.value != "create" or intent.candidate_id is None:
+        for approved in output.cycle_result.risk_batch.approved:
+            candidate = approved.envelope.candidate
+            if candidate.side == "buy_yes":
+                screened_buy_yes_count += 1
+                top_yes_candidates.append(
+                    (
+                        float(candidate.ev_net),
+                        f"{approved.envelope.event.display_name} {approved.envelope.bucket.bucket_label} ev={candidate.ev_net:.3f}",
+                    )
+                )
+            elif candidate.side == "buy_no":
+                approved_buy_no_count += 1
+
+        execution_result = getattr(output, "execution_result", None)
+        if execution_result is None:
+            continue
+
+        for intent_result in execution_result.intent_results:
+            intent = intent_result.intent
+            if _is_entry_intent(intent):
+                if _was_order_submitted(intent_result):
+                    submitted_entry_count += 1
+                if _was_order_filled(intent_result):
+                    filled_entry_count += 1
+            elif _is_exit_intent(intent):
+                if _was_order_submitted(intent_result):
+                    submitted_exit_count += 1
+                if _was_order_filled(intent_result):
+                    filled_exit_count += 1
+
+            if intent.action not in {ExecutionIntentAction.CREATE, ExecutionIntentAction.REPLACE}:
                 continue
+            if intent.candidate_id is None or intent.price is None:
+                continue
+
             approved = approved_by_candidate_id.get(intent.candidate_id)
-            if approved is None or intent.price is None:
+            if approved is None:
                 continue
+
             candidate = approved.envelope.candidate
             event = approved.envelope.event
             bucket = approved.envelope.bucket
             fair_value = approved.envelope.fair_value
             if not _should_print_intent(probability=fair_value.bucket_probability):
                 continue
+
+            execution_status = _execution_status_text(intent_result)
+            if not execution_status:
+                continue
+
             official_observation = output.cycle_input.forecast_snapshot.official_observation
             current_official_temp_c = None
             if official_observation is not None:
@@ -230,14 +357,36 @@ def build_temperature_intent_rows(
                         if candidate.side == "buy_no"
                         else ""
                     ),
+                    execution_status=execution_status,
                 )
             )
-    return rows
+
+    top_yes_candidates.sort(key=lambda item: item[0], reverse=True)
+    return TemperatureExecutionSummary(
+        screened_buy_yes_count=screened_buy_yes_count,
+        approved_buy_no_count=approved_buy_no_count,
+        submitted_entry_count=submitted_entry_count,
+        filled_entry_count=filled_entry_count,
+        submitted_exit_count=submitted_exit_count,
+        filled_exit_count=filled_exit_count,
+        top_yes_summaries=[summary for _ev_net, summary in top_yes_candidates[:3]],
+        intent_rows=rows,
+    )
+
+
+def build_temperature_intent_rows(
+    session_result: TemperaturePaperSessionResult,
+) -> list[TemperatureIntentLogRow]:
+    return build_temperature_execution_summary(session_result).intent_rows
 
 
 def _format_cycle_summary(cycle: "TemperaturePaperCycleReport") -> str:
     screened_buy_yes_count = int(getattr(cycle, "screened_buy_yes_count", 0) or 0)
-    executed_buy_no_count = int(getattr(cycle, "executed_buy_no_count", 0) or 0)
+    approved_buy_no_count = int(getattr(cycle, "approved_buy_no_count", 0) or 0)
+    submitted_entry_count = int(getattr(cycle, "submitted_entry_count", 0) or 0)
+    filled_entry_count = int(getattr(cycle, "filled_entry_count", 0) or 0)
+    submitted_exit_count = int(getattr(cycle, "submitted_exit_count", 0) or 0)
+    filled_exit_count = int(getattr(cycle, "filled_exit_count", 0) or 0)
     top_yes_summaries = list(getattr(cycle, "top_yes_summaries", []) or [])
     top_yes = "；".join(top_yes_summaries) if top_yes_summaries else "无"
     return (
@@ -245,7 +394,9 @@ def _format_cycle_summary(cycle: "TemperaturePaperCycleReport") -> str:
         f"解析城市 {cycle.resolved_city_count} 个，"
         f"可交易事件 {cycle.eligible_event_count} 个，"
         f"YES 筛选 {screened_buy_yes_count} 条，"
-        f"NO 下单 {executed_buy_no_count} 条，"
+        f"NO 获批 {approved_buy_no_count} 条，"
+        f"入场提交 {submitted_entry_count} 条/成交 {filled_entry_count} 条，"
+        f"离场提交 {submitted_exit_count} 条/成交 {filled_exit_count} 条，"
         f"Top YES：{top_yes}"
     )
 
@@ -262,6 +413,7 @@ def _format_cycle_intent_table(cycle) -> str | None:
         "下单温度",
         "下单价格",
         "下单股数",
+        "执行状态",
         "模型预测概率",
         "盘口概率",
         "当前结算源温度",
@@ -275,6 +427,7 @@ def _format_cycle_intent_table(cycle) -> str | None:
             row.bucket_label.replace("|", "/"),
             row.price.replace("|", "/"),
             row.shares.replace("|", "/"),
+            row.execution_status.replace("|", "/"),
             row.model_probability.replace("|", "/"),
             row.market_probability.replace("|", "/"),
             row.official_temperature.replace("|", "/"),
@@ -294,7 +447,7 @@ def _format_cycle_intent_table(cycle) -> str | None:
         padded = [_pad_display(cell, width) for cell, width in zip(cells, column_widths, strict=True)]
         return "| " + " | ".join(padded) + " |"
 
-    lines = ["本轮下单意图：", _render_separator(), _render_row(headers), _render_separator()]
+    lines = ["本轮下单执行结果：", _render_separator(), _render_row(headers), _render_separator()]
     for table_row in table_rows:
         lines.append(_render_row(table_row))
     lines.append(_render_separator())
@@ -313,6 +466,7 @@ def _format_cycle_intent_telegram_table(cycle) -> str | None:
         "下单温度",
         "下单价格",
         "下单股数",
+        "执行状态",
         "模型预测概率",
         "盘口概率",
         "当前结算源温度",
@@ -327,6 +481,7 @@ def _format_cycle_intent_telegram_table(cycle) -> str | None:
             row.bucket_label.replace("|", "/"),
             row.price.replace("|", "/"),
             row.shares.replace("|", "/"),
+            row.execution_status.replace("|", "/"),
             row.model_probability.replace("|", "/"),
             row.market_probability.replace("|", "/"),
             row.official_temperature.replace("|", "/"),
@@ -346,7 +501,7 @@ def _format_cycle_intent_telegram_table(cycle) -> str | None:
         padded = [_pad_display(cell, width) for cell, width in zip(cells, column_widths, strict=True)]
         return "| " + " | ".join(padded) + " |"
 
-    lines = ["本轮下单意图：", _render_separator(), _render_row(headers), _render_separator()]
+    lines = ["本轮下单执行结果：", _render_separator(), _render_row(headers), _render_separator()]
     for table_row in table_rows:
         lines.append(_render_row(table_row))
     lines.append(_render_separator())
@@ -390,7 +545,11 @@ class TemperaturePaperCycleReport(BaseModel):
     reconciliation_actions: list[str] = Field(default_factory=list)
     reconciliation_mismatch_count: int = 0
     screened_buy_yes_count: int = 0
-    executed_buy_no_count: int = 0
+    approved_buy_no_count: int = 0
+    submitted_entry_count: int = 0
+    filled_entry_count: int = 0
+    submitted_exit_count: int = 0
+    filled_exit_count: int = 0
     top_yes_summaries: list[str] = Field(default_factory=list)
     intent_rows: list[TemperatureIntentLogRow] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -659,28 +818,11 @@ class EnvDrivenTemperaturePaperCycleRunner:
         eligible_event_count: int,
         rejected_event_count: int,
     ) -> TemperaturePaperCycleReport:
-        screened_buy_yes_count = 0
-        executed_buy_no_count = 0
-        top_yes_summaries: list[str] = []
-        intent_rows: list[TemperatureIntentLogRow] = []
-        if session_result is not None:
-            top_yes_candidates: list[tuple[float, str]] = []
-            intent_rows = build_temperature_intent_rows(session_result)
-            for output in session_result.batch_result.outputs:
-                for approved in output.cycle_result.risk_batch.approved:
-                    candidate = approved.envelope.candidate
-                    if candidate.side == "buy_yes":
-                        screened_buy_yes_count += 1
-                        top_yes_candidates.append(
-                            (
-                                float(candidate.ev_net),
-                                f"{approved.envelope.event.display_name} {approved.envelope.bucket.bucket_label} ev={candidate.ev_net:.3f}",
-                            )
-                        )
-                    elif candidate.side == "buy_no":
-                        executed_buy_no_count += 1
-            top_yes_candidates.sort(key=lambda item: item[0], reverse=True)
-            top_yes_summaries = [summary for _ev_net, summary in top_yes_candidates[:3]]
+        execution_summary = (
+            build_temperature_execution_summary(session_result)
+            if session_result is not None
+            else TemperatureExecutionSummary()
+        )
         warnings = [
             warning
             for city_result in city_results
@@ -699,10 +841,14 @@ class EnvDrivenTemperaturePaperCycleRunner:
             rejected_event_count=rejected_event_count,
             session_run_id=session_result.run.run_id if session_result is not None else None,
             city_results=city_results,
-            screened_buy_yes_count=screened_buy_yes_count,
-            executed_buy_no_count=executed_buy_no_count,
-            top_yes_summaries=top_yes_summaries,
-            intent_rows=intent_rows,
+            screened_buy_yes_count=execution_summary.screened_buy_yes_count,
+            approved_buy_no_count=execution_summary.approved_buy_no_count,
+            submitted_entry_count=execution_summary.submitted_entry_count,
+            filled_entry_count=execution_summary.filled_entry_count,
+            submitted_exit_count=execution_summary.submitted_exit_count,
+            filled_exit_count=execution_summary.filled_exit_count,
+            top_yes_summaries=execution_summary.top_yes_summaries,
+            intent_rows=execution_summary.intent_rows,
             warnings=warnings,
         )
 

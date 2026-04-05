@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
+import os
 import threading
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,8 +19,9 @@ from pm_path_arb.app.temperature_paper_daemon import (
     _HOURLY_CYCLE_INTERVAL_SECONDS,
     _build_maintenance_cycle_inputs,
     _local_hour_start,
+    TemperatureExecutionSummary,
     TemperatureIntentLogRow,
-    build_temperature_intent_rows,
+    build_temperature_execution_summary,
     daemon_report_json,
 )
 from pm_path_arb.common.errors import CycleStopRequestedError
@@ -38,6 +40,13 @@ from pm_path_arb.temperature.risk import TemperatureExposureBuilder, Temperature
 
 _USDC_SCALE = Decimal("1000000")
 _TOP_OF_HOUR_FORECAST_GUARD_SECONDS = 60
+
+
+def _resume_requested() -> bool:
+    value = os.environ.get("TEMPERATURE_LIVE_DAEMON_RESUME")
+    if value is None:
+        return False
+    return value.strip().lower() in {"1", "true", "yes"}
 
 
 def _normalize_collateral_balance(payload: dict[str, object], value: object) -> Decimal:
@@ -98,6 +107,12 @@ class TemperatureLiveCycleReport(BaseModel):
     reconciliation_healthy: bool | None = None
     reconciliation_actions: list[str] = Field(default_factory=list)
     reconciliation_mismatch_count: int = 0
+    screened_buy_yes_count: int = 0
+    approved_buy_no_count: int = 0
+    submitted_entry_count: int = 0
+    filled_entry_count: int = 0
+    submitted_exit_count: int = 0
+    filled_exit_count: int = 0
     settlement: SettlementReport | None = None
     intent_rows: list[TemperatureIntentLogRow] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -172,7 +187,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             ),
             step_count=1,
             auto_redeem=context.env_settings.polymarket_automation_auto_redeem_enabled,
-            align_start_to_hour=True,
+            align_start_to_hour=not _resume_requested(),
         )
 
     def _load_next_day_no_anchor_states(self) -> dict[str, TemperatureNextDayNoAnchorState]:
@@ -461,10 +476,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
             for city_result in city_results
             for warning in city_result.warnings
         ]
-        intent_rows = (
-            build_temperature_intent_rows(session_result)
+        execution_summary = (
+            build_temperature_execution_summary(session_result)
             if session_result is not None
-            else []
+            else TemperatureExecutionSummary()
         )
         if settlement is not None:
             warnings.extend(settlement.warnings)
@@ -484,8 +499,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
             reconciliation_healthy=reconciliation_healthy,
             reconciliation_actions=reconciliation_actions,
             reconciliation_mismatch_count=reconciliation_mismatch_count,
+            screened_buy_yes_count=execution_summary.screened_buy_yes_count,
+            approved_buy_no_count=execution_summary.approved_buy_no_count,
+            submitted_entry_count=execution_summary.submitted_entry_count,
+            filled_entry_count=execution_summary.filled_entry_count,
+            submitted_exit_count=execution_summary.submitted_exit_count,
+            filled_exit_count=execution_summary.filled_exit_count,
             settlement=settlement,
-            intent_rows=intent_rows,
+            intent_rows=execution_summary.intent_rows,
             warnings=warnings,
         )
 

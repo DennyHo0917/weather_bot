@@ -15,6 +15,7 @@ fi
 
 readonly RESTART_DELAY_SECONDS="${TEMPERATURE_LIVE_DAEMON_RESTART_DELAY_SECONDS:-5}"
 stop_requested=0
+restart_count=0
 
 handle_stop() {
   stop_requested=1
@@ -26,6 +27,11 @@ cd "$WORKDIR"
 export PYTHONUNBUFFERED=1
 
 while true; do
+  if [[ "$restart_count" -gt 0 ]]; then
+    export TEMPERATURE_LIVE_DAEMON_RESUME=1
+  else
+    export TEMPERATURE_LIVE_DAEMON_RESUME=0
+  fi
   if "$PYTHON_BIN" scripts/run_temperature_live_daemon.py; then
     exit_code=0
   else
@@ -37,5 +43,6 @@ while true; do
     exit 0
   fi
   echo "[$timestamp] temperature live daemon exited with code $exit_code; restarting in ${RESTART_DELAY_SECONDS}s"
+  restart_count=$((restart_count + 1))
   sleep "$RESTART_DELAY_SECONDS"
 done

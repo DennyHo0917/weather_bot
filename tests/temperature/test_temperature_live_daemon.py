@@ -446,6 +446,27 @@ def test_env_driven_temperature_live_cycle_runner_uses_hourly_interval() -> None
     assert automation_service.calls[0]["export_replay_dataset"] is False
 
 
+def test_env_driven_temperature_live_cycle_runner_disables_startup_alignment_on_resume(
+    monkeypatch,
+) -> None:
+    automation_service = _FakeAutomationService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=automation_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    monkeypatch.setenv("TEMPERATURE_LIVE_DAEMON_RESUME", "1")
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+
+    assert runner.config.align_start_to_hour is False
+
+
 def test_env_driven_temperature_live_cycle_runner_logs_account_balances() -> None:
     automation_service = _FakeAutomationService()
     reconciliation_service = _FakeLiveReconciliationService()

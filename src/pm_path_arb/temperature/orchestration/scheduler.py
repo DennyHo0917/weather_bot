@@ -108,8 +108,6 @@ class TemperaturePaperScheduler:
         working_ledger = ledger.model_copy(deep=True) if ledger is not None else PaperExecutionLedger()
         working_exposure = exposure.model_copy(deep=True)
         outputs: list[TemperaturePaperCycleOutput] = []
-        market_registry: dict[str, TemperatureMarketEvent] = {}
-
         ordered_inputs = sorted(
             cycle_inputs,
             key=lambda item: (
@@ -118,8 +116,11 @@ class TemperaturePaperScheduler:
                 item.event.market_event_id,
             ),
         )
+        market_registry: dict[str, TemperatureMarketEvent] = {
+            cycle_input.event.market_event_id: cycle_input.event
+            for cycle_input in ordered_inputs
+        }
         for cycle_input in ordered_inputs:
-            market_registry[cycle_input.event.market_event_id] = cycle_input.event
             pre_cycle_ledger = working_ledger.model_copy(deep=True)
             cycle_result, pricing_snapshot, cycle_summary = self._runtime.run_entry_cycle(
                 run=run,

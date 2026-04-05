@@ -118,8 +118,19 @@ class FileExecutionJournalStore:
         transition: StateTransitionRecord | None = None,
         recorded_at: datetime,
     ) -> OrderJournalRecord:
+        trigger = transition.trigger if transition is not None else "snapshot"
+        from_state = transition.from_state if transition is not None else "unknown"
+        to_state = transition.to_state if transition is not None else order.status.value
         record = OrderJournalRecord(
-            journal_id=f"{order.order_id}:{recorded_at.isoformat()}",
+            journal_id=":".join(
+                [
+                    order.order_id,
+                    recorded_at.isoformat(),
+                    str(trigger),
+                    str(from_state),
+                    str(to_state),
+                ]
+            ),
             order_id=order.order_id,
             token_id=order.token_id,
             side=order.side,

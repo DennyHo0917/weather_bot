@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from pm_path_arb.common.types import Side
+from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.models import (
     DecisionLogRecord,
     FillJournalRecord,
@@ -9,6 +10,7 @@ from pm_path_arb.temperature.models import (
     PortfolioReconciliationSnapshot,
     PositionSizeMismatch,
     TemperatureNextDayNoAnchorState,
+    TemperatureOrder,
 )
 from pm_path_arb.temperature.persistence import (
     FileDecisionLogStore,
@@ -97,6 +99,54 @@ def test_file_execution_journal_store_round_trips_records(tmp_path) -> None:
     assert store.load_order_records() == [order_record]
     assert store.load_fill_records() == [fill_record]
     assert store.load_reconciliation_snapshots() == [reconciliation]
+
+
+def test_file_execution_journal_store_generates_distinct_journal_ids_per_transition(tmp_path) -> None:
+    store = FileExecutionJournalStore(tmp_path / "journals")
+    now = datetime.now(UTC)
+    base_order = TemperatureOrder(
+        order_id="order-1",
+        token_id="token-1",
+        side=Side.BUY,
+        status=TemperatureOrderState.RESTING,
+        candidate_id="cand-1",
+        price=Decimal("0.21"),
+        original_size=Decimal("10"),
+        open_size=Decimal("10"),
+        created_at=now,
+        updated_at=now,
+    )
+
+    submitting_record = store.append_order_transition(
+        order=base_order.model_copy(update={"status": TemperatureOrderState.SUBMITTING}),
+        transition=StateTransitionRecord(
+            entity_type="temperature_order",
+            entity_id="order-1",
+            from_state="planned",
+            to_state="submitting",
+            trigger="submit",
+            ts_utc=now,
+        ),
+        recorded_at=now,
+    )
+    resting_record = store.append_order_transition(
+        order=base_order,
+        transition=StateTransitionRecord(
+            entity_type="temperature_order",
+            entity_id="order-1",
+            from_state="submitting",
+            to_state="resting",
+            trigger="acknowledge_resting",
+            ts_utc=now,
+        ),
+        recorded_at=now,
+    )
+
+    assert submitting_record.journal_id != resting_record.journal_id
+    assert [record.journal_id for record in store.load_order_records()] == [
+        submitting_record.journal_id,
+        resting_record.journal_id,
+    ]
 
 
 def test_file_temperature_run_state_store_round_trips_next_day_anchor_states(tmp_path) -> None:

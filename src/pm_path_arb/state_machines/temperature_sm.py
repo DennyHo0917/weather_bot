@@ -156,6 +156,7 @@ class TemperatureOrderStateMachine(BaseStateMachine):
             TemperatureOrderState.CANCEL_PENDING.value,
         },
         TemperatureOrderState.CANCEL_PENDING.value: {
+            TemperatureOrderState.RESTING.value,
             TemperatureOrderState.CANCELED.value,
         },
         TemperatureOrderState.ERROR_PENDING_RECONCILE.value: {

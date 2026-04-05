@@ -271,8 +271,8 @@ class TemperaturePaperExecutionSimulator:
         if self._fill_model is PaperFillModel.NO_FILL:
             return False
         if order.side is Side.BUY:
-            return bucket.best_bid is not None and order.price >= bucket.best_bid
-        return bucket.best_ask is not None and order.price <= bucket.best_ask
+            return bucket.best_ask is not None and order.price >= bucket.best_ask
+        return bucket.best_bid is not None and order.price <= bucket.best_bid
 
     @staticmethod
     def _append_order_updates(

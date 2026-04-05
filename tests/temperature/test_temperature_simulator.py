@@ -133,7 +133,7 @@ def test_temperature_paper_execution_simulator_fills_entry_and_exit_at_top_of_bo
 
     entry_result = simulator.simulate(
         intents=[_entry_intent("token-1")],
-        buckets_by_token={"token-1": _bucket("token-1")},
+        buckets_by_token={"token-1": _bucket("token-1", best_bid="0.20", best_ask="0.21")},
         fair_values_by_token={"token-1": _fair_value("token-1")},
         distribution_id="dist-1",
         now=now,
@@ -145,7 +145,7 @@ def test_temperature_paper_execution_simulator_fills_entry_and_exit_at_top_of_bo
 
     exit_result = simulator.simulate(
         intents=[_exit_intent("token-1")],
-        buckets_by_token={"token-1": _bucket("token-1", best_bid="0.55", best_ask="0.60")},
+        buckets_by_token={"token-1": _bucket("token-1", best_bid="0.59", best_ask="0.60")},
         fair_values_by_token={"token-1": _fair_value("token-1")},
         distribution_id="dist-2",
         now=now,
@@ -154,6 +154,23 @@ def test_temperature_paper_execution_simulator_fills_entry_and_exit_at_top_of_bo
 
     assert exit_result.intent_results[0].filled is True
     assert exit_result.ledger.positions == {}
+
+
+def test_temperature_paper_execution_simulator_keeps_orders_resting_inside_spread() -> None:
+    simulator = TemperaturePaperExecutionSimulator(fill_model=PaperFillModel.TOP_OF_BOOK)
+    now = datetime.now(UTC)
+
+    entry_result = simulator.simulate(
+        intents=[_entry_intent("token-1")],
+        buckets_by_token={"token-1": _bucket("token-1", best_bid="0.20", best_ask="0.24")},
+        fair_values_by_token={"token-1": _fair_value("token-1")},
+        distribution_id="dist-1",
+        now=now,
+    )
+
+    assert entry_result.intent_results[0].filled is False
+    assert entry_result.ledger.positions == {}
+    assert entry_result.ledger.open_orders["cand-token-1:create"].status is TemperatureOrderState.RESTING
 
 
 def test_temperature_paper_execution_simulator_handles_cancel_intent() -> None:

@@ -13,13 +13,17 @@ from pm_path_arb.app.temperature_paper_daemon import (
     TemperaturePaperDaemonConfig,
     TemperaturePaperDaemonService,
     TemperatureIntentLogRow,
+    _format_cycle_summary,
     _format_cycle_intent_telegram_table,
     _format_next_run_time,
     _should_print_intent,
     _seconds_until_next_hour,
+    build_temperature_execution_summary,
 )
 from pm_path_arb.common.errors import CycleStopRequestedError, IllegalStateTransitionError
+from pm_path_arb.common.types import Side
 from pm_path_arb.config.settings import EnvSettings
+from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
@@ -29,8 +33,25 @@ from pm_path_arb.temperature.config import (
     TemperatureStrategyConfig,
     TemperatureUniverseConfig,
 )
+from pm_path_arb.temperature.execution import (
+    PaperExecutionBatchResult,
+    PaperExecutionIntentResult,
+    PaperExecutionLedger,
+)
+from pm_path_arb.temperature.execution.lifecycle import OrderLifecycleUpdate
+from pm_path_arb.temperature.models import (
+    ExecutionIntent,
+    PricingExplanation,
+    TemperatureBucketMarket,
+    TemperatureOrder,
+)
 from pm_path_arb.temperature.orchestration import TemperaturePaperAutomationResult
-from pm_path_arb.temperature.types import TemperatureRuntimeMode
+from pm_path_arb.temperature.types import (
+    ExecutionIntentAction,
+    TemperatureBucketShape,
+    TemperatureOrderState,
+    TemperatureRuntimeMode,
+)
 
 
 class _FakeRunner:
@@ -102,6 +123,9 @@ class _IntentRunner(_FakeRunner):
         report = super().run_cycle(cycle_number)
         return report.model_copy(
             update={
+                "approved_buy_no_count": 2,
+                "submitted_entry_count": 1,
+                "filled_entry_count": 0,
                 "intent_rows": [
                     TemperatureIntentLogRow(
                         market_name="London 2026-04-03",
@@ -110,6 +134,7 @@ class _IntentRunner(_FakeRunner):
                         bucket_label="18°C",
                         price="0.41",
                         shares="10",
+                        execution_status="已提交",
                     ),
                     TemperatureIntentLogRow(
                         market_name="Shanghai 2026-04-04",
@@ -118,6 +143,7 @@ class _IntentRunner(_FakeRunner):
                         bucket_label="24°C+",
                         price="0.92",
                         shares="10",
+                        execution_status="待对账",
                     ),
                 ]
             }
@@ -330,8 +356,9 @@ def test_temperature_paper_daemon_logs_intent_table() -> None:
 
     daemon.run(max_cycles=1)
 
-    intent_log = next(message for message in logger.messages if "本轮下单意图" in message)
+    intent_log = next(message for message in logger.messages if "本轮下单执行结果" in message)
     assert "市场名称" in intent_log
+    assert "执行状态" in intent_log
     assert "模型预测概率" in intent_log
     assert "盘口概率" in intent_log
     assert "当前结算源温度" in intent_log
@@ -339,8 +366,10 @@ def test_temperature_paper_daemon_logs_intent_table() -> None:
     assert "+----------------" in intent_log
     assert "London 2026-04-03" in intent_log
     assert "买YES" in intent_log
+    assert "已提交" in intent_log
     assert "Shanghai 2026-04-04" in intent_log
     assert "买NO" in intent_log
+    assert "待对账" in intent_log
 
 
 def test_temperature_paper_daemon_keeps_maintenance_cycles_silent() -> None:
@@ -378,6 +407,7 @@ def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:
                 bucket_label="18°C",
                 price="0.41",
                 shares="10",
+                execution_status="已成交",
                 model_probability="73%",
                 market_probability="41%",
                 official_temperature="17°C",
@@ -389,12 +419,166 @@ def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:
     telegram_table = _format_cycle_intent_telegram_table(cycle)
 
     assert telegram_table is not None
-    assert "本轮下单意图：" in telegram_table
+    assert "本轮下单执行结果：" in telegram_table
     assert "市场名称" in telegram_table
     assert "当地时间" in telegram_table
     assert "方向" in telegram_table
+    assert "执行状态" in telegram_table
     assert "模型预测概率" in telegram_table
     assert "买YES" in telegram_table
+    assert "已成交" in telegram_table
+
+
+def test_temperature_paper_daemon_summary_uses_approved_and_real_execution_counts() -> None:
+    cycle = TemperaturePaperCycleReport(
+        cycle_number=3,
+        started_at="2026-04-01T00:00:00+00:00",
+        finished_at="2026-04-01T00:00:01+00:00",
+        step_count=1,
+        discovery_mode="global_scan",
+        configured_city_filter_count=0,
+        global_top_k_buckets=10,
+        resolved_city_count=2,
+        eligible_event_count=4,
+        rejected_event_count=1,
+        screened_buy_yes_count=3,
+        approved_buy_no_count=2,
+        submitted_entry_count=1,
+        filled_entry_count=1,
+        submitted_exit_count=2,
+        filled_exit_count=1,
+        top_yes_summaries=["London 18C ev=0.050"],
+    )
+
+    summary = _format_cycle_summary(cycle)
+
+    assert "YES 筛选 3 条" in summary
+    assert "NO 获批 2 条" in summary
+    assert "入场提交 1 条/成交 1 条" in summary
+    assert "离场提交 2 条/成交 1 条" in summary
+
+
+def test_temperature_paper_daemon_builds_execution_summary_from_execution_results_only() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    bucket = TemperatureBucketMarket(
+        bucket_market_id="bucket-18",
+        token_id="token-18",
+        condition_id="cond-18",
+        raw_label="18C",
+        bucket_label="18C",
+        bucket_shape=TemperatureBucketShape.EXACT,
+        lower_bound_c=Decimal("18"),
+        upper_bound_c=Decimal("18"),
+        best_bid=Decimal("0.20"),
+        best_ask=Decimal("0.24"),
+        tick_size=Decimal("0.01"),
+        min_order_size=Decimal("1"),
+    )
+    fair_value = SimpleNamespace(bucket_probability=Decimal("0.70"))
+    event = SimpleNamespace(
+        display_name="London",
+        target_date=datetime(2026, 4, 3, tzinfo=UTC).date(),
+        timezone="Europe/London",
+    )
+    approved_buy_yes = SimpleNamespace(
+        envelope=SimpleNamespace(
+            candidate=SimpleNamespace(candidate_id="cand-yes", side="buy_yes", ev_net=Decimal("0.09")),
+            event=event,
+            bucket=bucket,
+            fair_value=fair_value,
+        )
+    )
+    approved_buy_no = SimpleNamespace(
+        envelope=SimpleNamespace(
+            candidate=SimpleNamespace(
+                candidate_id="cand-no",
+                side="buy_no",
+                ev_net=Decimal("0.05"),
+                market_price=Decimal("0.21"),
+            ),
+            event=event,
+            bucket=bucket,
+            fair_value=fair_value,
+        )
+    )
+    entry_intent = ExecutionIntent(
+        intent_id="cand-no:create",
+        action=ExecutionIntentAction.CREATE,
+        token_id="token-18",
+        side=Side.BUY,
+        candidate_id="cand-no",
+        price=Decimal("0.79"),
+        size=Decimal("5"),
+        reason="risk_approved_entry",
+        created_at=now,
+    )
+    order = TemperatureOrder(
+        order_id="cand-no:create",
+        token_id="token-18",
+        side=Side.BUY,
+        status=TemperatureOrderState.RESTING,
+        candidate_id="cand-no",
+        price=Decimal("0.79"),
+        original_size=Decimal("5"),
+        open_size=Decimal("5"),
+        created_at=now,
+        updated_at=now,
+    )
+    transitions = [
+        OrderLifecycleUpdate(
+            order=order,
+            transitions=[
+                StateTransitionRecord(
+                    entity_type="temperature_order",
+                    entity_id="cand-no:create",
+                    from_state="submitting",
+                    to_state="resting",
+                    trigger="acknowledge_resting",
+                    ts_utc=now,
+                )
+            ],
+        )
+    ]
+    output_with_execution = SimpleNamespace(
+        cycle_result=SimpleNamespace(risk_batch=SimpleNamespace(approved=[approved_buy_yes, approved_buy_no])),
+        execution_result=PaperExecutionBatchResult(
+            ledger=PaperExecutionLedger(),
+            intent_results=[
+                PaperExecutionIntentResult(
+                    intent=entry_intent,
+                    order=order,
+                    order_transitions=transitions,
+                    filled=False,
+                )
+            ],
+        ),
+        cycle_input=SimpleNamespace(
+            forecast_snapshot=SimpleNamespace(official_observation=None, official_forecast=None),
+            distribution=SimpleNamespace(probabilities_by_temp_c={18: Decimal("1")}),
+        ),
+    )
+    output_without_execution = SimpleNamespace(
+        cycle_result=SimpleNamespace(risk_batch=SimpleNamespace(approved=[approved_buy_no])),
+        execution_result=None,
+        cycle_input=SimpleNamespace(
+            forecast_snapshot=SimpleNamespace(official_observation=None, official_forecast=None),
+            distribution=SimpleNamespace(probabilities_by_temp_c={18: Decimal("1")}),
+        ),
+    )
+    session_result = SimpleNamespace(
+        batch_result=SimpleNamespace(outputs=[output_with_execution, output_without_execution])
+    )
+
+    summary = build_temperature_execution_summary(session_result)
+
+    assert summary.screened_buy_yes_count == 1
+    assert summary.approved_buy_no_count == 2
+    assert summary.submitted_entry_count == 1
+    assert summary.filled_entry_count == 0
+    assert summary.submitted_exit_count == 0
+    assert len(summary.intent_rows) == 1
+    assert summary.intent_rows[0].market_name == "London 2026-04-03"
+    assert summary.intent_rows[0].execution_status == "已提交"
 
 
 def test_temperature_paper_daemon_only_prints_intents_at_or_above_55_percent() -> None:

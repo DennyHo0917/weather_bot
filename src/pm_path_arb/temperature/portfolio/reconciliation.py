@@ -20,6 +20,7 @@ from pm_path_arb.temperature.types import PositionState, TemperatureOrderState
 _STABLE_OPEN_ORDER_STATES = {
     TemperatureOrderState.RESTING,
     TemperatureOrderState.PARTIAL_FILL,
+    TemperatureOrderState.CANCEL_PENDING,
     TemperatureOrderState.ERROR_PENDING_RECONCILE,
 }
 _ACTIVE_POSITION_STATES = {
