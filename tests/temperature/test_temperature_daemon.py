@@ -161,6 +161,28 @@ class _MaintenanceRunner(_IntentRunner):
         )
 
 
+class _MaintenanceThenGlobalRunner(_IntentRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self._calls = 0
+
+    def stop_reason(self) -> str | None:
+        return "test_stop" if self._calls >= 2 else None
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        self._calls += 1
+        report = super().run_cycle(cycle_number)
+        if self._calls == 1:
+            return report.model_copy(
+                update={
+                    "discovery_mode": "t1_maintenance",
+                    "resolved_city_count": 0,
+                    "eligible_event_count": 12,
+                }
+            )
+        return report
+
+
 class _AlwaysFailRunner(_FakeRunner):
     def __init__(self) -> None:
         super().__init__()
@@ -458,6 +480,26 @@ def test_temperature_paper_daemon_summary_uses_approved_and_real_execution_count
     assert "离场提交 2 条/成交 1 条" in summary
 
 
+def test_temperature_paper_daemon_summary_can_override_visible_cycle_number() -> None:
+    cycle = TemperaturePaperCycleReport(
+        cycle_number=10,
+        started_at="2026-04-01T00:00:00+00:00",
+        finished_at="2026-04-01T00:00:01+00:00",
+        step_count=1,
+        discovery_mode="global_scan",
+        configured_city_filter_count=0,
+        global_top_k_buckets=10,
+        resolved_city_count=2,
+        eligible_event_count=4,
+        rejected_event_count=1,
+        warnings=[],
+    )
+
+    summary = _format_cycle_summary(cycle, display_cycle_number=1)
+
+    assert summary.startswith("第 1 轮完成：")
+
+
 def test_temperature_paper_daemon_builds_execution_summary_from_execution_results_only() -> None:
     now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
     bucket = TemperatureBucketMarket(
@@ -606,6 +648,25 @@ def test_temperature_paper_daemon_logs_next_run_time(monkeypatch) -> None:
 
     assert any("下次运行时间 19:00:00" in message for message in logger.messages)
     assert stop_event.waits[:1] == [65]
+
+
+def test_temperature_paper_daemon_numbers_surface_messages_by_global_scan_only() -> None:
+    logger = _FakeLogger()
+    telegram = _FakeTelegramNotifier()
+    stop_event = _FakeStopEvent()
+    daemon = TemperaturePaperDaemonService(
+        cycle_runner=_MaintenanceThenGlobalRunner(),
+        logger=logger,
+        stop_event=stop_event,
+        telegram_notifier=telegram,
+    )
+
+    report = daemon.run(max_cycles=2)
+
+    assert report.stop_reason == "max_cycles_reached"
+    assert len(telegram.calls) == 1
+    assert telegram.calls[0][0].startswith("第 1 轮完成：")
+    assert any("第 1 轮完成：" in message for message in logger.messages)
 
 
 def test_temperature_paper_daemon_suppresses_next_run_log_for_background_maintenance(monkeypatch) -> None:

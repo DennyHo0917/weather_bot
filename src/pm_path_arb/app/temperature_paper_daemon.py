@@ -381,7 +381,11 @@ def build_temperature_intent_rows(
     return build_temperature_execution_summary(session_result).intent_rows
 
 
-def _format_cycle_summary(cycle: "TemperaturePaperCycleReport") -> str:
+def _format_cycle_summary(
+    cycle: "TemperaturePaperCycleReport",
+    *,
+    display_cycle_number: int | None = None,
+) -> str:
     screened_buy_yes_count = int(getattr(cycle, "screened_buy_yes_count", 0) or 0)
     approved_buy_no_count = int(getattr(cycle, "approved_buy_no_count", 0) or 0)
     submitted_entry_count = int(getattr(cycle, "submitted_entry_count", 0) or 0)
@@ -390,8 +394,11 @@ def _format_cycle_summary(cycle: "TemperaturePaperCycleReport") -> str:
     filled_exit_count = int(getattr(cycle, "filled_exit_count", 0) or 0)
     top_yes_summaries = list(getattr(cycle, "top_yes_summaries", []) or [])
     top_yes = "；".join(top_yes_summaries) if top_yes_summaries else "无"
+    visible_cycle_number = (
+        cycle.cycle_number if display_cycle_number is None else display_cycle_number
+    )
     return (
-        f"第 {cycle.cycle_number} 轮完成："
+        f"第 {visible_cycle_number} 轮完成："
         f"解析城市 {cycle.resolved_city_count} 个，"
         f"可交易事件 {cycle.eligible_event_count} 个，"
         f"YES 筛选 {screened_buy_yes_count} 条，"
@@ -978,6 +985,13 @@ class TemperaturePaperDaemonService:
                 cycles.append(cycle_report)
                 consecutive_failures = 0
                 override_wait_seconds = None
+                surfaced_cycle_number = sum(
+                    1 for completed_cycle in cycles if self._should_surface_cycle(completed_cycle)
+                )
+                surface_summary = _format_cycle_summary(
+                    cycle_report,
+                    display_cycle_number=surfaced_cycle_number,
+                )
                 if self._logger is not None and self._should_surface_cycle(cycle_report):
                     self._logger.info(
                         "%s temperature paper daemon %s",
@@ -985,7 +999,7 @@ class TemperaturePaperDaemonService:
                             run_id=str(system_run.run_id),
                             discovery_mode=cycle_report.discovery_mode,
                         ),
-                        _format_cycle_summary(cycle_report),
+                        surface_summary,
                     )
                     intent_table = _format_cycle_intent_table(cycle_report)
                     if intent_table is not None:
@@ -996,7 +1010,7 @@ class TemperaturePaperDaemonService:
                 if self._telegram_notifier is not None and self._should_surface_cycle(cycle_report):
                     try:
                         self._telegram_notifier.send_cycle_update(
-                            summary=_format_cycle_summary(cycle_report),
+                            summary=surface_summary,
                             table=telegram_intent_table,
                         )
                     except Exception as exc:  # pragma: no cover - network dependent
