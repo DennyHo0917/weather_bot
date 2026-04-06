@@ -39,6 +39,10 @@
 - `scripts/run_temperature_live_daemon.py`
   - 新温度引擎的持续 live 入口
   - 当前轮询周期默认仍跟 `POLYMARKET_TEMPERATURE_T1_SECONDS` 对齐
+- `scripts/manage_temperature_live_tmux.sh`
+  - 温度 live daemon 的 tmux 管理入口：`start|stop|restart|status|attach`
+  - `start` 会在 tmux pane 的交互 shell 中直接运行 `scripts/run_temperature_live_daemon.py`
+  - 在 tmux 内按 `Ctrl+C` 停止 daemon 后，会回到 shell 提示符，仍可继续输入命令
 - `scripts/run_temperature_tuning.py`
   - replay / backtest 调参与校准表建议入口
   - 会读取 `POLYMARKET_TEMPERATURE_REPLAY_DATASET_DIR` 下的数据集并输出排序后的参数评估

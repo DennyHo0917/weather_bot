@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly SESSION_NAME="0"
-readonly WINDOW_NAME="0"
-readonly WORKDIR="/trade/newbot"
-readonly TMUX_BIN="/usr/bin/tmux"
-if [[ -x "$WORKDIR/.venv/bin/python" ]]; then
+readonly SESSION_NAME="${TEMPERATURE_LIVE_TMUX_SESSION_NAME:-0}"
+readonly WINDOW_NAME="${TEMPERATURE_LIVE_TMUX_WINDOW_NAME:-0}"
+readonly WORKDIR="${TEMPERATURE_LIVE_TMUX_WORKDIR:-/trade/newbot}"
+if [[ -n "${TEMPERATURE_LIVE_TMUX_BIN:-}" ]]; then
+  readonly TMUX_BIN="$TEMPERATURE_LIVE_TMUX_BIN"
+else
+  readonly TMUX_BIN="/usr/bin/tmux"
+fi
+if [[ -n "${TEMPERATURE_LIVE_DAEMON_PYTHON_BIN:-}" ]]; then
+  readonly PYTHON_BIN="$TEMPERATURE_LIVE_DAEMON_PYTHON_BIN"
+elif [[ -x "$WORKDIR/.venv/bin/python" ]]; then
   readonly PYTHON_BIN="$WORKDIR/.venv/bin/python"
 else
   readonly PYTHON_BIN="$(command -v python)"
 fi
-readonly START_CMD="export PYTHONUNBUFFERED=1; exec bash scripts/run_temperature_live_daemon_tmux_loop.sh"
+printf -v START_CMD 'export PYTHONUNBUFFERED=1; %q scripts/run_temperature_live_daemon.py' "$PYTHON_BIN"
+readonly START_CMD
 
 has_session() {
   "$TMUX_BIN" has-session -t "$SESSION_NAME" 2>/dev/null
