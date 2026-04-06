@@ -36,6 +36,7 @@ _STATION_ALIGNED_MODES = {
     "station_coordinates_aligned",
     "official_station_aligned",
 }
+_SAME_DAY_BAND_NO_REASON = "same_day_prediction_outside_range_no"
 _NEXT_DAY_BAND_NO_REASON = "next_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 
@@ -73,9 +74,11 @@ def _is_same_local_day(*, event: TemperatureMarketEvent, now: datetime) -> bool:
     return now.astimezone(ZoneInfo(event.timezone)).date() == event.target_date
 
 
-def _is_next_day_band_no_candidate(candidate: TradeCandidate) -> bool:
-    return candidate.side == "buy_no" and candidate.decision_reason == _NEXT_DAY_BAND_NO_REASON
-
+def _is_ordinary_band_no_candidate(candidate: TradeCandidate) -> bool:
+    return candidate.side == "buy_no" and candidate.decision_reason in {
+        _SAME_DAY_BAND_NO_REASON,
+        _NEXT_DAY_BAND_NO_REASON,
+    }
 
 def _is_same_day_breakout_no_candidate(candidate: TradeCandidate) -> bool:
     return candidate.side == "buy_no" and candidate.decision_reason == _SAME_DAY_BREAKOUT_NO_REASON
@@ -90,7 +93,7 @@ def _buy_no_size_limit(
 ) -> Decimal | None:
     if candidate.side != "buy_no" or configured_order_shares is None:
         return None
-    if _is_next_day_band_no_candidate(candidate):
+    if _is_ordinary_band_no_candidate(candidate):
         return configured_order_shares
     if not _is_same_day_breakout_no_candidate(candidate):
         return configured_order_shares
@@ -384,7 +387,7 @@ class TemperatureRiskPolicyService:
             )
         if (
             exposure.event_bucket_count(event.market_event_id) >= risk.max_buckets_per_event
-            and not _is_next_day_band_no_candidate(candidate)
+            and not _is_ordinary_band_no_candidate(candidate)
         ):
             return RiskDecision(
                 candidate_id=candidate.candidate_id,

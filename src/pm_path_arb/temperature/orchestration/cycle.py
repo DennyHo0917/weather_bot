@@ -48,6 +48,9 @@ _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_MIN_PROFIT = Decimal("0.05")
 _NEXT_DAY_NO_BAND_RADIUS_C = 2
 _NEXT_DAY_NO_BAND_RADIUS_F = 3
+_SAME_DAY_NO_FORECAST_START_HOUR = 1
+_SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
+_NEXT_DAY_NO_BAND_REASON = "next_day_prediction_outside_range_no"
 
 
 def _rank_scores(
@@ -72,8 +75,21 @@ def _is_next_local_day(*, event: TemperatureMarketEvent, now: datetime) -> bool:
     return (event.target_date - local_today).days == 1
 
 
+def _is_same_local_day(*, event: TemperatureMarketEvent, now: datetime) -> bool:
+    return now.astimezone(ZoneInfo(event.timezone)).date() == event.target_date
+
+
 def _to_fahrenheit(value_c: Decimal) -> Decimal:
     return (value_c * Decimal("9") / Decimal("5")) + Decimal("32")
+
+
+def _same_day_buy_no_forecast_window_open(
+    *,
+    event: TemperatureMarketEvent,
+    now: datetime,
+) -> bool:
+    local_now = now.astimezone(ZoneInfo(event.timezone))
+    return local_now.hour >= _SAME_DAY_NO_FORECAST_START_HOUR
 
 
 def _predicted_high_bucket(
@@ -443,19 +459,21 @@ def _build_buy_no_candidate(
     return envelope, score
 
 
-def _build_next_day_no_band_candidates(
+def _build_predicted_no_band_candidates(
     *,
     event: TemperatureMarketEvent,
     forecast_snapshot: ForecastSnapshot,
     forecast_snapshot_id: str,
     created_at: datetime,
-    execution: TemperatureExecutionConfig,
-    now: datetime,
     predicted_bucket: int | None,
+    decision_reason: str,
+    pricing_suffix: str,
+    candidate_suffix: str,
+    score_suffix: str,
+    formula_version: str,
+    execution: TemperatureExecutionConfig,
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
-        return [], [], []
-    if not _is_next_local_day(event=event, now=now):
         return [], [], []
     if predicted_bucket is None:
         return [], [], []
@@ -502,7 +520,7 @@ def _build_next_day_no_band_candidates(
             Decimal(execution.exit_buffer_ticks) * no_bucket.tick_size
         )
         fair_value = BucketFairValue(
-            pricing_id=f"{forecast_snapshot_id}:{no_bucket.token_id}:next_day_no_band",
+            pricing_id=f"{forecast_snapshot_id}:{no_bucket.token_id}:{pricing_suffix}",
             token_id=no_bucket.token_id,
             bucket_probability=Decimal("1"),
             fair_value=Decimal("1"),
@@ -510,20 +528,20 @@ def _build_next_day_no_band_candidates(
             exit_price_target=max(Decimal("0"), target_exit),
             ev_net_entry=profit_room,
             ev_net_exit=Decimal("1"),
-                explanation={
-                    "provider_ids": [],
-                    "fee_cost": Decimal("0"),
-                    "fill_penalty": Decimal("0"),
-                    "stale_penalty": Decimal("0"),
-                    "formula_version": "buy_no_next_day_band_v1",
-                    "entry_price_assumption": no_bucket.best_ask,
-                    "exit_price_assumption": _BUY_NO_EXIT_PRICE,
-                },
-            )
+            explanation={
+                "provider_ids": [],
+                "fee_cost": Decimal("0"),
+                "fill_penalty": Decimal("0"),
+                "stale_penalty": Decimal("0"),
+                "formula_version": formula_version,
+                "entry_price_assumption": no_bucket.best_ask,
+                "exit_price_assumption": _BUY_NO_EXIT_PRICE,
+            },
+        )
         fair_values.append(fair_value)
 
         candidate = TradeCandidate(
-            candidate_id=f"{event.market_event_id}:{no_bucket.token_id}:next-day-no",
+            candidate_id=f"{event.market_event_id}:{no_bucket.token_id}:{candidate_suffix}",
             city_key=event.city_key,
             target_date=event.target_date,
             token_id=no_bucket.token_id,
@@ -534,7 +552,7 @@ def _build_next_day_no_band_candidates(
             ev_net=profit_room,
             forecast_snapshot_id=forecast_snapshot_id,
             state=CandidateState.PRICED,
-            decision_reason="next_day_prediction_outside_range_no",
+            decision_reason=decision_reason,
         )
         envelope = CandidateEnvelope(
             candidate=candidate,
@@ -548,12 +566,12 @@ def _build_next_day_no_band_candidates(
         envelopes.append(envelope)
         scores.append(
             ScoredTemperatureOpportunity(
-                score_id=f"score:{event.market_event_id}:{no_bucket.token_id}:next-day-no",
+                score_id=f"score:{event.market_event_id}:{no_bucket.token_id}:{score_suffix}",
                 market_event_id=event.market_event_id,
                 city_key=event.city_key,
                 target_date=event.target_date,
                 token_id=no_bucket.token_id,
-                estimate_id=f"{forecast_snapshot_id}:next-day-no",
+                estimate_id=f"{forecast_snapshot_id}:{score_suffix}",
                 pricing_id=fair_value.pricing_id,
                 bucket_probability=Decimal("1"),
                 entry_ev_net=profit_room,
@@ -566,6 +584,70 @@ def _build_next_day_no_band_candidates(
             )
         )
     return fair_values, envelopes, _rank_scores(scores)
+
+
+def _build_same_day_no_band_candidates(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    forecast_snapshot_id: str,
+    created_at: datetime,
+    execution: TemperatureExecutionConfig,
+    now: datetime,
+) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
+    if not execution.buy_no:
+        return [], [], []
+    if not _is_same_local_day(event=event, now=now):
+        return [], [], []
+    if not _same_day_buy_no_forecast_window_open(event=event, now=now):
+        return [], [], []
+
+    predicted_bucket = _official_predicted_high_bucket(
+        forecast_snapshot,
+        unit=_market_reference_unit(event),
+    )
+    return _build_predicted_no_band_candidates(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        forecast_snapshot_id=forecast_snapshot_id,
+        created_at=created_at,
+        predicted_bucket=predicted_bucket,
+        decision_reason=_SAME_DAY_NO_BAND_REASON,
+        pricing_suffix="same_day_no_band",
+        candidate_suffix="same-day-no",
+        score_suffix="same-day-no",
+        formula_version="buy_no_same_day_band_v1",
+        execution=execution,
+    )
+
+
+def _build_next_day_no_band_candidates(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    forecast_snapshot_id: str,
+    created_at: datetime,
+    execution: TemperatureExecutionConfig,
+    now: datetime,
+    predicted_bucket: int | None,
+) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
+    if not execution.buy_no:
+        return [], [], []
+    if not _is_next_local_day(event=event, now=now):
+        return [], [], []
+    return _build_predicted_no_band_candidates(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        forecast_snapshot_id=forecast_snapshot_id,
+        created_at=created_at,
+        predicted_bucket=predicted_bucket,
+        decision_reason=_NEXT_DAY_NO_BAND_REASON,
+        pricing_suffix="next_day_no_band",
+        candidate_suffix="next-day-no",
+        score_suffix="next-day-no",
+        formula_version="buy_no_next_day_band_v1",
+        execution=execution,
+    )
 
 
 def _build_invalidated_no_fair_values(
@@ -595,7 +677,8 @@ def _build_invalidated_no_fair_values(
         no_bucket = bucket.as_no_bucket()
         if no_bucket is None or no_bucket.best_ask is None:
             continue
-        profit_room = _BUY_NO_EXIT_PRICE - no_bucket.best_ask
+        breakout_entry_price = no_bucket.best_ask + no_bucket.tick_size
+        profit_room = _BUY_NO_EXIT_PRICE - breakout_entry_price
         if profit_room < _BUY_NO_MIN_PROFIT:
             continue
         target_exit = _BUY_NO_EXIT_PRICE - (
@@ -607,7 +690,7 @@ def _build_invalidated_no_fair_values(
                 token_id=no_bucket.token_id,
                 bucket_probability=Decimal("1"),
                 fair_value=Decimal("1"),
-                entry_price_target=no_bucket.best_ask,
+                entry_price_target=breakout_entry_price,
                 exit_price_target=max(Decimal("0"), target_exit),
                 ev_net_entry=profit_room,
                 ev_net_exit=Decimal("1"),
@@ -617,7 +700,7 @@ def _build_invalidated_no_fair_values(
                     "fill_penalty": Decimal("0"),
                     "stale_penalty": Decimal("0"),
                     "formula_version": "buy_no_breakout_v1",
-                    "entry_price_assumption": no_bucket.best_ask,
+                    "entry_price_assumption": breakout_entry_price,
                     "exit_price_assumption": _BUY_NO_EXIT_PRICE,
                 },
             )
@@ -754,6 +837,20 @@ class TemperatureEntryCycleService:
         )
         if invalidated_no_fair_values:
             fair_values.extend(invalidated_no_fair_values)
+        same_day_no_fair_values, same_day_no_envelopes, same_day_no_scores = (
+            _build_same_day_no_band_candidates(
+                event=event,
+                forecast_snapshot=forecast_snapshot,
+                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                created_at=now,
+                execution=execution,
+                now=now,
+            )
+            if allow_buy_no
+            else ([], [], [])
+        )
+        if same_day_no_fair_values:
+            fair_values.extend(same_day_no_fair_values)
         next_day_no_fair_values, next_day_no_envelopes, next_day_no_scores = (
             _build_next_day_no_band_candidates(
                 event=event,
@@ -785,14 +882,31 @@ class TemperatureEntryCycleService:
             else None
         )
         additional_candidates: list[CandidateEnvelope] = []
+        if same_day_no_envelopes:
+            scored_opportunities.extend(same_day_no_scores)
+        if next_day_no_envelopes:
+            scored_opportunities.extend(next_day_no_scores)
         if buy_no_result is not None:
             buy_no_envelope, buy_no_score = buy_no_result
-            scored_opportunities.append(buy_no_score)
+            overlapping_same_day = [
+                envelope
+                for envelope in same_day_no_envelopes
+                if envelope.candidate.token_id == buy_no_envelope.candidate.token_id
+            ]
+            non_overlapping_same_day = [
+                envelope
+                for envelope in same_day_no_envelopes
+                if envelope.candidate.token_id != buy_no_envelope.candidate.token_id
+            ]
+            additional_candidates.extend(overlapping_same_day)
             additional_candidates.append(buy_no_envelope)
+            additional_candidates.extend(non_overlapping_same_day)
+            scored_opportunities.append(buy_no_score)
+        elif same_day_no_envelopes:
+            additional_candidates.extend(same_day_no_envelopes)
         if next_day_no_envelopes:
             additional_candidates.extend(next_day_no_envelopes)
-            scored_opportunities.extend(next_day_no_scores)
-        if buy_no_result is not None or next_day_no_envelopes:
+        if buy_no_result is not None or same_day_no_envelopes or next_day_no_envelopes:
             scored_opportunities = _rank_scores(scored_opportunities)
         candidate_envelopes = self._candidate_selector.build_candidates(
             event=event,

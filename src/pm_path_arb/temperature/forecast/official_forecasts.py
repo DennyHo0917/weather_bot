@@ -15,6 +15,7 @@ from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
 _WUNDERGROUND_HOSTS = {"wunderground.com"}
 _WEATHER_GOV_HOSTS = {"weather.gov", "noaa.gov"}
 _WEATHER_GOV_HK_HOSTS = {"weather.gov.hk"}
+_SAME_DAY_FORECAST_START_HOUR = 1
 
 
 def _fahrenheit_to_celsius(value_f: Decimal) -> Decimal:
@@ -45,8 +46,14 @@ class TemperatureOfficialForecastService:
         resolution_source = request.resolution_source
         if resolution_source is None:
             return None
-        local_today = built_at.astimezone(ZoneInfo(request.timezone)).date()
-        if request.target_date <= local_today:
+        local_now = built_at.astimezone(ZoneInfo(request.timezone))
+        local_today = local_now.date()
+        if request.target_date < local_today:
+            return None
+        if (
+            request.target_date == local_today
+            and local_now.hour < _SAME_DAY_FORECAST_START_HOUR
+        ):
             return None
         hostname = str(resolution_source.source_name or "").casefold()
         if hostname in _WUNDERGROUND_HOSTS:

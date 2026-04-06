@@ -299,3 +299,41 @@ def test_top_k_selection_service_keeps_forced_same_day_breakout_buy_no_tokens() 
     ]
     assert filtered_inputs[0].allowed_token_ids == ("token-london",)
     assert filtered_inputs[1].allowed_token_ids == ("no-token-madrid-16c",)
+
+
+def test_top_k_selection_service_keeps_forced_same_day_band_buy_no_tokens() -> None:
+    london = _event("event-london", "london", "token-london")
+    madrid = _event("event-madrid", "madrid", "token-madrid")
+    service = TemperatureTopKSelectionService(
+        preview_cycle_service=_FakePreviewCycleService(
+            {
+                london.market_event_id: _preview(london, final_score="0.09"),
+                madrid.market_event_id: _preview_with_forced_buy_no(
+                    madrid,
+                    token_id="no-token-madrid-19c",
+                    decision_reason="same_day_prediction_outside_range_no",
+                ),
+            }
+        )
+    )
+
+    filtered_inputs, selected_scores = service.filter_cycle_inputs(
+        cycle_inputs=[_cycle_input(london), _cycle_input(madrid)],
+        top_k=1,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        alpha=None,
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=datetime.now(UTC),
+    )
+
+    assert [score.token_id for score in selected_scores] == ["token-london"]
+    assert [cycle_input.event.market_event_id for cycle_input in filtered_inputs] == [
+        "event-london",
+        "event-madrid",
+    ]
+    assert filtered_inputs[0].allowed_token_ids == ("token-london",)
+    assert filtered_inputs[1].allowed_token_ids == ("no-token-madrid-19c",)

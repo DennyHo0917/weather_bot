@@ -18,6 +18,11 @@ _BUY_NO_NEXT_DAY_REASON = "buy_no_next_day_band_entry"
 _EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
 _EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
 _PASSIVE_EXIT_THRESHOLD_QUOTE = Decimal("0.99")
+_ORDINARY_BUY_NO_DECISION_REASONS = {
+    "same_day_prediction_outside_range_no",
+    "next_day_prediction_outside_range_no",
+}
+_BREAKOUT_BUY_NO_DECISION_REASON = "official_new_high_invalidated_lower_exact_bucket"
 
 
 def _floor_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
@@ -135,11 +140,20 @@ class TemperatureExecutionPlanner:
             )
 
         if candidate.side == "buy_no":
-            entry_quote = bucket.best_ask
+            is_breakout_buy_no = candidate.decision_reason == _BREAKOUT_BUY_NO_DECISION_REASON
+            entry_quote = (
+                None
+                if bucket.best_ask is None
+                else (
+                    bucket.best_ask + bucket.tick_size
+                    if is_breakout_buy_no
+                    else bucket.best_ask
+                )
+            )
             size = approved.decision.proposed_size or Decimal("0")
             intent_reason = (
                 _BUY_NO_NEXT_DAY_REASON
-                if candidate.decision_reason == "next_day_prediction_outside_range_no"
+                if candidate.decision_reason in _ORDINARY_BUY_NO_DECISION_REASONS
                 else _BUY_NO_SAME_DAY_REASON
             )
             if entry_quote is None or entry_quote <= 0 or entry_quote >= 1:

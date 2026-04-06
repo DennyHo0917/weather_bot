@@ -16,6 +16,7 @@ from pm_path_arb.temperature.orchestration.scheduler import TemperaturePaperCycl
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
 
 _FORCED_BUY_NO_DECISION_REASONS = {
+    "same_day_prediction_outside_range_no",
     "next_day_prediction_outside_range_no",
     "official_new_high_invalidated_lower_exact_bucket",
 }

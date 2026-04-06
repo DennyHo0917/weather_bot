@@ -234,6 +234,19 @@ def _approved_next_day_buy_no_candidate() -> RiskApprovedCandidate:
     return RiskApprovedCandidate(envelope=envelope, decision=decision)
 
 
+def _approved_same_day_buy_no_candidate() -> RiskApprovedCandidate:
+    approved = _approved_buy_no_candidate()
+    candidate = approved.envelope.candidate.model_copy(
+        update={
+            "candidate_id": "cand-same-day-buy-no",
+            "decision_reason": "same_day_prediction_outside_range_no",
+        }
+    )
+    envelope = approved.envelope.model_copy(update={"candidate": candidate})
+    decision = approved.decision.model_copy(update={"candidate_id": candidate.candidate_id})
+    return RiskApprovedCandidate(envelope=envelope, decision=decision)
+
+
 def _resting_order(
     *,
     created_at: datetime,
@@ -286,7 +299,7 @@ def test_build_entry_intent_crosses_no_ask_for_buy_no_breakout() -> None:
 
     assert intent.action is ExecutionIntentAction.CREATE
     assert intent.token_id == "no-token-15"
-    assert intent.price == Decimal("0.32")
+    assert intent.price == Decimal("0.33")
     assert intent.side is Side.BUY
     assert intent.maker_only is False
     assert intent.reason == "buy_no_same_day_breakout_entry"
@@ -307,6 +320,22 @@ def test_build_entry_intent_uses_distinct_reason_for_next_day_buy_no() -> None:
     assert intent.price == Decimal("0.32")
     assert intent.side is Side.BUY
     assert intent.maker_only is False
+    assert intent.reason == "buy_no_next_day_band_entry"
+
+
+def test_build_entry_intent_uses_ordinary_reason_for_same_day_buy_no() -> None:
+    planner = TemperatureExecutionPlanner()
+    approved = _approved_same_day_buy_no_candidate()
+
+    intent = planner.build_entry_intent(
+        approved=approved,
+        execution=TemperatureExecutionConfig(buy_no=True),
+        now=datetime.now(UTC),
+    )
+
+    assert intent.action is ExecutionIntentAction.CREATE
+    assert intent.token_id == "no-token-15"
+    assert intent.price == Decimal("0.32")
     assert intent.reason == "buy_no_next_day_band_entry"
 
 
