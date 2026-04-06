@@ -161,3 +161,27 @@ def test_temperature_forecast_cycle_builder_uses_alignment_service_coordinates()
     assert provider.last_request.longitude == -0.4619
     assert provider.last_request.contract_alignment_mode == "station_name_aligned"
     assert provider.last_request.alignment_metadata["alignment_source"] == "test_double"
+
+
+def test_temperature_forecast_cycle_builder_skips_primary_ensemble_when_buy_yes_disabled() -> None:
+    provider = StaticOpenMeteoProvider()
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([provider])
+    )
+    builder = TemperatureForecastCycleBuilder(forecast_service=service)
+
+    cycle_input = builder.build_cycle_input(
+        event=_event(),
+        city=_city(),
+        forecast=TemperatureForecastConfig(
+            providers=["open_meteo", "noaa_gfs", "icon"],
+            min_quorum=3,
+        ),
+        now=datetime.now(UTC),
+        require_primary_ensemble=False,
+    )
+
+    assert provider.last_request is None
+    assert cycle_input.forecast_snapshot.providers[0].provider_id == "official_only"
+    assert cycle_input.forecast_snapshot.freshness_ok is True
+    assert cycle_input.forecast_snapshot.provider_disagreement_score == Decimal("0")

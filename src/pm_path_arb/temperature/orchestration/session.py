@@ -227,6 +227,7 @@ class TemperaturePaperSessionService:
                             forecast=strategy_config.forecast,
                             now=step_at,
                             remaining_t1_cycles_by_event=step_remaining_cycles,
+                            require_primary_ensemble=strategy_config.execution.buy_yes,
                         )
                     ],
                 )

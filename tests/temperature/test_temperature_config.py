@@ -20,7 +20,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     config = load_temperature_strategy_config(env_settings=settings)
 
     assert config.universe.target_cities == ["Shanghai", "London"]
-    assert config.universe.global_top_k_buckets == 10
+    assert config.universe.global_top_k_buckets == 20
     assert config.universe.max_days_ahead == 0
     assert config.universe.local_start_time == time(hour=7)
     assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]

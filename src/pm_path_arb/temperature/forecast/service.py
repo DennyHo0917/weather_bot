@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.config import TemperatureForecastConfig
@@ -9,8 +10,12 @@ from pm_path_arb.temperature.forecast.ensemble import EnsembleBuildResult, Tempe
 from pm_path_arb.temperature.forecast.official_forecasts import TemperatureOfficialForecastService
 from pm_path_arb.temperature.forecast.observations import TemperatureOfficialObservationService
 from pm_path_arb.temperature.forecast.registry import ForecastProviderRegistry
-from pm_path_arb.temperature.models.forecasts import ProviderForecast
-from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderStatus
+from pm_path_arb.temperature.models.forecasts import (
+    ForecastSnapshot,
+    ProviderForecast,
+    TemperatureDistribution,
+)
+from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
 
 class TemperatureForecastPipelineService:
@@ -35,6 +40,7 @@ class TemperatureForecastPipelineService:
         request: ForecastRequest,
         config: TemperatureForecastConfig,
         built_at: datetime | None = None,
+        require_primary_ensemble: bool = True,
     ) -> EnsembleBuildResult:
         fetched_at = built_at or datetime.now(UTC)
         official_observation = self._observation_service.fetch(
@@ -45,6 +51,13 @@ class TemperatureForecastPipelineService:
             request=request,
             built_at=fetched_at,
         )
+        if not require_primary_ensemble:
+            return self._build_official_only_result(
+                request=request,
+                built_at=fetched_at,
+                official_observation=official_observation,
+                official_forecast=official_forecast,
+            )
         forecasts: list[ProviderForecast] = []
         for provider in self._registry.require(config.providers):
             try:
@@ -101,3 +114,102 @@ class TemperatureForecastPipelineService:
             config=config,
             built_at=fetched_at,
         )
+
+    def _build_official_only_result(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        official_observation,
+        official_forecast,
+    ) -> EnsembleBuildResult:
+        primary_providers = self._registry.primary_providers()
+        representative_high_c = self._representative_high_c(
+            official_observation=official_observation,
+            official_forecast=official_forecast,
+        )
+        synthetic_provider = ProviderForecast(
+            provider_forecast_id=(
+                f"official_only:{request.city_key}:{request.target_date.isoformat()}:{built_at.isoformat()}"
+            ),
+            provider_id="official_only",
+            provider_kind=(
+                primary_providers[0].provider_kind if primary_providers else ProviderKind.PRIMARY
+            ),
+            provider_name="OfficialOnlyFallback",
+            status=ProviderStatus.SUCCESS,
+            lifecycle_state=ForecastLifecycleState.ENSEMBLED,
+            provider_timestamp=built_at,
+            fetched_at=built_at,
+            high_c=representative_high_c,
+            metadata={
+                "family": "official_only",
+                "counts_toward_quorum": False,
+                "contract_alignment_mode": request.contract_alignment_mode,
+                "alignment_metadata": request.alignment_metadata,
+                "resolution_contract_present": request.resolution_source is not None,
+                "resolution_source_name": (
+                    None
+                    if request.resolution_source is None
+                    else request.resolution_source.source_name
+                ),
+                "resolution_source_url": (
+                    None if request.resolution_source is None else request.resolution_source.url
+                ),
+            },
+        )
+        representative_bucket = int(representative_high_c.to_integral_value())
+        distribution = TemperatureDistribution(
+            distribution_id=(
+                f"official_only:{request.city_key}:{request.target_date.isoformat()}:{built_at.isoformat()}"
+            ),
+            city_key=request.city_key,
+            target_date=request.target_date,
+            probabilities_by_temp_c={representative_bucket: Decimal("1")},
+            support_min_c=representative_bucket,
+            support_max_c=representative_bucket,
+            generated_at=built_at,
+        )
+        forecast_snapshot = ForecastSnapshot(
+            forecast_snapshot_id=(
+                f"forecast:{request.city_key}:{request.target_date.isoformat()}:{built_at.isoformat()}:official_only"
+            ),
+            city_key=request.city_key,
+            target_date=request.target_date,
+            providers=[synthetic_provider],
+            official_observation=official_observation,
+            official_forecast=official_forecast,
+            built_at=built_at,
+            freshness_ok=True,
+            provider_disagreement_score=Decimal("0"),
+            lifecycle_state=ForecastLifecycleState.ENSEMBLED,
+        )
+        return EnsembleBuildResult(
+            forecast_snapshot=forecast_snapshot,
+            distribution=distribution,
+            included_provider_ids=["official_only"],
+            provider_weights={"official_only": Decimal("1")},
+            disagreement_score_c=Decimal("0"),
+        )
+
+    @staticmethod
+    def _representative_high_c(*, official_observation, official_forecast) -> Decimal:
+        if (
+            official_forecast is not None
+            and official_forecast.status == "success"
+            and official_forecast.predicted_high_c is not None
+        ):
+            return official_forecast.predicted_high_c
+        if (
+            official_observation is not None
+            and official_observation.status == "success"
+            and official_observation.observed_high_c is not None
+        ):
+            return official_observation.observed_high_c
+        if (
+            official_observation is not None
+            and official_observation.status == "success"
+            and official_observation.latest_observed_temp_c is not None
+        ):
+            return official_observation.latest_observed_temp_c
+        return Decimal("0")

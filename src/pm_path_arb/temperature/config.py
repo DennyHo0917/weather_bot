@@ -35,7 +35,7 @@ class TemperatureBaseConfig(BaseModel):
 
 class TemperatureUniverseConfig(TemperatureBaseConfig):
     target_cities: list[str] = Field(default_factory=list)
-    global_top_k_buckets: int = 10
+    global_top_k_buckets: int = 20
     max_days_ahead: int = 0
     event_metric: TemperatureMetric = TemperatureMetric.DAILY_HIGH
     local_start_time: time = time(hour=7)
