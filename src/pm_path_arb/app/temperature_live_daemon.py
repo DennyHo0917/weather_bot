@@ -98,6 +98,42 @@ def _is_local_hour_boundary(timestamp: datetime) -> bool:
     )
 
 
+def _as_maintenance_watch_cycle_inputs(
+    cycle_inputs: list[TemperaturePaperCycleInput],
+) -> list[TemperaturePaperCycleInput]:
+    return [
+        cycle_input.model_copy(
+            deep=True,
+            update={
+                "maintenance_only": True,
+                "allow_ordinary_buy_no_entry_during_maintenance": True,
+            },
+        )
+        for cycle_input in cycle_inputs
+    ]
+
+
+def _filter_maintenance_watch_events(
+    *,
+    events: list[TemperatureMarketEvent],
+    now: datetime,
+    strategy_config,
+) -> list[TemperatureMarketEvent]:
+    max_days_ahead = strategy_config.universe.max_days_ahead
+    filtered_events: list[TemperatureMarketEvent] = []
+    for event in events:
+        local_today = now.astimezone(ZoneInfo(event.timezone)).date()
+        days_ahead = (event.target_date - local_today).days
+        if days_ahead < 0:
+            continue
+        allow_buy_yes = strategy_config.execution.buy_yes and days_ahead <= max_days_ahead
+        allow_buy_no = strategy_config.execution.buy_no and days_ahead in {0, 1}
+        if not allow_buy_yes and not allow_buy_no:
+            continue
+        filtered_events.append(event)
+    return filtered_events
+
+
 class TemperatureLiveCycleReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -250,10 +286,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
             return False
         self._last_forecast_cycle_at = persisted_state.last_forecast_cycle_at
         self._maintenance_hour_start = maintenance_hour_start
-        self._maintenance_cycle_inputs = [
-            cycle_input.model_copy(deep=True, update={"maintenance_only": True})
-            for cycle_input in persisted_state.cycle_inputs
-        ]
+        self._maintenance_cycle_inputs = _as_maintenance_watch_cycle_inputs(
+            persisted_state.cycle_inputs
+        )
         self._tracked_events_by_id = {
             cycle_input.event.market_event_id: cycle_input.event.model_copy(deep=True)
             for cycle_input in self._maintenance_cycle_inputs
@@ -363,10 +398,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
             ]
             for event in current_events:
                 self._tracked_events_by_id[event.market_event_id] = event
-            self._maintenance_cycle_inputs = [
-                output.cycle_input.model_copy(update={"maintenance_only": True})
-                for output in result.session_result.batch_result.outputs
-            ]
+            self._maintenance_cycle_inputs = self._build_maintenance_watch_inputs(
+                automation_result=result,
+                started_at=started_at,
+            )
             reconciliation = self._stack.live_reconciliation_service.reconcile(
                 ledger=self._ledger,
                 now=started_at,
@@ -468,10 +503,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         }
         for output in session_result.batch_result.outputs:
             self._tracked_events_by_id[output.cycle_input.event.market_event_id] = output.cycle_input.event
-        self._maintenance_cycle_inputs = [
-            output.cycle_input.model_copy(update={"maintenance_only": True})
-            for output in session_result.batch_result.outputs
-        ]
+        self._maintenance_cycle_inputs = _as_maintenance_watch_cycle_inputs(maintenance_inputs)
         reconciliation = self._stack.live_reconciliation_service.reconcile(
             ledger=self._ledger,
             now=started_at,
@@ -566,6 +598,56 @@ class EnvDrivenTemperatureLiveCycleRunner:
             intent_rows=execution_summary.intent_rows,
             warnings=warnings,
         )
+
+    def _build_maintenance_watch_inputs(
+        self,
+        *,
+        automation_result,
+        started_at: datetime,
+    ) -> list[TemperaturePaperCycleInput]:
+        session_result = automation_result.session_result
+        if session_result is None:
+            return []
+        fallback_inputs = _as_maintenance_watch_cycle_inputs(
+            [output.cycle_input for output in session_result.batch_result.outputs]
+        )
+        strategy_config = self._stack.strategy_config
+        if not strategy_config.execution.buy_no:
+            return fallback_inputs
+        forecast_cycle_builder = getattr(self._stack, "forecast_cycle_builder", None)
+        if forecast_cycle_builder is None or not automation_result.catalog_snapshots:
+            return fallback_inputs
+        cities_by_key = {
+            city_result.city_profile.city_key: city_result.city_profile
+            for city_result in automation_result.city_results
+            if city_result.city_profile is not None
+        }
+        if not cities_by_key:
+            return fallback_inputs
+        events_by_id: dict[str, TemperatureMarketEvent] = {}
+        for snapshot in automation_result.catalog_snapshots:
+            for event in snapshot.eligible_events:
+                if event.city_key not in cities_by_key:
+                    continue
+                events_by_id[event.market_event_id] = event
+        watch_events = _filter_maintenance_watch_events(
+            events=list(events_by_id.values()),
+            now=started_at,
+            strategy_config=strategy_config,
+        )
+        if not watch_events:
+            return fallback_inputs
+        try:
+            cycle_inputs = forecast_cycle_builder.build_cycle_inputs(
+                events=watch_events,
+                cities_by_key=cities_by_key,
+                forecast=strategy_config.forecast,
+                now=started_at,
+                require_primary_ensemble=strategy_config.execution.buy_yes,
+            )
+        except Exception:
+            return fallback_inputs
+        return _as_maintenance_watch_cycle_inputs(cycle_inputs)
 
     def _should_run_forecast_cycle(self, now) -> bool:
         return self._scheduled_discovery_mode(now) == "global_scan"

@@ -546,6 +546,15 @@ class _FakeRuntime:
 
 
 class _MaintenanceOnlyRuntime:
+    def __init__(
+        self,
+        *,
+        candidate_decision_reason: str = "next_day_prediction_outside_range_no",
+        intent_reason: str = "buy_no_next_day_band_entry",
+    ) -> None:
+        self._candidate_decision_reason = candidate_decision_reason
+        self._intent_reason = intent_reason
+
     def run_entry_cycle(self, **kwargs):
         event = kwargs["event"]
         distribution = kwargs["distribution"]
@@ -584,7 +593,7 @@ class _MaintenanceOnlyRuntime:
             forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
             risk_status=CandidateRiskStatus.APPROVED,
             state=CandidateState.RISK_APPROVED,
-            decision_reason="next_day_prediction_outside_range_no",
+            decision_reason=self._candidate_decision_reason,
         )
         approved = RiskApprovedCandidate(
             envelope=CandidateEnvelope(
@@ -620,7 +629,7 @@ class _MaintenanceOnlyRuntime:
                         candidate_id=candidate.candidate_id,
                         price=Decimal("0.79"),
                         size=Decimal("5"),
-                        reason="buy_no_next_day_band_entry",
+                        reason=self._intent_reason,
                         created_at=now,
                     )
                 ],
@@ -957,5 +966,165 @@ def test_temperature_scheduler_skips_entry_execution_for_maintenance_only_cycle_
     )
 
     assert batch.outputs[0].cycle_result.execution_intents[0].action is ExecutionIntentAction.CREATE
+    assert batch.outputs[0].execution_result is None
+    assert backend.seen_actions == []
+
+
+def test_temperature_scheduler_executes_ordinary_buy_no_entries_during_maintenance_when_enabled() -> None:
+    now = datetime.now(UTC)
+    backend = _RecordingExecutionBackend()
+    scheduler = TemperaturePaperScheduler(
+        runtime=_MaintenanceOnlyRuntime(),
+        execution_backend=backend,
+        maintenance_service=TemperatureInventoryMaintenanceService(),
+    )
+    event = TemperatureMarketEvent(
+        market_event_id="event-maintenance-ordinary",
+        city_key="chicago",
+        display_name="Chicago",
+        timezone="America/Chicago",
+        target_date=date(2026, 4, 4),
+        event_id="evt-maintenance-ordinary",
+        event_slug="evt-maintenance-ordinary",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KORD",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-18",
+                token_id="yes-token-18",
+                yes_token_id="yes-token-18",
+                no_token_id="no-token-18",
+                condition_id="condition-18",
+                raw_label="18C",
+                bucket_label="18C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("18"),
+                upper_bound_c=Decimal("18"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.24"),
+                no_best_bid=Decimal("0.76"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    run = TemperatureRun(
+        run_id="scheduler-maintenance-ordinary-test",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+
+    batch = scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=event,
+                distribution=_distribution("dist-maintenance-ordinary", "chicago", 18),
+                forecast_snapshot=_forecast_snapshot("forecast-maintenance-ordinary", "chicago", "18"),
+                maintenance_only=True,
+                allow_ordinary_buy_no_entry_during_maintenance=True,
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(order_shares=Decimal("15")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        ledger=PaperExecutionLedger(),
+    )
+
+    assert batch.outputs[0].execution_result is not None
+    assert backend.seen_actions == ["create"]
+
+
+def test_temperature_scheduler_still_blocks_breakout_buy_no_entries_during_maintenance() -> None:
+    now = datetime.now(UTC)
+    backend = _RecordingExecutionBackend()
+    scheduler = TemperaturePaperScheduler(
+        runtime=_MaintenanceOnlyRuntime(
+            candidate_decision_reason="official_new_high_invalidated_lower_exact_bucket",
+            intent_reason="buy_no_same_day_breakout_entry",
+        ),
+        execution_backend=backend,
+        maintenance_service=TemperatureInventoryMaintenanceService(),
+    )
+    event = TemperatureMarketEvent(
+        market_event_id="event-maintenance-breakout",
+        city_key="chicago",
+        display_name="Chicago",
+        timezone="America/Chicago",
+        target_date=date(2026, 4, 4),
+        event_id="evt-maintenance-breakout",
+        event_slug="evt-maintenance-breakout",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KORD",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-19",
+                token_id="yes-token-19",
+                yes_token_id="yes-token-19",
+                no_token_id="no-token-19",
+                condition_id="condition-19",
+                raw_label="19C",
+                bucket_label="19C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("19"),
+                upper_bound_c=Decimal("19"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.24"),
+                no_best_bid=Decimal("0.76"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    run = TemperatureRun(
+        run_id="scheduler-maintenance-breakout-test",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+
+    batch = scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=event,
+                distribution=_distribution("dist-maintenance-breakout", "chicago", 19),
+                forecast_snapshot=_forecast_snapshot("forecast-maintenance-breakout", "chicago", "19"),
+                maintenance_only=True,
+                allow_ordinary_buy_no_entry_during_maintenance=True,
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(order_shares=Decimal("15")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        ledger=PaperExecutionLedger(),
+    )
+
+    assert batch.outputs[0].cycle_result.execution_intents[0].reason == "buy_no_same_day_breakout_entry"
     assert batch.outputs[0].execution_result is None
     assert backend.seen_actions == []

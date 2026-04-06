@@ -12,6 +12,7 @@ from pm_path_arb.app.temperature_live_daemon import (
 from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperCycleReport
 from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
+from pm_path_arb.temperature.catalog import CatalogSnapshot
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models import (
     ForecastSnapshot,
@@ -21,6 +22,7 @@ from pm_path_arb.temperature.models import (
     PositionThesis,
     TemperatureBucketMarket,
     TemperatureDistribution,
+    TemperatureCityProfile,
     TemperatureMarketEvent,
     TemperatureNextDayNoAnchorState,
     TemperatureOrder,
@@ -37,6 +39,7 @@ from pm_path_arb.temperature.config import (
     TemperatureUniverseConfig,
 )
 from pm_path_arb.temperature.orchestration import (
+    TemperatureAutomationCityResult,
     TemperaturePaperAutomationResult,
     TemperaturePaperBatchResult,
     TemperaturePaperCycleInput,
@@ -422,6 +425,135 @@ def _maintenance_cycle_input(now: datetime) -> TemperaturePaperCycleInput:
     )
 
 
+def _city_profile() -> TemperatureCityProfile:
+    return TemperatureCityProfile(
+        city_key="london",
+        requested_name="London",
+        display_name="London",
+        timezone="Europe/London",
+        latitude=51.5072,
+        longitude=-0.1276,
+        country_code="GB",
+        country="United Kingdom",
+        admin1="England",
+    )
+
+
+def _maintenance_watch_event(now: datetime, market_event_id: str) -> TemperatureMarketEvent:
+    return _maintenance_cycle_input(now).event.model_copy(
+        update={
+            "market_event_id": market_event_id,
+            "event_id": f"evt-{market_event_id}",
+            "event_slug": market_event_id,
+        }
+    )
+
+
+class _FakeForecastCycleBuilder:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def build_cycle_inputs(self, **kwargs) -> list[TemperaturePaperCycleInput]:
+        self.calls.append(kwargs)
+        now = kwargs["now"]
+        cycle_inputs: list[TemperaturePaperCycleInput] = []
+        for event in kwargs["events"]:
+            cycle_inputs.append(
+                TemperaturePaperCycleInput(
+                    event=event,
+                    distribution=TemperatureDistribution(
+                        distribution_id=f"dist-{event.market_event_id}",
+                        city_key=event.city_key,
+                        target_date=event.target_date,
+                        probabilities_by_temp_c={21: Decimal("1")},
+                        support_min_c=21,
+                        support_max_c=21,
+                        generated_at=now,
+                    ),
+                    forecast_snapshot=ForecastSnapshot(
+                        forecast_snapshot_id=f"forecast-{event.market_event_id}",
+                        city_key=event.city_key,
+                        target_date=event.target_date,
+                        providers=[],
+                        built_at=now,
+                        freshness_ok=True,
+                        provider_disagreement_score=Decimal("0"),
+                    ),
+                )
+            )
+        return cycle_inputs
+
+
+class _FakeAutomationServiceWithMaintenanceWatch:
+    def __init__(self, events: list[TemperatureMarketEvent]) -> None:
+        self.calls = []
+        self._events = events
+
+    def run_once(self, **kwargs) -> TemperaturePaperAutomationResult:
+        self.calls.append(kwargs)
+        now = kwargs["now"]
+        city_profile = _city_profile()
+        return TemperaturePaperAutomationResult(
+            city_results=[
+                TemperatureAutomationCityResult(
+                    requested_name=city_profile.requested_name or city_profile.display_name,
+                    status="resolved",
+                    city_profile=city_profile,
+                )
+            ],
+            catalog_snapshots=[
+                CatalogSnapshot(
+                    city_key=city_profile.city_key,
+                    eligible_events=self._events,
+                )
+            ],
+            eligible_event_count=len(self._events),
+            session_result=TemperaturePaperSessionResult(
+                run=TemperatureRun(
+                    run_id=kwargs["run_id"],
+                    mode=TemperatureRuntimeMode.LIVE,
+                    active_city_keys=[city_profile.city_key],
+                    started_at=now,
+                    updated_at=now,
+                ),
+                batch_result=TemperaturePaperBatchResult(
+                    outputs=[],
+                    ledger=PaperExecutionLedger(),
+                    exposure=TemperatureExposureSnapshot(),
+                ),
+            ),
+        )
+
+
+class _FakeCatalogService:
+    def refresh_event(self, event: TemperatureMarketEvent) -> TemperatureMarketEvent:
+        return event
+
+
+class _FakeMaintenanceSessionService:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def run_session(self, **kwargs) -> TemperaturePaperSessionResult:
+        self.calls.append(kwargs)
+        now = kwargs["now"]
+        initial_ledger = kwargs["initial_ledger"]
+        initial_exposure = kwargs["initial_exposure"]
+        return TemperaturePaperSessionResult(
+            run=TemperatureRun(
+                run_id=kwargs["run_id"],
+                mode=TemperatureRuntimeMode.LIVE,
+                started_at=now,
+                updated_at=now,
+            ),
+            batch_result=TemperaturePaperBatchResult(
+                outputs=[],
+                ledger=initial_ledger.model_copy(deep=True),
+                exposure=initial_exposure.model_copy(deep=True),
+            ),
+        )
+
+
 def test_temperature_live_daemon_runs_multiple_cycles_and_stops_at_max_cycles(monkeypatch) -> None:
     monkeypatch.setattr(
         TemperatureLiveDaemonService,
@@ -662,6 +794,103 @@ def test_env_driven_temperature_live_cycle_runner_carries_forward_ledger_between
     assert automation_service.calls[0]["initial_ledger"].open_orders == {}
     assert "exchange-1" in automation_service.calls[1]["initial_ledger"].open_orders
     assert settlement_service.calls == 2
+
+
+def test_env_driven_temperature_live_cycle_runner_builds_watchlist_from_all_filtered_events() -> None:
+    now = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    events = [
+        _maintenance_watch_event(now, "london:evt-1"),
+        _maintenance_watch_event(now, "london:evt-2"),
+    ]
+    forecast_cycle_builder = _FakeForecastCycleBuilder()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=_FakeAutomationServiceWithMaintenanceWatch(events),
+        forecast_cycle_builder=forecast_cycle_builder,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._run_forecast_cycle(cycle_number=1, started_at=now)
+
+    assert len(forecast_cycle_builder.calls) == 1
+    assert [event.market_event_id for event in forecast_cycle_builder.calls[0]["events"]] == [
+        "london:evt-1",
+        "london:evt-2",
+    ]
+    assert len(runner._maintenance_cycle_inputs) == 2
+    assert all(cycle_input.maintenance_only for cycle_input in runner._maintenance_cycle_inputs)
+    assert all(
+        cycle_input.allow_ordinary_buy_no_entry_during_maintenance
+        for cycle_input in runner._maintenance_cycle_inputs
+    )
+
+
+def test_env_driven_temperature_live_cycle_runner_preserves_watchlist_across_maintenance_cycles() -> None:
+    now = datetime(2026, 4, 4, 15, 3, 0, tzinfo=UTC)
+    session_service = _FakeMaintenanceSessionService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        catalog_service=_FakeCatalogService(),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._maintenance_hour_start = runner._last_forecast_cycle_at.astimezone().replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    runner._next_cycle_mode = "t1_maintenance"
+    runner._maintenance_cycle_inputs = [
+        _maintenance_cycle_input(now).model_copy(
+            update={
+                "maintenance_only": True,
+                "allow_ordinary_buy_no_entry_during_maintenance": True,
+            }
+        ),
+        _maintenance_cycle_input(now).model_copy(
+            update={
+                "event": _maintenance_watch_event(now, "london:evt-2"),
+                "maintenance_only": True,
+                "allow_ordinary_buy_no_entry_during_maintenance": True,
+            }
+        ),
+    ]
+
+    runner._run_maintenance_cycle(cycle_number=2, started_at=now)
+
+    assert len(session_service.calls) == 1
+    assert len(session_service.calls[0]["cycle_inputs"]) == 2
+    assert len(runner._maintenance_cycle_inputs) == 2
+    assert all(cycle_input.maintenance_only for cycle_input in runner._maintenance_cycle_inputs)
 
 
 def test_env_driven_temperature_live_cycle_runner_prefers_maintenance_between_hours(monkeypatch) -> None:

@@ -56,6 +56,7 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     remaining_t1_cycles: int | None = None
     fee_rate_bps: Decimal = Decimal("0")
     maintenance_only: bool = False
+    allow_ordinary_buy_no_entry_during_maintenance: bool = False
 
 
 class TemperaturePaperCycleOutput(TemperatureBaseModel):
@@ -166,12 +167,17 @@ class TemperaturePaperScheduler:
                 for approved in cycle_result.risk_batch.approved
             }
             executable_entry_intents = (
-                []
-                if cycle_input.maintenance_only
-                else [
+                [
                     intent
                     for intent in cycle_result.execution_intents
                     if approved_side_by_candidate_id.get(intent.candidate_id or "") == "buy_no"
+                    and (
+                        not cycle_input.maintenance_only
+                        or (
+                            cycle_input.allow_ordinary_buy_no_entry_during_maintenance
+                            and intent.reason == "buy_no_next_day_band_entry"
+                        )
+                    )
                 ]
             )
             combined_intents: list[ExecutionIntent] = (

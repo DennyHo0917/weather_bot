@@ -132,7 +132,7 @@ def test_run_env_temperature_live_defaults_to_single_step() -> None:
     assert payload["mode"] == "live"
     assert payload["discovery_mode"] == "global_scan"
     assert payload["configured_city_filter"] == ["london"]
-    assert payload["global_top_k_buckets"] == 10
+    assert payload["global_top_k_buckets"] == 20
     assert payload["api_credentials_loaded"] is True
     assert payload["portfolio_reconciliation"] is None
     assert automation_service.calls[0]["step_count"] == 1
