@@ -83,6 +83,43 @@ def _to_fahrenheit(value_c: Decimal) -> Decimal:
     return (value_c * Decimal("9") / Decimal("5")) + Decimal("32")
 
 
+def _to_celsius(value_f: Decimal) -> Decimal:
+    return (value_f - Decimal("32")) * Decimal("5") / Decimal("9")
+
+
+def _convert_predicted_bucket(
+    value: int,
+    *,
+    source_unit: str,
+    target_unit: str,
+) -> int:
+    source = source_unit.upper()
+    target = target_unit.upper()
+    if source == target:
+        return value
+    if source == "C" and target == "F":
+        converted = _to_fahrenheit(Decimal(value))
+    elif source == "F" and target == "C":
+        converted = _to_celsius(Decimal(value))
+    else:
+        raise ValueError(f"unsupported temperature unit conversion: {source_unit} -> {target_unit}")
+    return int(converted.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _unique_predicted_buckets(*values: int | None) -> tuple[int, ...]:
+    unique: list[int] = []
+    for value in values:
+        if value is None or value in unique:
+            continue
+        unique.append(value)
+    return tuple(unique)
+
+
+def _protected_band_bounds(*, predicted_bucket: int, unit: str) -> tuple[int, int]:
+    radius = _NEXT_DAY_NO_BAND_RADIUS_F if unit.upper() == "F" else _NEXT_DAY_NO_BAND_RADIUS_C
+    return predicted_bucket - radius, predicted_bucket + radius
+
+
 def _same_day_buy_no_forecast_window_open(
     *,
     event: TemperatureMarketEvent,
@@ -148,6 +185,7 @@ def _official_predicted_high_bucket(
 
 class _NextDayNoAnchorEvaluation(TemperatureBaseModel):
     effective_predicted_bucket: int | None = None
+    protected_predicted_buckets: tuple[int, ...] = ()
     state: TemperatureNextDayNoAnchorState | None = None
     anchor_shift_confirmed: bool = False
 
@@ -232,6 +270,7 @@ def _evaluate_next_day_no_anchor(
         )
         return _NextDayNoAnchorEvaluation(
             effective_predicted_bucket=predicted_bucket,
+            protected_predicted_buckets=_unique_predicted_buckets(predicted_bucket),
             state=anchored_state,
         )
 
@@ -256,6 +295,9 @@ def _evaluate_next_day_no_anchor(
         )
         return _NextDayNoAnchorEvaluation(
             effective_predicted_bucket=stabilized_state.anchor_predicted_bucket,
+            protected_predicted_buckets=_unique_predicted_buckets(
+                stabilized_state.anchor_predicted_bucket
+            ),
             state=stabilized_state,
         )
 
@@ -275,6 +317,10 @@ def _evaluate_next_day_no_anchor(
     if pending_count < execution.next_day_shift_confirmations:
         return _NextDayNoAnchorEvaluation(
             effective_predicted_bucket=pending_state.anchor_predicted_bucket,
+            protected_predicted_buckets=_unique_predicted_buckets(
+                pending_state.anchor_predicted_bucket,
+                predicted_bucket,
+            ),
             state=pending_state,
         )
     if not _has_next_day_shift_reanchor_window(
@@ -284,6 +330,10 @@ def _evaluate_next_day_no_anchor(
     ):
         return _NextDayNoAnchorEvaluation(
             effective_predicted_bucket=pending_state.anchor_predicted_bucket,
+            protected_predicted_buckets=_unique_predicted_buckets(
+                pending_state.anchor_predicted_bucket,
+                predicted_bucket,
+            ),
             state=pending_state,
         )
 
@@ -299,6 +349,7 @@ def _evaluate_next_day_no_anchor(
     )
     return _NextDayNoAnchorEvaluation(
         effective_predicted_bucket=predicted_bucket,
+        protected_predicted_buckets=_unique_predicted_buckets(predicted_bucket),
         state=confirmed_state,
         anchor_shift_confirmed=(predicted_bucket != compatible_state.anchor_predicted_bucket),
     )
@@ -465,7 +516,7 @@ def _build_predicted_no_band_candidates(
     forecast_snapshot: ForecastSnapshot,
     forecast_snapshot_id: str,
     created_at: datetime,
-    predicted_bucket: int | None,
+    protected_predicted_buckets: tuple[int, ...],
     decision_reason: str,
     pricing_suffix: str,
     candidate_suffix: str,
@@ -475,7 +526,7 @@ def _build_predicted_no_band_candidates(
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
         return [], [], []
-    if predicted_bucket is None:
+    if not protected_predicted_buckets:
         return [], [], []
 
     fair_values: list[BucketFairValue] = []
@@ -485,25 +536,28 @@ def _build_predicted_no_band_candidates(
 
     for bucket_index, bucket in enumerate(event.buckets):
         band_unit = bucket.reference_unit.upper()
-        bucket_predicted = predicted_bucket
-        if band_unit != market_unit:
-            bucket_predicted = _official_predicted_high_bucket(
-                forecast_snapshot,
+        bucket_protected_buckets = _unique_predicted_buckets(
+            *(
+                _convert_predicted_bucket(
+                    predicted_bucket,
+                    source_unit=market_unit,
+                    target_unit=band_unit,
+                )
+                for predicted_bucket in protected_predicted_buckets
+            )
+        )
+        if any(
+            _bucket_intersects_band(
+                bucket=bucket,
+                lower_bound=protected_lower,
+                upper_bound=protected_upper,
                 unit=band_unit,
             )
-        if bucket_predicted is None:
-            continue
-        if band_unit == "F":
-            protected_lower = bucket_predicted - _NEXT_DAY_NO_BAND_RADIUS_F
-            protected_upper = bucket_predicted + _NEXT_DAY_NO_BAND_RADIUS_F
-        else:
-            protected_lower = bucket_predicted - _NEXT_DAY_NO_BAND_RADIUS_C
-            protected_upper = bucket_predicted + _NEXT_DAY_NO_BAND_RADIUS_C
-        if _bucket_intersects_band(
-            bucket=bucket,
-            lower_bound=protected_lower,
-            upper_bound=protected_upper,
-            unit=band_unit,
+            for protected_bucket in bucket_protected_buckets
+            for protected_lower, protected_upper in (_protected_band_bounds(
+                predicted_bucket=protected_bucket,
+                unit=band_unit,
+            ),)
         ):
             continue
         no_bucket = bucket.as_no_bucket()
@@ -611,7 +665,7 @@ def _build_same_day_no_band_candidates(
         forecast_snapshot=forecast_snapshot,
         forecast_snapshot_id=forecast_snapshot_id,
         created_at=created_at,
-        predicted_bucket=predicted_bucket,
+        protected_predicted_buckets=_unique_predicted_buckets(predicted_bucket),
         decision_reason=_SAME_DAY_NO_BAND_REASON,
         pricing_suffix="same_day_no_band",
         candidate_suffix="same-day-no",
@@ -629,7 +683,7 @@ def _build_next_day_no_band_candidates(
     created_at: datetime,
     execution: TemperatureExecutionConfig,
     now: datetime,
-    predicted_bucket: int | None,
+    protected_predicted_buckets: tuple[int, ...],
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
         return [], [], []
@@ -640,7 +694,7 @@ def _build_next_day_no_band_candidates(
         forecast_snapshot=forecast_snapshot,
         forecast_snapshot_id=forecast_snapshot_id,
         created_at=created_at,
-        predicted_bucket=predicted_bucket,
+        protected_predicted_buckets=protected_predicted_buckets,
         decision_reason=_NEXT_DAY_NO_BAND_REASON,
         pricing_suffix="next_day_no_band",
         candidate_suffix="next-day-no",
@@ -859,7 +913,7 @@ class TemperatureEntryCycleService:
                 created_at=now,
                 execution=execution,
                 now=now,
-                predicted_bucket=next_day_no_anchor.effective_predicted_bucket,
+                protected_predicted_buckets=next_day_no_anchor.protected_predicted_buckets,
             )
             if allow_buy_no
             else ([], [], [])

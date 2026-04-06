@@ -151,7 +151,14 @@ class TemperaturePaperScheduler:
                 now=now,
                 configured_order_shares=risk.order_shares,
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
-                cancel_stale_next_day_buy_no_orders=cycle_result.next_day_no_anchor_shift_confirmed,
+                cancel_stale_next_day_buy_no_orders=(
+                    cycle_result.next_day_no_anchor_shift_confirmed
+                    or (
+                        cycle_result.next_day_no_anchor_state is not None
+                        and cycle_result.next_day_no_anchor_state.pending_predicted_bucket
+                        is not None
+                    )
+                ),
             )
             execution_result = None
             approved_side_by_candidate_id = {

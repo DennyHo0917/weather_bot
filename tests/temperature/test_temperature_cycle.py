@@ -1425,8 +1425,9 @@ def test_temperature_entry_cycle_keeps_next_day_buy_no_anchor_until_shift_is_con
     )
 
     planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
-    assert {"no-token-12", "no-token-13", "no-token-19"} <= planned_token_ids
+    assert {"no-token-12", "no-token-13"} <= planned_token_ids
     assert "no-token-14" not in planned_token_ids
+    assert "no-token-19" not in planned_token_ids
     assert result.next_day_no_anchor_shift_confirmed is False
     assert result.next_day_no_anchor_state is not None
     assert result.next_day_no_anchor_state.anchor_predicted_bucket == 16
@@ -1569,6 +1570,229 @@ def test_temperature_entry_cycle_reanchors_next_day_buy_no_after_two_significant
     assert result.next_day_no_anchor_state.anchor_predicted_bucket == 18
     assert result.next_day_no_anchor_state.pending_predicted_bucket is None
     assert result.next_day_no_anchor_state.pending_confirmation_count == 0
+
+
+def test_temperature_entry_cycle_blocks_fahrenheit_buckets_touched_by_pending_shift() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 6, 6, 0, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-atlanta-pending-shift",
+        city_key="Atlanta",
+        display_name="Atlanta",
+        timezone="America/New_York",
+        target_date=date(2026, 4, 7),
+        event_id="evt-atlanta-pending-shift",
+        event_slug="evt-atlanta-pending-shift",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/New_York",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KATL",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-64-65",
+                token_id="yes-token-64-65",
+                yes_token_id="yes-token-64-65",
+                no_token_id="no-token-64-65",
+                condition_id="condition-64-65",
+                raw_label="Will the highest temperature in Atlanta be between 64-65°F on April 7?",
+                bucket_label="17C to 18C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("64"),
+                upper_bound_ref=Decimal("65"),
+                lower_bound_c=Decimal("17"),
+                upper_bound_c=Decimal("18"),
+                best_bid=Decimal("0.01"),
+                best_ask=Decimal("0.02"),
+                no_best_bid=Decimal("0.92"),
+                no_best_ask=Decimal("0.94"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-70-71",
+                token_id="yes-token-70-71",
+                yes_token_id="yes-token-70-71",
+                no_token_id="no-token-70-71",
+                condition_id="condition-70-71",
+                raw_label="Will the highest temperature in Atlanta be between 70-71°F on April 7?",
+                bucket_label="21C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                reference_unit="F",
+                lower_bound_ref=Decimal("70"),
+                upper_bound_ref=Decimal("71"),
+                lower_bound_c=Decimal("21"),
+                upper_bound_c=Decimal("21"),
+                best_bid=Decimal("0.07"),
+                best_ask=Decimal("0.09"),
+                no_best_bid=Decimal("0.91"),
+                no_best_ask=Decimal("0.93"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-72-73",
+                token_id="yes-token-72-73",
+                yes_token_id="yes-token-72-73",
+                no_token_id="no-token-72-73",
+                condition_id="condition-72-73",
+                raw_label="Will the highest temperature in Atlanta be between 72-73°F on April 7?",
+                bucket_label="22C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                reference_unit="F",
+                lower_bound_ref=Decimal("72"),
+                upper_bound_ref=Decimal("73"),
+                lower_bound_c=Decimal("22"),
+                upper_bound_c=Decimal("22"),
+                best_bid=Decimal("0.12"),
+                best_ask=Decimal("0.14"),
+                no_best_bid=Decimal("0.86"),
+                no_best_ask=Decimal("0.88"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-74-75",
+                token_id="yes-token-74-75",
+                yes_token_id="yes-token-74-75",
+                no_token_id="no-token-74-75",
+                condition_id="condition-74-75",
+                raw_label="Will the highest temperature in Atlanta be between 74-75°F on April 7?",
+                bucket_label="23C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                reference_unit="F",
+                lower_bound_ref=Decimal("74"),
+                upper_bound_ref=Decimal("75"),
+                lower_bound_c=Decimal("23"),
+                upper_bound_c=Decimal("23"),
+                best_bid=Decimal("0.30"),
+                best_ask=Decimal("0.33"),
+                no_best_bid=Decimal("0.67"),
+                no_best_ask=Decimal("0.70"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-76-plus",
+                token_id="yes-token-76-plus",
+                yes_token_id="yes-token-76-plus",
+                no_token_id="no-token-76-plus",
+                condition_id="condition-76-plus",
+                raw_label="Will the highest temperature in Atlanta be 76°F or higher on April 7?",
+                bucket_label="24C or higher",
+                bucket_shape=TemperatureBucketShape.OPEN_HIGH,
+                reference_unit="F",
+                lower_bound_ref=Decimal("76"),
+                upper_bound_ref=None,
+                lower_bound_c=Decimal("24"),
+                upper_bound_c=None,
+                best_bid=Decimal("0.47"),
+                best_ask=Decimal("0.48"),
+                no_best_bid=Decimal("0.52"),
+                no_best_ask=Decimal("0.53"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-atlanta-pending-shift",
+        city_key="Atlanta",
+        target_date=date(2026, 4, 7),
+        probabilities_by_temp_c={
+            21: Decimal("0.05"),
+            22: Decimal("0.10"),
+            23: Decimal("0.18"),
+            24: Decimal("0.25"),
+            25: Decimal("0.22"),
+            26: Decimal("0.12"),
+            27: Decimal("0.08"),
+        },
+        support_min_c=21,
+        support_max_c=27,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-atlanta-pending-shift",
+        city_key="Atlanta",
+        target_date=date(2026, 4, 7),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-atlanta-pending-shift",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("24.7"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-atlanta-pending-shift",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/us/ga/atlanta/KATL",
+            target_date=date(2026, 4, 7),
+            fetched_at=now,
+            predicted_high_c=Decimal("25.556"),
+            predicted_high_ref=Decimal("78"),
+            reference_unit="F",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+    prior_anchor = TemperatureNextDayNoAnchorState(
+        market_event_id=event.market_event_id,
+        city_key=event.city_key,
+        timezone=event.timezone,
+        target_date=event.target_date,
+        reference_unit="F",
+        anchor_predicted_bucket=70,
+        anchored_at=now,
+        source_name="wunderground.com",
+        source_url="https://www.wunderground.com/history/daily/us/ga/atlanta/KATL",
+        forecast_id="official-forecast-atlanta-old",
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        next_day_no_anchor_state=prior_anchor,
+    )
+
+    planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
+    assert "no-token-64-65" in planned_token_ids
+    assert "no-token-70-71" not in planned_token_ids
+    assert "no-token-72-73" not in planned_token_ids
+    assert "no-token-74-75" not in planned_token_ids
+    assert "no-token-76-plus" not in planned_token_ids
+    assert result.next_day_no_anchor_shift_confirmed is False
+    assert result.next_day_no_anchor_state is not None
+    assert result.next_day_no_anchor_state.anchor_predicted_bucket == 70
+    assert result.next_day_no_anchor_state.pending_predicted_bucket == 78
 
 
 def test_temperature_entry_cycle_respects_configured_buy_no_max_entry_price() -> None:

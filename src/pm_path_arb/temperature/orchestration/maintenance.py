@@ -129,12 +129,16 @@ class TemperatureInventoryMaintenanceService:
         for order in sorted(open_orders, key=lambda item: (item.token_id, item.order_id)):
             fair_value = fair_values_by_token.get(order.token_id)
             bucket = buckets_by_token.get(order.token_id)
+            is_next_day_buy_no_entry = (
+                order.position_id is None
+                and order.rationale == "buy_no_next_day_band_entry"
+            )
             if order.position_id is None:
                 open_entry_tokens.add(order.token_id)
             if (
                 cancel_stale_next_day_buy_no_orders
-                and order.position_id is None
-                and order.rationale == "buy_no_next_day_band_entry"
+                and is_next_day_buy_no_entry
+                and fair_value is None
             ):
                 intents.append(
                     ExecutionIntent(
@@ -152,8 +156,7 @@ class TemperatureInventoryMaintenanceService:
             if (
                 fair_value is None
                 and bucket is not None
-                and order.position_id is None
-                and order.rationale == "buy_no_next_day_band_entry"
+                and is_next_day_buy_no_entry
                 and bucket.best_ask is not None
             ):
                 fair_value = _synthetic_buy_no_entry_fair_value(
