@@ -1,6 +1,9 @@
 from datetime import date
 import json
 
+import pytest
+
+from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.weather.models import ResolvedCity
 from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
 
@@ -63,8 +66,8 @@ def test_wunderground_provider_converts_fahrenheit_to_celsius() -> None:
     )
 
     assert reference.source_unit == "F"
-    assert reference.high_f == 52
-    assert round(float(reference.high_c), 3) == 11.111
+    assert reference.high_f == 51
+    assert round(float(reference.high_c), 3) == 10.556
     assert reference.source_url == "https://www.wunderground.com/history/daily/us/ny/KJFK"
     assert reference.hourly_source_url is None
     assert reference.hourly_high_f is None
@@ -100,7 +103,7 @@ def test_wunderground_provider_prefers_forecast_block_when_multiple_arrays_exist
     assert str(reference.high_c) == "26.667"
 
 
-def test_wunderground_provider_prefers_calendar_day_temperature_max_for_station_page() -> None:
+def test_wunderground_provider_rejects_calendar_day_temperature_max_when_temperature_max_missing() -> None:
     html = (
         '"calendarDayTemperatureMax":[62,63,61],'
         '"temperatureMax":[null,63,61],'
@@ -122,15 +125,44 @@ def test_wunderground_provider_prefers_calendar_day_temperature_max_for_station_
         market_terms=("shanghai",),
     )
 
-    reference = provider.fetch_daily_high(
-        city=city,
-        target_date=date(2026, 3, 25),
-        source_url="https://www.wunderground.com/history/daily/cn/shanghai/ZSPD",
+    with pytest.raises(ExternalApiUnavailableError):
+        provider.fetch_daily_high(
+            city=city,
+            target_date=date(2026, 3, 25),
+            source_url="https://www.wunderground.com/history/daily/cn/shanghai/ZSPD",
+        )
+
+
+def test_wunderground_provider_prefers_temperature_max_over_calendar_day_temperature_max() -> None:
+    html = (
+        '"calendarDayTemperatureMax":[51,50,68],'
+        '"temperatureMax":[null,38,68],'
+        '"validTimeLocal":["2026-04-06T07:00:00-0500","2026-04-07T07:00:00-0500","2026-04-08T07:00:00-0500"]'
+    )
+    provider = WundergroundTemperatureProvider(http_client=_FakeHttpClient(html))  # type: ignore[arg-type]
+    city = ResolvedCity(
+        city_key="Chicago",
+        requested_name="Chicago",
+        display_name="Chicago, Illinois, United States",
+        timezone="America/Chicago",
+        latitude=41.8781,
+        longitude=-87.6298,
+        country_code="US",
+        country="United States",
+        admin1="Illinois",
+        reference_unit="F",
+        wunderground_url="https://www.wunderground.com/history/daily/us/il/chicago/KORD",
+        market_terms=("chicago",),
     )
 
-    assert reference.high_f == 62
-    assert str(reference.high_c) == "16.667"
-    assert reference.source_url == "https://www.wunderground.com/history/daily/cn/shanghai/ZSPD"
+    reference = provider.fetch_daily_high(
+        city=city,
+        target_date=date(2026, 4, 7),
+        source_url="https://www.wunderground.com/history/daily/us/il/chicago/KORD",
+    )
+
+    assert reference.high_f == 38
+    assert str(reference.high_c) == "3.333"
 
 
 def test_wunderground_provider_derives_hourly_station_url_and_extracts_hourly_points() -> None:
@@ -171,7 +203,7 @@ def test_wunderground_provider_derives_hourly_station_url_and_extracts_hourly_po
         source_url=daily_url,
     )
 
-    assert reference.high_f == 62
+    assert reference.high_f == 61
     assert reference.hourly_source_url == hourly_url
     assert reference.hourly_high_f == 61
     assert str(reference.hourly_high_c) == "16.111"

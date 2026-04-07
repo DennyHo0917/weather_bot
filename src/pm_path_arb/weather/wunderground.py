@@ -42,29 +42,23 @@ def _looks_like_hourly_valid_times(values: list[object]) -> bool:
 def _extract_daily_high_f(text: str, *, target_iso: str) -> Decimal:
     valid_times_series = _extract_json_arrays(text, "validTimeLocal")
     candidates: list[tuple[tuple[int, int, int, int], Decimal]] = []
-
-    for series_priority, field_name in enumerate(("calendarDayTemperatureMax", "temperatureMax")):
-        try:
-            temperatures_series = _extract_json_arrays(text, field_name)
-        except ExternalApiUnavailableError:
+    temperatures_series = _extract_json_arrays(text, "temperatureMax")
+    for temperatures, valid_times in zip(temperatures_series, valid_times_series, strict=False):
+        if not temperatures or not valid_times or _looks_like_hourly_valid_times(valid_times):
             continue
-        for temperatures, valid_times in zip(temperatures_series, valid_times_series, strict=False):
-            if not temperatures or not valid_times or _looks_like_hourly_valid_times(valid_times):
+        first_date = str(valid_times[0])[:10]
+        for index, (value, raw_time) in enumerate(zip(temperatures, valid_times, strict=False)):
+            if value in {None, ""} or raw_time in {None, ""}:
                 continue
-            first_date = str(valid_times[0])[:10]
-            for index, (value, raw_time) in enumerate(zip(temperatures, valid_times, strict=False)):
-                if value in {None, ""} or raw_time in {None, ""}:
-                    continue
-                local_date = str(raw_time)[:10]
-                if local_date != target_iso:
-                    continue
-                score = (
-                    series_priority,
-                    0 if first_date >= target_iso else 1,
-                    len(valid_times),
-                    index,
-                )
-                candidates.append((score, Decimal(str(value))))
+            local_date = str(raw_time)[:10]
+            if local_date != target_iso:
+                continue
+            score = (
+                0 if first_date >= target_iso else 1,
+                len(valid_times),
+                index,
+            )
+            candidates.append((score, Decimal(str(value))))
     if not candidates:
         raise ExternalApiUnavailableError(f"Wunderground forecast did not include daily high for {target_iso}")
     _, high_f = min(candidates, key=lambda item: item[0])
