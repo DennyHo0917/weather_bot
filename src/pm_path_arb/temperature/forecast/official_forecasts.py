@@ -16,10 +16,24 @@ _WUNDERGROUND_HOSTS = {"wunderground.com"}
 _WEATHER_GOV_HOSTS = {"weather.gov", "noaa.gov"}
 _WEATHER_GOV_HK_HOSTS = {"weather.gov.hk"}
 _SAME_DAY_FORECAST_START_HOUR = 1
+_WUNDERGROUND_DAILY_HOURLY_MISMATCH_THRESHOLD_F = Decimal("2")
 
 
 def _fahrenheit_to_celsius(value_f: Decimal) -> Decimal:
     return ((value_f - Decimal("32")) * Decimal("5")) / Decimal("9")
+
+
+def _wunderground_daily_hourly_mismatch_reason(
+    *,
+    daily_high_f: Decimal,
+    hourly_high_f: Decimal,
+) -> str | None:
+    if abs(daily_high_f - hourly_high_f) <= _WUNDERGROUND_DAILY_HOURLY_MISMATCH_THRESHOLD_F:
+        return None
+    return (
+        "wunderground_daily_hourly_mismatch:"
+        f"daily={daily_high_f}:hourly={hourly_high_f}"
+    )
 
 
 class TemperatureOfficialForecastService:
@@ -106,6 +120,17 @@ class TemperatureOfficialForecastService:
                 built_at=built_at,
                 reason=str(exc),
             )
+        if reference.hourly_high_f is not None:
+            mismatch_reason = _wunderground_daily_hourly_mismatch_reason(
+                daily_high_f=reference.high_f,
+                hourly_high_f=reference.hourly_high_f,
+            )
+            if mismatch_reason is not None:
+                return self._failed_snapshot(
+                    request=request,
+                    built_at=built_at,
+                    reason=mismatch_reason,
+                )
         return OfficialForecastSnapshot(
             forecast_id=(
                 f"official-forecast:wunderground:{request.city_key}:"

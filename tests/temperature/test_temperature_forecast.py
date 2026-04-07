@@ -26,7 +26,11 @@ from pm_path_arb.temperature.forecast.providers import (
     TropicalTidbitsReferenceProvider,
     WindyReferenceProvider,
 )
-from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot, ProviderForecast
+from pm_path_arb.temperature.models.forecasts import (
+    OfficialForecastSnapshot,
+    OfficialObservationSnapshot,
+    ProviderForecast,
+)
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
 
@@ -515,6 +519,22 @@ class _NullOfficialForecastService:
         return None
 
 
+class _FailingOfficialForecastService:
+    def __init__(self, reason: str) -> None:
+        self._reason = reason
+
+    def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialForecastSnapshot:
+        return OfficialForecastSnapshot(
+            forecast_id="forecast-failed",
+            source_name="wunderground.com",
+            source_url=request.resolution_source.url if request.resolution_source is not None else None,
+            status="failed",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            metadata={"reason": self._reason},
+        )
+
+
 def test_forecast_pipeline_service_builds_distribution_and_keeps_failed_provider_records() -> None:
     registry = ForecastProviderRegistry(
         [
@@ -570,4 +590,27 @@ def test_forecast_pipeline_logs_not_yet_available_official_observation_reason() 
 
     assert logger.messages == [
         "官方观测暂不可用，跳过城市：london 2026-04-01，原因：history 返回空数据，官方数据尚未发布"
+    ]
+
+
+def test_forecast_pipeline_logs_chinese_official_forecast_reason() -> None:
+    logger = _FakeLogger()
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_FailingObservationService("wunderground_observation_not_yet_available"),
+        official_forecast_service=_FailingOfficialForecastService(
+            "wunderground_daily_hourly_mismatch:daily=67:hourly=76"
+        ),
+        logger=logger,
+    )
+
+    service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        require_primary_ensemble=False,
+    )
+
+    assert logger.messages == [
+        "官方观测暂不可用，跳过城市：london 2026-04-01，原因：history 返回空数据，官方数据尚未发布",
+        "官方预报获取失败，跳过城市：london 2026-04-01，原因：WU 日最高温与逐小时高温不一致（日高温=67°F，小时高温=76°F）",
     ]

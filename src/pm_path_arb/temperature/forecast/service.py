@@ -19,13 +19,46 @@ from pm_path_arb.temperature.models.forecasts import (
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
 
+def _format_official_reason(reason: str | None) -> str:
+    if reason in {None, "", "unknown"}:
+        return "未知原因"
+    if reason == "wunderground_observation_not_yet_available":
+        return "history 返回空数据，官方数据尚未发布"
+    if reason == "wunderground_timeseries_observation_unavailable":
+        return "WU 真实历史接口暂不可用"
+    if reason.startswith("wunderground_timeseries_observation_unavailable:"):
+        detail = reason.split(":", 1)[1].strip()
+        if detail:
+            return f"WU 真实历史接口暂不可用（{detail}）"
+        return "WU 真实历史接口暂不可用"
+    if reason.startswith("wunderground_daily_hourly_mismatch:"):
+        parts = {}
+        for item in reason.split(":", 1)[1].split(":"):
+            if "=" not in item:
+                continue
+            key, value = item.split("=", 1)
+            parts[key] = value
+        daily = parts.get("daily")
+        hourly = parts.get("hourly")
+        if daily is not None and hourly is not None:
+            return f"WU 日最高温与逐小时高温不一致（日高温={daily}°F，小时高温={hourly}°F）"
+        return "WU 日最高温与逐小时高温不一致"
+    if reason == "weather_gov_missing_station_id":
+        return "weather.gov 缺少站点 ID"
+    return reason
+
+
 def _official_observation_warning(reason: str | None) -> tuple[str, tuple[str, ...]]:
     if reason == "wunderground_observation_not_yet_available":
         return (
             "官方观测暂不可用，跳过城市：%s %s，原因：history 返回空数据，官方数据尚未发布",
             (),
         )
-    return ("官方观测获取失败，跳过城市：%s %s，原因：%s", (reason or "unknown",))
+    return ("官方观测获取失败，跳过城市：%s %s，原因：%s", (_format_official_reason(reason),))
+
+
+def _official_forecast_warning(reason: str | None) -> tuple[str, tuple[str, ...]]:
+    return ("官方预报获取失败，跳过城市：%s %s，原因：%s", (_format_official_reason(reason),))
 
 
 class TemperatureForecastPipelineService:
@@ -77,6 +110,20 @@ class TemperatureForecastPipelineService:
             request=request,
             built_at=fetched_at,
         )
+        if (
+            official_forecast is not None
+            and official_forecast.status == "failed"
+            and self._logger is not None
+        ):
+            warning_message, warning_extra_args = _official_forecast_warning(
+                official_forecast.metadata.get("reason")
+            )
+            self._logger.warning(
+                warning_message,
+                request.city_key,
+                request.target_date.isoformat(),
+                *warning_extra_args,
+            )
         if not require_primary_ensemble:
             return self._build_official_only_result(
                 request=request,

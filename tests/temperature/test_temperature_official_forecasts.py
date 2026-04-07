@@ -7,23 +7,31 @@ from pm_path_arb.temperature.types import TemperatureMetric
 
 
 class _StubDailyHighReference:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        high_c: str = "28",
+        high_f: str = "82.4",
+        hourly_high_f: str | None = None,
+        hourly_high_c: str | None = None,
+    ) -> None:
         self.source_url = "https://www.wunderground.com/history/daily/cn/shanghai/ZSSS"
         self.hourly_source_url = "https://www.wunderground.com/hourly/cn/shanghai/ZSSS/date/2026-04-06"
-        self.high_c = Decimal("28")
-        self.high_f = Decimal("82.4")
-        self.hourly_high_f = None
-        self.hourly_high_c = None
+        self.high_c = Decimal(high_c)
+        self.high_f = Decimal(high_f)
+        self.hourly_high_f = None if hourly_high_f is None else Decimal(hourly_high_f)
+        self.hourly_high_c = None if hourly_high_c is None else Decimal(hourly_high_c)
 
 
 class _StubWundergroundProvider:
-    def __init__(self) -> None:
+    def __init__(self, *, reference: _StubDailyHighReference | None = None) -> None:
         self.calls: list[tuple[str, date]] = []
+        self.reference = reference or _StubDailyHighReference()
 
     def fetch_daily_high(self, *, city, target_date, source_url):
         del source_url
         self.calls.append((city.city_key, target_date))
-        return _StubDailyHighReference()
+        return self.reference
 
 
 def _request() -> ForecastRequest:
@@ -70,4 +78,26 @@ def test_official_forecast_service_allows_same_day_after_local_one_am() -> None:
     assert snapshot is not None
     assert snapshot.status == "success"
     assert snapshot.predicted_high_c == Decimal("28")
+    assert provider.calls == [("shanghai", date(2026, 4, 6))]
+
+
+def test_official_forecast_service_fails_closed_on_wunderground_daily_hourly_mismatch() -> None:
+    provider = _StubWundergroundProvider(
+        reference=_StubDailyHighReference(
+            high_c="19.444",
+            high_f="67",
+            hourly_high_f="76",
+            hourly_high_c="24.444",
+        )
+    )
+    service = TemperatureOfficialForecastService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=_request(),
+        built_at=datetime(2026, 4, 5, 17, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "failed"
+    assert snapshot.metadata["reason"] == "wunderground_daily_hourly_mismatch:daily=67:hourly=76"
     assert provider.calls == [("shanghai", date(2026, 4, 6))]
