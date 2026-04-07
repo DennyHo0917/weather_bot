@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Protocol
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -13,6 +15,7 @@ from pm_path_arb.common.time import utc_now
 from pm_path_arb.weather.models import HourlyTemperaturePoint, ResolvedCity, TemperatureReference
 
 _ARRAY_TEMPLATE = r'"{name}":(\[[^\]]*\])'
+_SUN_API_KEY_PATTERN = r'"(?:SUN_PWS_HISTORY_API_KEY|SUN_API_KEY)":"([^"]+)"'
 
 
 def _extract_json_arrays(text: str, field_name: str) -> list[list[object]]:
@@ -66,6 +69,27 @@ def _extract_daily_high_f(text: str, *, target_iso: str) -> Decimal:
         raise ExternalApiUnavailableError(f"Wunderground forecast did not include daily high for {target_iso}")
     _, high_f = min(candidates, key=lambda item: item[0])
     return high_f
+
+
+def _extract_wunderground_api_key(text: str) -> str:
+    match = re.search(_SUN_API_KEY_PATTERN, text)
+    if match is None:
+        raise ExternalApiUnavailableError("Wunderground page is missing SUN API key")
+    return match.group(1)
+
+
+def _extract_station_code(source_url: str) -> str:
+    segments = [segment for segment in str(source_url or "").split("?", 1)[0].split("/") if segment]
+    if not segments:
+        raise ExternalApiUnavailableError("Wunderground source URL is missing station code")
+    if "date" in segments:
+        date_index = segments.index("date")
+        if date_index > 0:
+            return segments[date_index - 1].upper()
+    station_code = segments[-1]
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", station_code) and len(segments) >= 2:
+        station_code = segments[-2]
+    return station_code.upper()
 
 
 def _best_matching_series(
@@ -141,6 +165,153 @@ def _extract_hourly_points(text: str, *, target_date: date) -> list[HourlyTemper
     return best_points
 
 
+def _extract_hourly_history_points(
+    text: str,
+    *,
+    target_date: date,
+) -> list[HourlyTemperaturePoint]:
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ExternalApiUnavailableError("Wunderground hourly history response was not valid JSON") from exc
+
+    valid_times = payload.get("validTimeLocal")
+    temperatures = payload.get("temperature")
+    if not isinstance(valid_times, list) or not isinstance(temperatures, list):
+        raise ExternalApiUnavailableError("Wunderground hourly history response is missing hourly arrays")
+
+    feels_like_series = payload.get("temperatureFeelsLike")
+    conditions_series = payload.get("wxPhraseLong") or payload.get("wxPhraseShort")
+    points: list[HourlyTemperaturePoint] = []
+    for index, (raw_time, raw_temp) in enumerate(zip(valid_times, temperatures, strict=False)):
+        if raw_time in {None, ""} or raw_temp in {None, ""}:
+            continue
+        try:
+            local_time = datetime.fromisoformat(str(raw_time).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if local_time.date() != target_date:
+            continue
+        temperature_f = Decimal(str(raw_temp))
+        feels_like_f = None
+        if (
+            isinstance(feels_like_series, list)
+            and index < len(feels_like_series)
+            and feels_like_series[index] not in {None, ""}
+        ):
+            feels_like_f = Decimal(str(feels_like_series[index]))
+        condition = None
+        if (
+            isinstance(conditions_series, list)
+            and index < len(conditions_series)
+            and conditions_series[index] not in {None, ""}
+        ):
+            condition = str(conditions_series[index])
+        points.append(
+            HourlyTemperaturePoint(
+                local_time=local_time,
+                temperature_f=temperature_f,
+                temperature_c=_fahrenheit_to_celsius(temperature_f),
+                feels_like_f=feels_like_f,
+                feels_like_c=(
+                    _fahrenheit_to_celsius(feels_like_f)
+                    if feels_like_f is not None
+                    else None
+                ),
+                condition=condition,
+            )
+        )
+    points.sort(key=lambda item: item.local_time)
+    if not points:
+        raise ExternalApiUnavailableError(
+            f"Wunderground hourly history did not include observations for {target_date.isoformat()}"
+        )
+    return points
+
+
+def _extract_observation_timeseries_points(
+    text: str,
+    *,
+    target_date: date,
+    timezone_name: str,
+) -> list[HourlyTemperaturePoint]:
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ExternalApiUnavailableError(
+            "Wunderground observation timeseries response was not valid JSON"
+        ) from exc
+
+    observations = payload.get("observations")
+    if isinstance(observations, dict):
+        observations = [observations]
+    if not isinstance(observations, list):
+        raise ExternalApiUnavailableError(
+            "Wunderground observation timeseries response is missing observations"
+        )
+
+    timezone = ZoneInfo(timezone_name)
+    points: list[HourlyTemperaturePoint] = []
+    for observation in observations:
+        if not isinstance(observation, dict):
+            continue
+        raw_temp = observation.get("temp")
+        raw_valid_time = observation.get("valid_time_gmt")
+        if raw_temp in {None, ""} or raw_valid_time in {None, ""}:
+            continue
+        try:
+            local_time = datetime.fromtimestamp(int(raw_valid_time), UTC).astimezone(timezone)
+        except (TypeError, ValueError, OSError):
+            continue
+        if local_time.date() != target_date:
+            continue
+        temperature_f = Decimal(str(raw_temp))
+        feels_like_f = None
+        raw_feels_like = observation.get("feels_like")
+        if raw_feels_like not in {None, ""}:
+            feels_like_f = Decimal(str(raw_feels_like))
+        condition = observation.get("wx_phrase")
+        points.append(
+            HourlyTemperaturePoint(
+                local_time=local_time,
+                temperature_f=temperature_f,
+                temperature_c=_fahrenheit_to_celsius(temperature_f),
+                feels_like_f=feels_like_f,
+                feels_like_c=(
+                    _fahrenheit_to_celsius(feels_like_f)
+                    if feels_like_f is not None
+                    else None
+                ),
+                condition=str(condition) if condition not in {None, ""} else None,
+            )
+        )
+    points.sort(key=lambda item: item.local_time)
+    if not points:
+        raise ExternalApiUnavailableError(
+            f"Wunderground observation timeseries did not include observations for {target_date.isoformat()}"
+        )
+    return points
+
+
+def _extract_location_point_coordinates(text: str) -> tuple[float, float]:
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ExternalApiUnavailableError("Wunderground location point response was not valid JSON") from exc
+
+    location = payload.get("location")
+    if not isinstance(location, dict):
+        raise ExternalApiUnavailableError("Wunderground location point response is missing location")
+    latitude = location.get("latitude")
+    longitude = location.get("longitude")
+    if latitude in {None, ""} or longitude in {None, ""}:
+        raise ExternalApiUnavailableError("Wunderground location point response is missing coordinates")
+    try:
+        return float(latitude), float(longitude)
+    except (TypeError, ValueError) as exc:
+        raise ExternalApiUnavailableError("Wunderground location point response has invalid coordinates") from exc
+
+
 class TemperatureReferenceProvider(Protocol):
     def fetch_daily_high(
         self,
@@ -209,6 +380,112 @@ class WundergroundTemperatureProvider:
             fetched_at=utc_now(),
         )
 
+    def fetch_hourly_history(
+        self,
+        *,
+        city: ResolvedCity,
+        target_date: date,
+        source_url: str | None = None,
+    ) -> TemperatureReference:
+        resolved_source_url = source_url or city.wunderground_url
+        api_key: str | None = None
+        for candidate_url in self._history_source_candidates(
+            source_url=resolved_source_url,
+            city=city,
+            target_date=target_date,
+        ):
+            try:
+                page_text = self._fetch_page_text(candidate_url)
+            except Exception:
+                continue
+            try:
+                api_key = _extract_wunderground_api_key(page_text)
+            except ExternalApiUnavailableError:
+                continue
+            break
+        if api_key is None:
+            raise ExternalApiUnavailableError("Wunderground history page is missing hourly history credentials")
+
+        station_code = _extract_station_code(resolved_source_url)
+        api_url = self._hourly_history_api_url(station_code=station_code, api_key=api_key)
+        history_text = self._fetch_page_text(api_url)
+        hourly_points = _extract_hourly_history_points(history_text, target_date=target_date)
+        hourly_high_f = max(point.temperature_f for point in hourly_points)
+        hourly_high_c = _fahrenheit_to_celsius(hourly_high_f)
+        return TemperatureReference(
+            target_date=target_date,
+            source_url=resolved_source_url,
+            source_unit="F",
+            high_f=hourly_high_f,
+            high_c=hourly_high_c,
+            hourly_source_url=api_url,
+            hourly_high_f=hourly_high_f,
+            hourly_high_c=hourly_high_c,
+            hourly_points=hourly_points,
+            fetched_at=utc_now(),
+        )
+
+    def fetch_observation_timeseries(
+        self,
+        *,
+        city: ResolvedCity,
+        target_date: date,
+        source_url: str | None = None,
+    ) -> TemperatureReference:
+        resolved_source_url = source_url or city.wunderground_url
+        api_key: str | None = None
+        for candidate_url in self._history_source_candidates(
+            source_url=resolved_source_url,
+            city=city,
+            target_date=target_date,
+        ):
+            try:
+                page_text = self._fetch_page_text(candidate_url)
+            except Exception:
+                continue
+            try:
+                api_key = _extract_wunderground_api_key(page_text)
+            except ExternalApiUnavailableError:
+                continue
+            break
+        if api_key is None:
+            raise ExternalApiUnavailableError(
+                "Wunderground history page is missing observation timeseries credentials"
+            )
+
+        station_code = _extract_station_code(resolved_source_url)
+        station_location_url = self._station_location_api_url(
+            station_code=station_code,
+            api_key=api_key,
+        )
+        station_location_text = self._fetch_page_text(station_location_url)
+        station_latitude, station_longitude = _extract_location_point_coordinates(station_location_text)
+        api_url = self._observation_timeseries_api_url(
+            latitude=station_latitude,
+            longitude=station_longitude,
+            api_key=api_key,
+        )
+        timeseries_text = self._fetch_page_text(api_url)
+        hourly_points = _extract_observation_timeseries_points(
+            timeseries_text,
+            target_date=target_date,
+            timezone_name=city.timezone,
+        )
+        hourly_high_f = max(point.temperature_f for point in hourly_points)
+        hourly_high_c = _fahrenheit_to_celsius(hourly_high_f)
+        return TemperatureReference(
+            target_date=target_date,
+            source_url=resolved_source_url,
+            source_unit="F",
+            high_f=hourly_high_f,
+            high_c=hourly_high_c,
+            hourly_source_url=api_url,
+            hourly_high_f=hourly_high_f,
+            hourly_high_c=hourly_high_c,
+            hourly_points=hourly_points,
+            fetched_at=utc_now(),
+        )
+
     def _fetch_page_text(self, url: str) -> str:
         response = self._client.get(url)
         response.raise_for_status()
@@ -243,3 +520,55 @@ class WundergroundTemperatureProvider:
             seen.add(url)
             deduped.append(url)
         return deduped
+
+    @staticmethod
+    def _history_source_candidates(
+        *,
+        source_url: str,
+        city: ResolvedCity,
+        target_date: date,
+    ) -> list[str]:
+        candidates: list[str] = []
+        for raw_url in (source_url, city.wunderground_url):
+            normalized = str(raw_url or "").strip().rstrip("/")
+            if not normalized:
+                continue
+            base_url = normalized.split("/date/", 1)[0]
+            if "/history/daily/" in base_url:
+                candidates.append(f"{base_url}/date/{target_date.isoformat()}")
+            candidates.append(base_url)
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for url in candidates:
+            if url in seen:
+                continue
+            seen.add(url)
+            deduped.append(url)
+        return deduped
+
+    @staticmethod
+    def _hourly_history_api_url(*, station_code: str, api_key: str) -> str:
+        return (
+            "https://api.weather.com/v3/wx/conditions/historical/hourly/1day"
+            f"?icaoCode={quote(station_code)}&units=e&language=en-US&format=json&apiKey={quote(api_key)}"
+        )
+
+    @staticmethod
+    def _observation_timeseries_api_url(
+        *,
+        latitude: float,
+        longitude: float,
+        api_key: str,
+    ) -> str:
+        return (
+            "https://api.weather.com/v1/geocode/"
+            f"{quote(str(latitude))}/{quote(str(longitude))}/observations/timeseries.json"
+            f"?language=en-US&units=e&hours=23&apiKey={quote(api_key)}"
+        )
+
+    @staticmethod
+    def _station_location_api_url(*, station_code: str, api_key: str) -> str:
+        return (
+            "https://api.weather.com/v3/location/point"
+            f"?apiKey={quote(api_key)}&language=en-US&icaoCode={quote(station_code)}&format=json"
+        )

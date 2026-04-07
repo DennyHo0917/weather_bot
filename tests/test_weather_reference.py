@@ -1,4 +1,5 @@
 from datetime import date
+import json
 
 from pm_path_arb.weather.models import ResolvedCity
 from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
@@ -179,3 +180,122 @@ def test_wunderground_provider_derives_hourly_station_url_and_extracts_hourly_po
     assert reference.hourly_points[1].temperature_f == 61
     assert reference.hourly_points[1].condition == "Cloudy"
     assert client.urls == [daily_url, hourly_url]
+
+
+def test_wunderground_provider_fetches_hourly_history_from_history_page_api() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
+    dated_daily_url = f"{daily_url}/date/2026-04-06"
+    api_url = (
+        "https://api.weather.com/v3/wx/conditions/historical/hourly/1day"
+        "?icaoCode=KLAX&units=e&language=en-US&format=json&apiKey=test-key"
+    )
+    page_html = (
+        '"SUN_API_KEY":"test-key",'
+        '"calendarDayTemperatureMax":[88],'
+        '"temperatureMax":[88],'
+        '"validTimeLocal":["2026-04-06T07:00:00-0700"]'
+    )
+    history_payload = (
+        '{"validTimeLocal":["2026-04-05T23:00:00-0700","2026-04-06T10:00:00-0700","2026-04-06T11:00:00-0700"],'
+        '"temperature":[63,70,76],'
+        '"temperatureFeelsLike":[63,70,76],'
+        '"wxPhraseLong":["Clear","Sunny","Sunny"]}'
+    )
+    client = _MappedHttpClient(
+        {
+            dated_daily_url: page_html,
+            daily_url: page_html,
+            api_url: history_payload,
+        }
+    )
+    provider = WundergroundTemperatureProvider(http_client=client)  # type: ignore[arg-type]
+    city = ResolvedCity(
+        city_key="Los Angeles",
+        requested_name="Los Angeles",
+        display_name="Los Angeles, California, United States",
+        timezone="America/Los_Angeles",
+        latitude=33.9425,
+        longitude=-118.4081,
+        country_code="US",
+        country="United States",
+        admin1="California",
+        reference_unit="F",
+        wunderground_url=daily_url,
+        market_terms=("los angeles",),
+    )
+
+    reference = provider.fetch_hourly_history(
+        city=city,
+        target_date=date(2026, 4, 6),
+        source_url=daily_url,
+    )
+
+    assert reference.source_url == daily_url
+    assert reference.hourly_source_url == api_url
+    assert reference.high_f == 76
+    assert round(float(reference.high_c), 3) == 24.444
+    assert len(reference.hourly_points) == 2
+    assert reference.hourly_points[0].local_time.isoformat() == "2026-04-06T10:00:00-07:00"
+    assert reference.hourly_points[1].temperature_f == 76
+    assert client.urls == [dated_daily_url, api_url]
+
+
+def test_wunderground_provider_fetches_observation_timeseries_for_same_day_history() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
+    dated_daily_url = f"{daily_url}/date/2026-04-06"
+    station_location_url = (
+        "https://api.weather.com/v3/location/point"
+        "?apiKey=test-key&language=en-US&icaoCode=KLAX&format=json"
+    )
+    api_url = (
+        "https://api.weather.com/v1/geocode/33.96/-118.4/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
+    )
+    page_html = '"SUN_API_KEY":"test-key"'
+    station_location_payload = json.dumps({"location": {"latitude": 33.96, "longitude": -118.4}})
+    timeseries_payload = json.dumps(
+        {
+            "observations": [
+                {"valid_time_gmt": 1775497980, "temp": 75, "feels_like": 75, "wx_phrase": "Mostly Cloudy"},
+                {"valid_time_gmt": 1775501580, "temp": 77, "feels_like": 77, "wx_phrase": "Mostly Cloudy"},
+            ]
+        }
+    )
+    client = _MappedHttpClient(
+        {
+            dated_daily_url: page_html,
+            daily_url: page_html,
+            station_location_url: station_location_payload,
+            api_url: timeseries_payload,
+        }
+    )
+    provider = WundergroundTemperatureProvider(http_client=client)  # type: ignore[arg-type]
+    city = ResolvedCity(
+        city_key="Los Angeles",
+        requested_name="Los Angeles",
+        display_name="Los Angeles, California, United States",
+        timezone="America/Los_Angeles",
+        latitude=34.05223,
+        longitude=-118.24368,
+        country_code="US",
+        country="United States",
+        admin1="California",
+        reference_unit="F",
+        wunderground_url=daily_url,
+        market_terms=("los angeles",),
+    )
+
+    reference = provider.fetch_observation_timeseries(
+        city=city,
+        target_date=date(2026, 4, 6),
+        source_url=daily_url,
+    )
+
+    assert reference.source_url == daily_url
+    assert reference.hourly_source_url == api_url
+    assert reference.high_f == 77
+    assert round(float(reference.high_c), 3) == 25.0
+    assert len(reference.hourly_points) == 2
+    assert reference.hourly_points[1].local_time.isoformat() == "2026-04-06T11:53:00-07:00"
+    assert reference.hourly_points[1].temperature_f == 77
+    assert client.urls == [dated_daily_url, station_location_url, api_url]

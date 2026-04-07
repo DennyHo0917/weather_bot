@@ -167,6 +167,7 @@ def build_temperature_paper_stack(
     forecast_service = TemperatureForecastPipelineService(
         registry=forecast_registry,
         ensemble_service=build_temperature_ensemble_service(strategy_config),
+        logger=context.logger,
     )
     forecast_cycle_builder = TemperatureForecastCycleBuilder(forecast_service=forecast_service)
 

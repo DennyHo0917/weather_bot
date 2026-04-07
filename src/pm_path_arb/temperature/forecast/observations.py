@@ -81,28 +81,48 @@ class TemperatureOfficialObservationService:
             wunderground_url=str(request.resolution_source.url or ""),
             market_terms=(request.city_key,),
         )
-        try:
-            reference = self._wunderground_provider.fetch_daily_high(
-                city=city,
-                target_date=request.target_date,
-                source_url=request.resolution_source.url,
-            )
-        except ExternalApiUnavailableError as exc:
-            return self._failed_snapshot(
-                request=request,
-                built_at=built_at,
-                reason=str(exc),
-            )
-        except Exception as exc:
-            return self._failed_snapshot(
-                request=request,
-                built_at=built_at,
-                reason=str(exc),
-            )
-
         timezone = ZoneInfo(request.timezone)
         local_today = built_at.astimezone(timezone).date()
         same_local_day = request.target_date == local_today
+
+        if same_local_day:
+            try:
+                reference = self._wunderground_provider.fetch_observation_timeseries(
+                    city=city,
+                    target_date=request.target_date,
+                    source_url=request.resolution_source.url,
+                )
+            except ExternalApiUnavailableError:
+                return self._failed_snapshot(
+                    request=request,
+                    built_at=built_at,
+                    reason="wunderground_timeseries_observation_unavailable",
+                )
+            except Exception as exc:
+                return self._failed_snapshot(
+                    request=request,
+                    built_at=built_at,
+                    reason=f"wunderground_timeseries_observation_unavailable:{exc}",
+                )
+        else:
+            try:
+                reference = self._wunderground_provider.fetch_daily_high(
+                    city=city,
+                    target_date=request.target_date,
+                    source_url=request.resolution_source.url,
+                )
+            except ExternalApiUnavailableError as exc:
+                return self._failed_snapshot(
+                    request=request,
+                    built_at=built_at,
+                    reason=str(exc),
+                )
+            except Exception as exc:
+                return self._failed_snapshot(
+                    request=request,
+                    built_at=built_at,
+                    reason=str(exc),
+                )
 
         hourly_points = [
             point

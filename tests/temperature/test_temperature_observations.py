@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -31,23 +32,60 @@ class _MappedHttpClient:
         return _FakeResponse(self._payloads[url])
 
 
+def _timeseries_payload(*observations: dict[str, object]) -> str:
+    return json.dumps({"observations": list(observations)})
+
+
+def _station_location_url(*, station_code: str) -> str:
+    return (
+        "https://api.weather.com/v3/location/point"
+        f"?apiKey=test-key&language=en-US&icaoCode={station_code}&format=json"
+    )
+
+
+def _station_location_payload(*, latitude: float, longitude: float) -> str:
+    return json.dumps({"location": {"latitude": latitude, "longitude": longitude}})
+
+
+def _timeseries_observation(
+    local_time: str,
+    *,
+    temp: int,
+    feels_like: int | None = None,
+    phrase: str = "Sunny",
+) -> dict[str, object]:
+    local_dt = datetime.fromisoformat(local_time)
+    return {
+        "valid_time_gmt": int(local_dt.astimezone(UTC).timestamp()),
+        "temp": temp,
+        "feels_like": temp if feels_like is None else feels_like,
+        "wx_phrase": phrase,
+    }
+
+
 def test_official_observation_service_builds_wunderground_snapshot_and_detects_pullback() -> None:
     daily_url = "https://www.wunderground.com/history/daily/cn/taipei/RCTP"
-    hourly_url = "https://www.wunderground.com/hourly/cn/taipei/RCTP/date/2026-04-02"
-    daily_html = (
-        '"calendarDayTemperatureMax":[77],'
-        '"temperatureMax":[77],'
-        '"validTimeLocal":["2026-04-02T07:00:00+0800"]'
+    dated_daily_url = f"{daily_url}/date/2026-04-02"
+    station_location_url = _station_location_url(station_code="RCTP")
+    api_url = (
+        "https://api.weather.com/v1/geocode/25.0777/121.2328/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
     )
-    hourly_html = (
-        daily_html
-        + '"temperature":[74,77,75],'
-        '"temperatureFeelsLike":[74,77,75],'
-        '"wxPhraseShort":["Sunny","Sunny","Sunny"],'
-        '"validTimeLocal":["2026-04-02T12:00:00+0800","2026-04-02T13:00:00+0800","2026-04-02T14:00:00+0800"]'
+    daily_html = '"SUN_API_KEY":"test-key"'
+    history_payload = _timeseries_payload(
+        _timeseries_observation("2026-04-02T12:00:00+08:00", temp=74),
+        _timeseries_observation("2026-04-02T13:00:00+08:00", temp=77),
+        _timeseries_observation("2026-04-02T14:00:00+08:00", temp=75),
     )
     provider = WundergroundTemperatureProvider(
-        http_client=_MappedHttpClient({daily_url: daily_html, hourly_url: hourly_html})
+        http_client=_MappedHttpClient(
+            {
+                dated_daily_url: daily_html,
+                daily_url: daily_html,
+                station_location_url: _station_location_payload(latitude=25.0777, longitude=121.2328),
+                api_url: history_payload,
+            }
+        )
     )
     service = TemperatureOfficialObservationService(wunderground_provider=provider)
 
@@ -81,21 +119,28 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
 
 def test_wunderground_same_day_observation_ignores_future_hourly_points() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
-    hourly_url = "https://www.wunderground.com/hourly/us/ga/atlanta/KATL/date/2026-04-03"
-    daily_html = (
-        '"calendarDayTemperatureMax":[83],'
-        '"temperatureMax":[83],'
-        '"validTimeLocal":["2026-04-03T07:00:00-0400"]'
+    dated_daily_url = f"{daily_url}/date/2026-04-03"
+    station_location_url = _station_location_url(station_code="KATL")
+    api_url = (
+        "https://api.weather.com/v1/geocode/33.6407/-84.4277/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
     )
-    hourly_html = (
-        daily_html
-        + '"temperature":[71,72,83,80],'
-        '"temperatureFeelsLike":[71,72,83,80],'
-        '"wxPhraseShort":["Sunny","Sunny","Sunny","Sunny"],'
-        '"validTimeLocal":["2026-04-03T10:00:00-0400","2026-04-03T11:00:00-0400","2026-04-03T16:00:00-0400","2026-04-03T17:00:00-0400"]'
+    daily_html = '"SUN_API_KEY":"test-key"'
+    history_payload = _timeseries_payload(
+        _timeseries_observation("2026-04-03T10:00:00-04:00", temp=71),
+        _timeseries_observation("2026-04-03T11:00:00-04:00", temp=72),
+        _timeseries_observation("2026-04-03T16:00:00-04:00", temp=83),
+        _timeseries_observation("2026-04-03T17:00:00-04:00", temp=80),
     )
     provider = WundergroundTemperatureProvider(
-        http_client=_MappedHttpClient({daily_url: daily_html, hourly_url: hourly_html})
+        http_client=_MappedHttpClient(
+            {
+                dated_daily_url: daily_html,
+                daily_url: daily_html,
+                station_location_url: _station_location_payload(latitude=33.6407, longitude=-84.4277),
+                api_url: history_payload,
+            }
+        )
     )
     service = TemperatureOfficialObservationService(wunderground_provider=provider)
 
@@ -130,21 +175,26 @@ def test_wunderground_same_day_observation_ignores_future_hourly_points() -> Non
 
 def test_wunderground_same_day_observation_truncates_bucket_before_breakout() -> None:
     daily_url = "https://www.wunderground.com/history/daily/es/madrid/LEMD"
-    hourly_url = "https://www.wunderground.com/hourly/es/madrid/LEMD/date/2026-04-04"
-    daily_html = (
-        '"calendarDayTemperatureMax":[75],'
-        '"temperatureMax":[75],'
-        '"validTimeLocal":["2026-04-04T07:00:00+0200"]'
+    dated_daily_url = f"{daily_url}/date/2026-04-04"
+    station_location_url = _station_location_url(station_code="LEMD")
+    api_url = (
+        "https://api.weather.com/v1/geocode/40.4893/-3.5676/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
     )
-    hourly_html = (
-        daily_html
-        + '"temperature":[74,75],'
-        '"temperatureFeelsLike":[74,75],'
-        '"wxPhraseShort":["Sunny","Sunny"],'
-        '"validTimeLocal":["2026-04-04T17:00:00+0200","2026-04-04T18:00:00+0200"]'
+    daily_html = '"SUN_API_KEY":"test-key"'
+    history_payload = _timeseries_payload(
+        _timeseries_observation("2026-04-04T17:00:00+02:00", temp=74),
+        _timeseries_observation("2026-04-04T18:00:00+02:00", temp=75),
     )
     provider = WundergroundTemperatureProvider(
-        http_client=_MappedHttpClient({daily_url: daily_html, hourly_url: hourly_html})
+        http_client=_MappedHttpClient(
+            {
+                dated_daily_url: daily_html,
+                daily_url: daily_html,
+                station_location_url: _station_location_payload(latitude=40.4893, longitude=-3.5676),
+                api_url: history_payload,
+            }
+        )
     )
     service = TemperatureOfficialObservationService(wunderground_provider=provider)
 
@@ -179,21 +229,26 @@ def test_wunderground_same_day_observation_truncates_bucket_before_breakout() ->
 
 def test_wunderground_same_day_observation_fails_when_only_future_points_exist() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
-    hourly_url = "https://www.wunderground.com/hourly/us/ga/atlanta/KATL/date/2026-04-03"
-    daily_html = (
-        '"calendarDayTemperatureMax":[83],'
-        '"temperatureMax":[83],'
-        '"validTimeLocal":["2026-04-03T07:00:00-0400"]'
+    dated_daily_url = f"{daily_url}/date/2026-04-03"
+    station_location_url = _station_location_url(station_code="KATL")
+    api_url = (
+        "https://api.weather.com/v1/geocode/33.6407/-84.4277/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
     )
-    hourly_html = (
-        daily_html
-        + '"temperature":[83,80],'
-        '"temperatureFeelsLike":[83,80],'
-        '"wxPhraseShort":["Sunny","Sunny"],'
-        '"validTimeLocal":["2026-04-03T16:00:00-0400","2026-04-03T17:00:00-0400"]'
+    daily_html = '"SUN_API_KEY":"test-key"'
+    history_payload = _timeseries_payload(
+        _timeseries_observation("2026-04-03T16:00:00-04:00", temp=83),
+        _timeseries_observation("2026-04-03T17:00:00-04:00", temp=80),
     )
     provider = WundergroundTemperatureProvider(
-        http_client=_MappedHttpClient({daily_url: daily_html, hourly_url: hourly_html})
+        http_client=_MappedHttpClient(
+            {
+                dated_daily_url: daily_html,
+                daily_url: daily_html,
+                station_location_url: _station_location_payload(latitude=33.6407, longitude=-84.4277),
+                api_url: history_payload,
+            }
+        )
     )
     service = TemperatureOfficialObservationService(wunderground_provider=provider)
 
@@ -220,6 +275,67 @@ def test_wunderground_same_day_observation_fails_when_only_future_points_exist()
     assert snapshot is not None
     assert snapshot.status == "failed"
     assert snapshot.metadata["reason"] == "wunderground_observation_not_yet_available"
+
+
+def test_wunderground_same_day_observation_prefers_timeseries_observations_over_forecast_arrays() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
+    dated_daily_url = f"{daily_url}/date/2026-04-06"
+    station_location_url = _station_location_url(station_code="KLAX")
+    api_url = (
+        "https://api.weather.com/v1/geocode/33.96/-118.4/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
+    )
+    daily_html = (
+        '"SUN_API_KEY":"test-key",'
+        '"calendarDayTemperatureMax":[88],'
+        '"temperatureMax":[88],'
+        '"validTimeLocal":["2026-04-06T07:00:00-0700"]'
+    )
+    history_payload = _timeseries_payload(
+        _timeseries_observation("2026-04-05T23:53:00-07:00", temp=63, phrase="Cloudy"),
+        _timeseries_observation("2026-04-06T10:53:00-07:00", temp=75, phrase="Mostly Cloudy"),
+        _timeseries_observation("2026-04-06T11:53:00-07:00", temp=77, phrase="Mostly Cloudy"),
+        _timeseries_observation("2026-04-06T14:53:00-07:00", temp=88, phrase="Hot"),
+    )
+    provider = WundergroundTemperatureProvider(
+        http_client=_MappedHttpClient(
+            {
+                dated_daily_url: daily_html,
+                daily_url: daily_html,
+                station_location_url: _station_location_payload(latitude=33.96, longitude=-118.4),
+                api_url: history_payload,
+            }
+        )
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Los Angeles",
+            display_name="Los Angeles",
+            timezone="America/Los_Angeles",
+            target_date=date(2026, 4, 6),
+            latitude=34.05223,
+            longitude=-118.24368,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Los_Angeles",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KLAX",
+                station_name="Los Angeles International Airport",
+                url=daily_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 6, 19, 5, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("25.000")
+    assert snapshot.observed_high_bucket_c == 25
+    assert snapshot.latest_observed_temp_c == Decimal("25.000")
+    assert snapshot.new_high_detected is True
+    assert snapshot.metadata["hourly_source_url"] == api_url
 
 
 def test_official_observation_service_fetches_weather_gov_via_aviationweather_dataserver() -> None:

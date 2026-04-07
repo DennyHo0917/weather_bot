@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
+import logging
 
 from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.config import TemperatureForecastConfig
@@ -26,6 +27,7 @@ class TemperatureForecastPipelineService:
         ensemble_service: TemperatureEnsembleService | None = None,
         observation_service: TemperatureOfficialObservationService | None = None,
         official_forecast_service: TemperatureOfficialForecastService | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self._registry = registry
         self._ensemble_service = ensemble_service or TemperatureEnsembleService()
@@ -33,6 +35,7 @@ class TemperatureForecastPipelineService:
         self._official_forecast_service = (
             official_forecast_service or TemperatureOfficialForecastService()
         )
+        self._logger = logger
 
     def fetch_and_build(
         self,
@@ -47,6 +50,17 @@ class TemperatureForecastPipelineService:
             request=request,
             built_at=fetched_at,
         )
+        if (
+            official_observation is not None
+            and official_observation.status == "failed"
+            and self._logger is not None
+        ):
+            self._logger.warning(
+                "官方观测获取失败，跳过城市：%s %s，原因：%s",
+                request.city_key,
+                request.target_date.isoformat(),
+                official_observation.metadata.get("reason"),
+            )
         official_forecast = self._official_forecast_service.fetch(
             request=request,
             built_at=fetched_at,

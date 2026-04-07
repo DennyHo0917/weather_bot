@@ -26,7 +26,7 @@ from pm_path_arb.temperature.forecast.providers import (
     TropicalTidbitsReferenceProvider,
     WindyReferenceProvider,
 )
-from pm_path_arb.temperature.models.forecasts import ProviderForecast
+from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot, ProviderForecast
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
 
@@ -485,6 +485,33 @@ class FailingIconProvider:
         raise ExternalApiUnavailableError(f"icon unavailable for {request.city_key}")
 
 
+class _FakeLogger:
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    def warning(self, message: str, *args) -> None:
+        self.messages.append(message % args if args else message)
+
+
+class _FailingObservationService:
+    def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialObservationSnapshot:
+        return OfficialObservationSnapshot(
+            observation_id="obs-failed",
+            source_name="wunderground.com",
+            source_url=request.resolution_source.url if request.resolution_source is not None else None,
+            status="failed",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            metadata={"reason": "wunderground_timeseries_observation_unavailable"},
+        )
+
+
+class _NullOfficialForecastService:
+    def fetch(self, *, request: ForecastRequest, built_at: datetime):
+        del request, built_at
+        return None
+
+
 def test_forecast_pipeline_service_builds_distribution_and_keeps_failed_provider_records() -> None:
     registry = ForecastProviderRegistry(
         [
@@ -521,3 +548,23 @@ def test_forecast_pipeline_service_builds_distribution_and_keeps_failed_provider
     )
     assert reference.status is ProviderStatus.DISABLED
     assert reference.metadata["contract_alignment_mode"] == "reference_surface_only"
+
+
+def test_forecast_pipeline_logs_failed_official_observation_reason() -> None:
+    logger = _FakeLogger()
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_FailingObservationService(),
+        official_forecast_service=_NullOfficialForecastService(),
+        logger=logger,
+    )
+
+    service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        require_primary_ensemble=False,
+    )
+
+    assert logger.messages == [
+        "官方观测获取失败，跳过城市：london 2026-04-01，原因：wunderground_timeseries_observation_unavailable"
+    ]
