@@ -1,8 +1,10 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.forecast import ForecastRequest, TemperatureOfficialForecastService
 from pm_path_arb.temperature.models.common import ResolutionSource
+from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot
 from pm_path_arb.temperature.types import TemperatureMetric
 
 
@@ -24,22 +26,41 @@ class _StubDailyHighReference:
 
 
 class _StubWundergroundProvider:
-    def __init__(self, *, reference: _StubDailyHighReference | None = None) -> None:
-        self.calls: list[tuple[str, date]] = []
+    def __init__(
+        self,
+        *,
+        reference: _StubDailyHighReference | None = None,
+        hourly_reference: _StubDailyHighReference | None = None,
+        daily_error: str | None = None,
+        hourly_error: str | None = None,
+    ) -> None:
+        self.calls: list[tuple[str, str, date]] = []
         self.reference = reference or _StubDailyHighReference()
+        self.hourly_reference = hourly_reference or self.reference
+        self.daily_error = daily_error
+        self.hourly_error = hourly_error
 
     def fetch_daily_high(self, *, city, target_date, source_url):
         del source_url
-        self.calls.append((city.city_key, target_date))
+        self.calls.append(("daily", city.city_key, target_date))
+        if self.daily_error is not None:
+            raise ExternalApiUnavailableError(self.daily_error)
         return self.reference
 
+    def fetch_hourly_forecast(self, *, city, target_date, source_url):
+        del source_url
+        self.calls.append(("hourly", city.city_key, target_date))
+        if self.hourly_error is not None:
+            raise ExternalApiUnavailableError(self.hourly_error)
+        return self.hourly_reference
 
-def _request() -> ForecastRequest:
+
+def _request(*, target_date: date = date(2026, 4, 6)) -> ForecastRequest:
     return ForecastRequest(
         city_key="shanghai",
         display_name="Shanghai",
         timezone="Asia/Shanghai",
-        target_date=date(2026, 4, 6),
+        target_date=target_date,
         latitude=31.1434,
         longitude=121.8052,
         resolution_source=ResolutionSource(
@@ -50,6 +71,18 @@ def _request() -> ForecastRequest:
             station_name="Shanghai Hongqiao International Airport",
             url="https://www.wunderground.com/history/daily/cn/shanghai/ZSSS",
         ),
+    )
+
+
+def _official_observation(*, observed_high_c: str) -> OfficialObservationSnapshot:
+    return OfficialObservationSnapshot(
+        observation_id="obs-success",
+        source_name="wunderground.com",
+        source_url="https://www.wunderground.com/history/daily/cn/shanghai/ZSSS",
+        status="success",
+        target_date=date(2026, 4, 6),
+        fetched_at=datetime(2026, 4, 5, 23, 0, tzinfo=UTC),
+        observed_high_c=Decimal(observed_high_c),
     )
 
 
@@ -78,7 +111,8 @@ def test_official_forecast_service_allows_same_day_after_local_one_am() -> None:
     assert snapshot is not None
     assert snapshot.status == "success"
     assert snapshot.predicted_high_c == Decimal("28")
-    assert provider.calls == [("shanghai", date(2026, 4, 6))]
+    assert snapshot.metadata["derivation_mode"] == "daily_high"
+    assert provider.calls == [("daily", "shanghai", date(2026, 4, 6))]
 
 
 def test_official_forecast_service_fails_closed_on_wunderground_daily_hourly_mismatch() -> None:
@@ -100,4 +134,89 @@ def test_official_forecast_service_fails_closed_on_wunderground_daily_hourly_mis
     assert snapshot is not None
     assert snapshot.status == "failed"
     assert snapshot.metadata["reason"] == "wunderground_daily_hourly_mismatch:daily=67:hourly=76"
-    assert provider.calls == [("shanghai", date(2026, 4, 6))]
+    assert provider.calls == [("daily", "shanghai", date(2026, 4, 6))]
+
+
+def test_official_forecast_service_falls_back_to_hourly_when_wunderground_daily_high_is_missing() -> None:
+    provider = _StubWundergroundProvider(
+        daily_error="Wunderground forecast did not include daily high for 2026-04-06",
+        hourly_reference=_StubDailyHighReference(
+            high_c="27",
+            high_f="80.6",
+            hourly_high_c="27",
+            hourly_high_f="80.6",
+        ),
+    )
+    service = TemperatureOfficialForecastService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=_request(),
+        built_at=datetime(2026, 4, 5, 12, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.predicted_high_c == Decimal("27")
+    assert snapshot.predicted_high_ref == Decimal("80.6")
+    assert snapshot.metadata["derivation_mode"] == "hourly_full_day"
+    assert snapshot.metadata["daily_high_reason"] == (
+        "Wunderground forecast did not include daily high for 2026-04-06"
+    )
+    assert provider.calls == [
+        ("daily", "shanghai", date(2026, 4, 6)),
+        ("hourly", "shanghai", date(2026, 4, 6)),
+    ]
+
+
+def test_official_forecast_service_combines_observation_with_remaining_hourly_forecast() -> None:
+    provider = _StubWundergroundProvider(
+        daily_error="Wunderground forecast did not include daily high for 2026-04-06",
+        hourly_reference=_StubDailyHighReference(
+            high_c="27",
+            high_f="80.6",
+            hourly_high_c="27",
+            hourly_high_f="80.6",
+        ),
+    )
+    service = TemperatureOfficialForecastService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=_request(),
+        built_at=datetime(2026, 4, 5, 23, 0, tzinfo=UTC),
+        official_observation=_official_observation(observed_high_c="29"),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.predicted_high_c == Decimal("29")
+    assert snapshot.predicted_high_ref == Decimal("84.200")
+    assert snapshot.metadata["derivation_mode"] == "observed_plus_remaining_hourly"
+    assert snapshot.metadata["observed_high_c"] == "29"
+    assert snapshot.metadata["observed_high_f"] == "84.200"
+    assert provider.calls == [
+        ("daily", "shanghai", date(2026, 4, 6)),
+        ("hourly", "shanghai", date(2026, 4, 6)),
+    ]
+
+
+def test_official_forecast_service_uses_observation_only_when_remaining_hourly_forecast_is_empty() -> None:
+    provider = _StubWundergroundProvider(
+        daily_error="Wunderground forecast did not include daily high for 2026-04-06",
+        hourly_error="Wunderground forecast did not include hourly temperatures for 2026-04-06",
+    )
+    service = TemperatureOfficialForecastService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=_request(),
+        built_at=datetime(2026, 4, 5, 23, 0, tzinfo=UTC),
+        official_observation=_official_observation(observed_high_c="29"),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.predicted_high_c == Decimal("29")
+    assert snapshot.predicted_high_ref == Decimal("84.200")
+    assert snapshot.metadata["derivation_mode"] == "observed_only"
+    assert snapshot.metadata["hourly_fallback_error"] == (
+        "Wunderground forecast did not include hourly temperatures for 2026-04-06"
+    )

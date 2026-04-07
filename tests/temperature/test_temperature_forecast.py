@@ -514,8 +514,14 @@ class _FailingObservationService:
 
 
 class _NullOfficialForecastService:
-    def fetch(self, *, request: ForecastRequest, built_at: datetime):
-        del request, built_at
+    def fetch(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        official_observation: OfficialObservationSnapshot | None = None,
+    ):
+        del request, built_at, official_observation
         return None
 
 
@@ -523,7 +529,14 @@ class _FailingOfficialForecastService:
     def __init__(self, reason: str) -> None:
         self._reason = reason
 
-    def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialForecastSnapshot:
+    def fetch(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        official_observation: OfficialObservationSnapshot | None = None,
+    ) -> OfficialForecastSnapshot:
+        del official_observation
         return OfficialForecastSnapshot(
             forecast_id="forecast-failed",
             source_name="wunderground.com",
@@ -533,6 +546,35 @@ class _FailingOfficialForecastService:
             fetched_at=built_at,
             metadata={"reason": self._reason},
         )
+
+
+class _SuccessfulObservationService:
+    def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialObservationSnapshot:
+        return OfficialObservationSnapshot(
+            observation_id="obs-success",
+            source_name="wunderground.com",
+            source_url=request.resolution_source.url if request.resolution_source is not None else None,
+            status="success",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            observed_high_c=Decimal("18"),
+        )
+
+
+class _RecordingOfficialForecastService:
+    def __init__(self) -> None:
+        self.received_observation: OfficialObservationSnapshot | None = None
+
+    def fetch(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        official_observation: OfficialObservationSnapshot | None = None,
+    ):
+        del request, built_at
+        self.received_observation = official_observation
+        return None
 
 
 def test_forecast_pipeline_service_builds_distribution_and_keeps_failed_provider_records() -> None:
@@ -614,3 +656,22 @@ def test_forecast_pipeline_logs_chinese_official_forecast_reason() -> None:
         "官方观测暂不可用，跳过城市：london 2026-04-01，原因：history 返回空数据，官方数据尚未发布",
         "官方预报获取失败，跳过城市：london 2026-04-01，原因：WU 日最高温与逐小时高温不一致（日高温=67°F，小时高温=76°F）",
     ]
+
+
+def test_forecast_pipeline_passes_official_observation_to_official_forecast_service() -> None:
+    official_forecast_service = _RecordingOfficialForecastService()
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_SuccessfulObservationService(),
+        official_forecast_service=official_forecast_service,
+    )
+
+    service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        require_primary_ensemble=False,
+    )
+
+    assert official_forecast_service.received_observation is not None
+    assert official_forecast_service.received_observation.status == "success"
+    assert official_forecast_service.received_observation.observed_high_c == Decimal("18")

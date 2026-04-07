@@ -109,6 +109,7 @@ class TemperatureForecastPipelineService:
         official_forecast = self._official_forecast_service.fetch(
             request=request,
             built_at=fetched_at,
+            official_observation=official_observation,
         )
         if (
             official_forecast is not None

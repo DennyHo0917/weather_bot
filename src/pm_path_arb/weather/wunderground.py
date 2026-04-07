@@ -315,6 +315,14 @@ class TemperatureReferenceProvider(Protocol):
         source_url: str | None = None,
     ) -> TemperatureReference: ...
 
+    def fetch_hourly_forecast(
+        self,
+        *,
+        city: ResolvedCity,
+        target_date: date,
+        source_url: str | None = None,
+    ) -> TemperatureReference: ...
+
 
 class WundergroundTemperatureProvider:
     def __init__(self, *, http_client: httpx.Client | None = None) -> None:
@@ -335,25 +343,12 @@ class WundergroundTemperatureProvider:
         primary_text = self._fetch_page_text(resolved_source_url)
         high_f = _extract_daily_high_f(primary_text, target_iso=target_iso)
         high_c = _fahrenheit_to_celsius(high_f)
-
-        hourly_points = _extract_hourly_points(primary_text, target_date=target_date)
-        hourly_source_url = resolved_source_url if hourly_points else None
-        if not hourly_points:
-            for candidate_url in self._hourly_source_candidates(
-                source_url=resolved_source_url,
-                city=city,
-                target_date=target_date,
-            ):
-                if candidate_url == resolved_source_url:
-                    continue
-                try:
-                    hourly_text = self._fetch_page_text(candidate_url)
-                except Exception:
-                    continue
-                hourly_points = _extract_hourly_points(hourly_text, target_date=target_date)
-                if hourly_points:
-                    hourly_source_url = candidate_url
-                    break
+        hourly_source_url, hourly_points = self._fetch_forecast_hourly_points(
+            city=city,
+            target_date=target_date,
+            source_url=resolved_source_url,
+            primary_text=primary_text,
+        )
 
         hourly_high_f = max((point.temperature_f for point in hourly_points), default=None)
         hourly_high_c = (
@@ -367,6 +362,40 @@ class WundergroundTemperatureProvider:
             source_unit="F",
             high_f=high_f,
             high_c=high_c,
+            hourly_source_url=hourly_source_url,
+            hourly_high_f=hourly_high_f,
+            hourly_high_c=hourly_high_c,
+            hourly_points=hourly_points,
+            fetched_at=utc_now(),
+        )
+
+    def fetch_hourly_forecast(
+        self,
+        *,
+        city: ResolvedCity,
+        target_date: date,
+        source_url: str | None = None,
+    ) -> TemperatureReference:
+        resolved_source_url = source_url or city.wunderground_url
+        primary_text = self._fetch_page_text(resolved_source_url)
+        hourly_source_url, hourly_points = self._fetch_forecast_hourly_points(
+            city=city,
+            target_date=target_date,
+            source_url=resolved_source_url,
+            primary_text=primary_text,
+        )
+        hourly_high_f = max((point.temperature_f for point in hourly_points), default=None)
+        if hourly_high_f is None:
+            raise ExternalApiUnavailableError(
+                f"Wunderground forecast did not include hourly temperatures for {target_date.isoformat()}"
+            )
+        hourly_high_c = _fahrenheit_to_celsius(hourly_high_f)
+        return TemperatureReference(
+            target_date=target_date,
+            source_url=resolved_source_url,
+            source_unit="F",
+            high_f=hourly_high_f,
+            high_c=hourly_high_c,
             hourly_source_url=hourly_source_url,
             hourly_high_f=hourly_high_f,
             hourly_high_c=hourly_high_c,
@@ -484,6 +513,34 @@ class WundergroundTemperatureProvider:
         response = self._client.get(url)
         response.raise_for_status()
         return response.text
+
+    def _fetch_forecast_hourly_points(
+        self,
+        *,
+        city: ResolvedCity,
+        target_date: date,
+        source_url: str,
+        primary_text: str,
+    ) -> tuple[str | None, list[HourlyTemperaturePoint]]:
+        hourly_points = _extract_hourly_points(primary_text, target_date=target_date)
+        hourly_source_url = source_url if hourly_points else None
+        if hourly_points:
+            return hourly_source_url, hourly_points
+        for candidate_url in self._hourly_source_candidates(
+            source_url=source_url,
+            city=city,
+            target_date=target_date,
+        ):
+            if candidate_url == source_url:
+                continue
+            try:
+                hourly_text = self._fetch_page_text(candidate_url)
+            except Exception:
+                continue
+            hourly_points = _extract_hourly_points(hourly_text, target_date=target_date)
+            if hourly_points:
+                return candidate_url, hourly_points
+        return None, []
 
     @staticmethod
     def _hourly_source_candidates(
