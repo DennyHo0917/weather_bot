@@ -140,6 +140,7 @@ class TemperaturePaperSessionService:
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
         initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
+        apply_top_k_selection: bool = True,
     ) -> TemperaturePaperSessionResult:
         return self.run_timeline(
             strategy_config=strategy_config,
@@ -149,6 +150,7 @@ class TemperaturePaperSessionService:
             initial_ledger=initial_ledger,
             initial_exposure=initial_exposure,
             initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
+            apply_top_k_selection=apply_top_k_selection,
         )
 
     def run_t1_session(
@@ -163,6 +165,7 @@ class TemperaturePaperSessionService:
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
         initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
+        apply_top_k_selection: bool = True,
     ) -> TemperaturePaperSessionResult:
         steps = self._timeline_planner.build_t1_steps(
             cycle_inputs=cycle_inputs,
@@ -178,6 +181,7 @@ class TemperaturePaperSessionService:
             initial_ledger=initial_ledger,
             initial_exposure=initial_exposure,
             initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
+            apply_top_k_selection=apply_top_k_selection,
         )
 
     def run_forecast_t1_session(
@@ -194,6 +198,7 @@ class TemperaturePaperSessionService:
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
         initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
+        apply_top_k_selection: bool = True,
     ) -> TemperaturePaperSessionResult:
         if self._forecast_cycle_builder is None:
             raise ValueError("forecast_cycle_builder is required for forecast-driven sessions")
@@ -241,6 +246,7 @@ class TemperaturePaperSessionService:
             initial_ledger=initial_ledger,
             initial_exposure=initial_exposure,
             initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
+            apply_top_k_selection=apply_top_k_selection,
         )
 
     def run_timeline(
@@ -253,6 +259,7 @@ class TemperaturePaperSessionService:
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
         initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
+        apply_top_k_selection: bool = True,
     ) -> TemperaturePaperSessionResult:
         if not steps:
             raise ValueError("paper session timeline requires at least one step")
@@ -296,18 +303,21 @@ class TemperaturePaperSessionService:
                 )
                 for cycle_input in step.cycle_inputs
             ]
-            selected_cycle_inputs, _selected_scores = self._top_k_selection_service.filter_cycle_inputs(
-                cycle_inputs=effective_cycle_inputs,
-                top_k=strategy_config.universe.global_top_k_buckets,
-                exposure=working_exposure,
-                kill_switch=TemperatureKillSwitchState(),
-                alpha=strategy_config.alpha,
-                pricing=strategy_config.pricing,
-                execution=strategy_config.execution,
-                risk=strategy_config.risk,
-                forecast=strategy_config.forecast,
-                now=step.at,
-            )
+            if apply_top_k_selection:
+                selected_cycle_inputs, _selected_scores = self._top_k_selection_service.filter_cycle_inputs(
+                    cycle_inputs=effective_cycle_inputs,
+                    top_k=strategy_config.universe.global_top_k_buckets,
+                    exposure=working_exposure,
+                    kill_switch=TemperatureKillSwitchState(),
+                    alpha=strategy_config.alpha,
+                    pricing=strategy_config.pricing,
+                    execution=strategy_config.execution,
+                    risk=strategy_config.risk,
+                    forecast=strategy_config.forecast,
+                    now=step.at,
+                )
+            else:
+                selected_cycle_inputs = effective_cycle_inputs
             batch_result = self._scheduler.run_batch(
                 run=run,
                 cycle_inputs=selected_cycle_inputs,
@@ -367,6 +377,9 @@ class TemperaturePaperSessionService:
             and 0 <= days_ahead <= strategy_config.universe.max_days_ahead
         )
         allow_buy_no = strategy_config.execution.buy_no and days_ahead in {0, 1}
+        if cycle_input.breakout_only:
+            allow_buy_yes = False
+            allow_buy_no = strategy_config.execution.buy_no and days_ahead == 0
         return cycle_input.model_copy(
             update={
                 "allow_buy_yes": allow_buy_yes,

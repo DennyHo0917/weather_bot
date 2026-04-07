@@ -57,6 +57,8 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     fee_rate_bps: Decimal = Decimal("0")
     maintenance_only: bool = False
     allow_ordinary_buy_no_entry_during_maintenance: bool = False
+    breakout_only: bool = False
+    skip_inventory_maintenance: bool = False
 
 
 class TemperaturePaperCycleOutput(TemperatureBaseModel):
@@ -143,23 +145,28 @@ class TemperaturePaperScheduler:
                 now=now,
                 fee_rate_bps=cycle_input.fee_rate_bps,
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
+                breakout_only=cycle_input.breakout_only,
             )
-            maintenance_result = self._maintenance_service.review_event(
-                event=cycle_input.event,
-                fair_values=cycle_result.fair_values,
-                ledger=pre_cycle_ledger,
-                execution=execution,
-                now=now,
-                configured_order_shares=risk.order_shares,
-                remaining_t1_cycles=cycle_input.remaining_t1_cycles,
-                cancel_stale_next_day_buy_no_orders=(
-                    cycle_result.next_day_no_anchor_shift_confirmed
-                    or (
-                        cycle_result.next_day_no_anchor_state is not None
-                        and cycle_result.next_day_no_anchor_state.pending_predicted_bucket
-                        is not None
-                    )
-                ),
+            maintenance_result = (
+                TemperatureMaintenanceCycleResult()
+                if cycle_input.skip_inventory_maintenance
+                else self._maintenance_service.review_event(
+                    event=cycle_input.event,
+                    fair_values=cycle_result.fair_values,
+                    ledger=pre_cycle_ledger,
+                    execution=execution,
+                    now=now,
+                    configured_order_shares=risk.order_shares,
+                    remaining_t1_cycles=cycle_input.remaining_t1_cycles,
+                    cancel_stale_next_day_buy_no_orders=(
+                        cycle_result.next_day_no_anchor_shift_confirmed
+                        or (
+                            cycle_result.next_day_no_anchor_state is not None
+                            and cycle_result.next_day_no_anchor_state.pending_predicted_bucket
+                            is not None
+                        )
+                    ),
+                )
             )
             execution_result = None
             approved_side_by_candidate_id = {

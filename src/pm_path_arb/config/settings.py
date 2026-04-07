@@ -135,6 +135,7 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_max_days_ahead: int = 0
     polymarket_temperature_event_metric: str = "daily_high"
     polymarket_temperature_local_start_time: str = "07:00"
+    polymarket_temperature_breakout_poll_seconds: int = 300
     polymarket_temperature_t1_seconds: int = 180
     polymarket_temperature_max_quote_age_seconds: int = 900
     polymarket_temperature_buy_yes: bool = True

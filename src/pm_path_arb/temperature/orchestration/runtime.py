@@ -134,6 +134,7 @@ class TemperaturePaperRuntime:
         now: datetime,
         fee_rate_bps=None,
         remaining_t1_cycles: int | None = None,
+        breakout_only: bool = False,
     ) -> tuple[TemperatureEntryCycleResult, PricingSnapshot, CycleSummaryRecord]:
         result = self._cycle_service.evaluate_event(
             event=event,
@@ -154,6 +155,7 @@ class TemperaturePaperRuntime:
             now=now,
             fee_rate_bps=fee_rate_bps or 0,
             remaining_t1_cycles=remaining_t1_cycles,
+            breakout_only=breakout_only,
         )
         pricing_distribution_id = distribution.distribution_id
         if (

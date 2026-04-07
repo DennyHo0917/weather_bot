@@ -75,6 +75,7 @@ class TemperatureTopKSelectionService:
                 now=now,
                 fee_rate_bps=cycle_input.fee_rate_bps,
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
+                breakout_only=cycle_input.breakout_only,
             )
             approved_token_ids = {
                 approved.envelope.candidate.token_id

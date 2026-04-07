@@ -827,6 +827,7 @@ class TemperatureEntryCycleService:
         now: datetime,
         fee_rate_bps: Decimal = Decimal("0"),
         remaining_t1_cycles: int | None = None,
+        breakout_only: bool = False,
     ) -> TemperatureEntryCycleResult:
         included_provider_ids = [
             provider.provider_id
@@ -900,7 +901,7 @@ class TemperatureEntryCycleService:
                 execution=execution,
                 now=now,
             )
-            if allow_buy_no
+            if allow_buy_no and not breakout_only
             else ([], [], [])
         )
         if same_day_no_fair_values:
@@ -915,7 +916,7 @@ class TemperatureEntryCycleService:
                 now=now,
                 protected_predicted_buckets=next_day_no_anchor.protected_predicted_buckets,
             )
-            if allow_buy_no
+            if allow_buy_no and not breakout_only
             else ([], [], [])
         )
         if next_day_no_fair_values:
