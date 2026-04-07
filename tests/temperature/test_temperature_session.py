@@ -347,6 +347,37 @@ def test_temperature_paper_session_strategy_gating_uses_event_local_date() -> No
     assert annotated.allow_buy_no is True
 
 
+def test_temperature_paper_session_strategy_gating_switches_at_event_local_midnight() -> None:
+    service = TemperaturePaperSessionService()
+    cycle_input = TemperaturePaperCycleInput(
+        event=_event().model_copy(update={"timezone": "Asia/Shanghai", "target_date": date(2026, 4, 2)}),
+        distribution=_distribution(),
+        forecast_snapshot=_forecast_snapshot(),
+    )
+    strategy_config = TemperatureStrategyConfig(
+        universe=TemperatureUniverseConfig(target_cities=["shanghai"], max_days_ahead=0),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(),
+        runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+    )
+
+    before_midnight = service._annotate_cycle_input_strategy(
+        cycle_input=cycle_input,
+        strategy_config=strategy_config,
+        now=datetime(2026, 4, 1, 15, 59, 59, tzinfo=UTC),
+    )
+    at_midnight = service._annotate_cycle_input_strategy(
+        cycle_input=cycle_input,
+        strategy_config=strategy_config,
+        now=datetime(2026, 4, 1, 16, 0, 0, tzinfo=UTC),
+    )
+
+    assert before_midnight.allow_buy_no is False
+    assert at_midnight.allow_buy_no is True
+
+
 def test_temperature_paper_session_run_forecast_t1_session_refreshes_forecast_each_step() -> None:
     provider = SequencedOpenMeteoProvider(["21.0", "22.0"])
     event = _event(best_bid="0.20", best_ask="0.24").model_copy(
@@ -409,7 +440,7 @@ def test_temperature_paper_session_run_forecast_t1_session_refreshes_forecast_ea
     assert result.step_results[1].outputs[0].cycle_input.forecast_snapshot.providers[0].high_c == Decimal("22.0")
 
 
-def test_temperature_paper_session_strategy_gating_marks_next_day_as_no_only() -> None:
+def test_temperature_paper_session_strategy_gating_blocks_next_day_buy_no() -> None:
     service = TemperaturePaperSessionService()
     next_day_input = TemperaturePaperCycleInput(
         event=_event().model_copy(update={"target_date": date(2026, 4, 2)}),
@@ -432,7 +463,7 @@ def test_temperature_paper_session_strategy_gating_marks_next_day_as_no_only() -
     )
 
     assert annotated.allow_buy_yes is False
-    assert annotated.allow_buy_no is True
+    assert annotated.allow_buy_no is False
 
 
 def test_temperature_paper_session_strategy_gating_can_disable_yes_chain_entirely() -> None:

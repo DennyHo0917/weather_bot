@@ -521,6 +521,15 @@ class _FakeBreakoutForecastCycleBuilder:
         )
 
 
+class _FailingMaintenanceForecastCycleBuilder:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def build_cycle_input(self, **kwargs) -> TemperaturePaperCycleInput:
+        self.calls.append(kwargs)
+        raise RuntimeError("forecast_unavailable")
+
+
 class _FakeAutomationServiceWithMaintenanceWatch:
     def __init__(self, events: list[TemperatureMarketEvent]) -> None:
         self.calls = []
@@ -876,6 +885,51 @@ def test_env_driven_temperature_live_cycle_runner_builds_watchlist_from_all_filt
     )
 
 
+def test_env_driven_temperature_live_cycle_runner_blocks_next_day_watch_events_until_event_local_midnight() -> None:
+    now = datetime(2026, 4, 3, 23, 0, 0, tzinfo=UTC)
+    same_day_event = _maintenance_watch_event(now, "london:evt-same-day")
+    next_day_event = same_day_event.model_copy(
+        update={
+            "market_event_id": "london:evt-next-day",
+            "event_id": "evt-london:evt-next-day",
+            "event_slug": "london:evt-next-day",
+            "target_date": date(2026, 4, 5),
+        }
+    )
+    forecast_cycle_builder = _FakeForecastCycleBuilder()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=_FakeAutomationServiceWithMaintenanceWatch(
+            [same_day_event, next_day_event]
+        ),
+        forecast_cycle_builder=forecast_cycle_builder,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._run_forecast_cycle(cycle_number=1, started_at=now)
+
+    assert [event.market_event_id for event in forecast_cycle_builder.calls[0]["events"]] == [
+        "london:evt-same-day"
+    ]
+    assert [cycle_input.event.market_event_id for cycle_input in runner._maintenance_cycle_inputs] == [
+        "london:evt-same-day"
+    ]
+
+
 def test_env_driven_temperature_live_cycle_runner_builds_breakout_watchlist_from_same_day_wu_events() -> None:
     now = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
     same_day_wu = _maintenance_watch_event(now, "london:evt-breakout").model_copy(
@@ -1149,6 +1203,105 @@ def test_env_driven_temperature_live_cycle_runner_preserves_watchlist_across_mai
     assert len(session_service.calls[0]["cycle_inputs"]) == 2
     assert len(runner._maintenance_cycle_inputs) == 2
     assert all(cycle_input.maintenance_only for cycle_input in runner._maintenance_cycle_inputs)
+
+
+def test_env_driven_temperature_live_cycle_runner_refreshes_forecast_before_maintenance_entry() -> None:
+    now = datetime(2026, 4, 4, 15, 3, 0, tzinfo=UTC)
+    session_service = _FakeMaintenanceSessionService()
+    forecast_cycle_builder = _FakeBreakoutForecastCycleBuilder(observation_by_event_id={})
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        catalog_service=_FakeCatalogService(),
+        forecast_cycle_builder=forecast_cycle_builder,
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._maintenance_hour_start = runner._last_forecast_cycle_at.astimezone().replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    runner._next_cycle_mode = "t1_maintenance"
+    runner._maintenance_cycle_inputs = [
+        _maintenance_cycle_input(now).model_copy(
+            update={
+                "city_profile": _city_profile(),
+                "maintenance_only": True,
+                "allow_ordinary_buy_no_entry_during_maintenance": True,
+            }
+        )
+    ]
+
+    runner._run_maintenance_cycle(cycle_number=2, started_at=now)
+
+    assert len(forecast_cycle_builder.calls) == 1
+    cycle_input = session_service.calls[0]["cycle_inputs"][0]
+    assert cycle_input.forecast_snapshot.forecast_snapshot_id == "forecast-london:evt-1"
+    assert cycle_input.allow_ordinary_buy_no_entry_during_maintenance is True
+
+
+def test_env_driven_temperature_live_cycle_runner_disables_maintenance_entry_when_refresh_fails() -> None:
+    now = datetime(2026, 4, 4, 15, 3, 0, tzinfo=UTC)
+    session_service = _FakeMaintenanceSessionService()
+    forecast_cycle_builder = _FailingMaintenanceForecastCycleBuilder()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        catalog_service=_FakeCatalogService(),
+        forecast_cycle_builder=forecast_cycle_builder,
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._maintenance_hour_start = runner._last_forecast_cycle_at.astimezone().replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    runner._next_cycle_mode = "t1_maintenance"
+    runner._maintenance_cycle_inputs = [
+        _maintenance_cycle_input(now).model_copy(
+            update={
+                "city_profile": _city_profile(),
+                "maintenance_only": True,
+                "allow_ordinary_buy_no_entry_during_maintenance": True,
+            }
+        )
+    ]
+
+    runner._run_maintenance_cycle(cycle_number=2, started_at=now)
+
+    assert len(forecast_cycle_builder.calls) == 1
+    cycle_input = session_service.calls[0]["cycle_inputs"][0]
+    assert cycle_input.allow_ordinary_buy_no_entry_during_maintenance is False
 
 
 def test_env_driven_temperature_live_cycle_runner_prefers_maintenance_between_hours(monkeypatch) -> None:

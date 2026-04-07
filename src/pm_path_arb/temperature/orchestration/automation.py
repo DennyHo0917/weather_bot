@@ -292,7 +292,7 @@ class TemperaturePaperAutomationService:
             if days_ahead < 0:
                 continue
             allow_buy_yes = strategy_config.execution.buy_yes and days_ahead <= max_days_ahead
-            allow_buy_no = strategy_config.execution.buy_no and days_ahead in {0, 1}
+            allow_buy_no = strategy_config.execution.buy_no and days_ahead == 0
             if not allow_buy_yes and not allow_buy_no:
                 continue
             filtered_events.append(event)

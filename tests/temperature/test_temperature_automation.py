@@ -384,7 +384,7 @@ def test_temperature_paper_automation_service_filters_out_future_events_by_defau
     assert result.session_result is None
 
 
-def test_temperature_paper_automation_service_includes_next_day_events_for_buy_no() -> None:
+def test_temperature_paper_automation_service_excludes_next_day_events_for_buy_no() -> None:
     provider = _SequencedOpenMeteoProvider(["21.0", "22.0"])
     service = TemperaturePaperAutomationService(
         city_resolution_service=_FakeGlobalCityResolutionService(),
@@ -408,7 +408,7 @@ def test_temperature_paper_automation_service_includes_next_day_events_for_buy_n
             ),
             forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
             pricing=TemperaturePricingConfig(),
-            execution=TemperatureExecutionConfig(buy_no=True),
+            execution=TemperatureExecutionConfig(buy_yes=False, buy_no=True),
             risk=TemperatureRiskConfig(),
             runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
         ),
@@ -418,8 +418,8 @@ def test_temperature_paper_automation_service_includes_next_day_events_for_buy_n
         export_replay_dataset=False,
     )
 
-    assert result.eligible_event_count == 2
-    assert result.session_result is not None
+    assert result.eligible_event_count == 0
+    assert result.session_result is None
 
 
 def test_temperature_paper_automation_service_can_disable_yes_chain_entirely() -> None:

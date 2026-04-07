@@ -376,7 +376,7 @@ class TemperaturePaperSessionService:
             strategy_config.execution.buy_yes
             and 0 <= days_ahead <= strategy_config.universe.max_days_ahead
         )
-        allow_buy_no = strategy_config.execution.buy_no and days_ahead in {0, 1}
+        allow_buy_no = strategy_config.execution.buy_no and days_ahead == 0
         if cycle_input.breakout_only:
             allow_buy_yes = False
             allow_buy_no = strategy_config.execution.buy_no and days_ahead == 0

@@ -132,7 +132,7 @@ def _filter_maintenance_watch_events(
         if days_ahead < 0:
             continue
         allow_buy_yes = strategy_config.execution.buy_yes and days_ahead <= max_days_ahead
-        allow_buy_no = strategy_config.execution.buy_no and days_ahead in {0, 1}
+        allow_buy_no = strategy_config.execution.buy_no and days_ahead == 0
         if not allow_buy_yes and not allow_buy_no:
             continue
         filtered_events.append(event)
@@ -558,6 +558,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
             t1_seconds=self._stack.strategy_config.execution.t1_seconds,
             last_forecast_cycle_at=self._last_forecast_cycle_at,
         )
+        maintenance_inputs = self._refresh_maintenance_forecasts(
+            cycle_inputs=maintenance_inputs,
+            now=started_at,
+        )
         maintenance_inputs = self._overlay_live_orderbooks(maintenance_inputs)
         session_result = self._stack.session_service.run_session(
             strategy_config=self._stack.strategy_config,
@@ -617,6 +621,65 @@ class EnvDrivenTemperatureLiveCycleRunner:
             reconciliation_mismatch_count=reconciliation_mismatch_count,
             settlement=None,
         )
+
+    def _refresh_maintenance_forecasts(
+        self,
+        *,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+        now: datetime,
+    ) -> list[TemperaturePaperCycleInput]:
+        forecast_cycle_builder = getattr(self._stack, "forecast_cycle_builder", None)
+        logger = getattr(self._context, "logger", None)
+        refreshed_inputs: list[TemperaturePaperCycleInput] = []
+        for cycle_input in cycle_inputs:
+            requires_refresh = (
+                cycle_input.maintenance_only
+                and cycle_input.allow_ordinary_buy_no_entry_during_maintenance
+            )
+            if not requires_refresh:
+                refreshed_inputs.append(cycle_input)
+                continue
+            if forecast_cycle_builder is None or cycle_input.city_profile is None:
+                refreshed_inputs.append(
+                    cycle_input.model_copy(
+                        update={"allow_ordinary_buy_no_entry_during_maintenance": False}
+                    )
+                )
+                continue
+            try:
+                refreshed = forecast_cycle_builder.build_cycle_input(
+                    event=cycle_input.event,
+                    city=cycle_input.city_profile,
+                    forecast=self._stack.strategy_config.forecast,
+                    now=now,
+                    remaining_t1_cycles=cycle_input.remaining_t1_cycles,
+                    fee_rate_bps=cycle_input.fee_rate_bps,
+                    require_primary_ensemble=False,
+                )
+            except Exception as exc:
+                if logger is not None:
+                    logger.warning(
+                        "maintenance 预测刷新失败，关闭当轮新入场：%s，原因：%s",
+                        cycle_input.event.market_event_id,
+                        exc,
+                    )
+                refreshed_inputs.append(
+                    cycle_input.model_copy(
+                        update={"allow_ordinary_buy_no_entry_during_maintenance": False}
+                    )
+                )
+                continue
+            refreshed_inputs.append(
+                cycle_input.model_copy(
+                    update={
+                        "event": refreshed.event,
+                        "distribution": refreshed.distribution,
+                        "forecast_snapshot": refreshed.forecast_snapshot,
+                        "city_profile": refreshed.city_profile,
+                    }
+                )
+            )
+        return refreshed_inputs
 
     def _build_cycle_report(
         self,
