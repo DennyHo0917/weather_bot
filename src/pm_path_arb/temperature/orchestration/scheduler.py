@@ -58,6 +58,7 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     maintenance_only: bool = False
     allow_ordinary_buy_no_entry_during_maintenance: bool = False
     breakout_only: bool = False
+    breakout_signal_types: tuple[str, ...] | None = None
     skip_inventory_maintenance: bool = False
 
 
@@ -146,6 +147,7 @@ class TemperaturePaperScheduler:
                 fee_rate_bps=cycle_input.fee_rate_bps,
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
                 breakout_only=cycle_input.breakout_only,
+                breakout_signal_types=cycle_input.breakout_signal_types,
             )
             maintenance_result = (
                 TemperatureMaintenanceCycleResult()

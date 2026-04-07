@@ -4,7 +4,7 @@ import csv
 import io
 import math
 from collections.abc import Callable
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
@@ -21,6 +21,19 @@ _WEATHER_GOV_HOSTS = {"weather.gov", "noaa.gov"}
 _PULLBACK_THRESHOLD_C = Decimal("0.2")
 _PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=12, minute=30)
 _NEW_HIGH_SIGNAL_MAX_AGE_MINUTES = 15
+_WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON = "wunderground_observation_not_yet_available"
+
+
+def _is_wunderground_observation_not_yet_available(
+    exc: ExternalApiUnavailableError,
+    *,
+    target_date: date,
+) -> bool:
+    message = str(exc)
+    return message in {
+        "Wunderground observation timeseries response is missing observations",
+        f"Wunderground observation timeseries did not include observations for {target_date.isoformat()}",
+    }
 
 
 class TemperatureOfficialObservationService:
@@ -92,7 +105,16 @@ class TemperatureOfficialObservationService:
                     target_date=request.target_date,
                     source_url=request.resolution_source.url,
                 )
-            except ExternalApiUnavailableError:
+            except ExternalApiUnavailableError as exc:
+                if _is_wunderground_observation_not_yet_available(
+                    exc,
+                    target_date=request.target_date,
+                ):
+                    return self._failed_snapshot(
+                        request=request,
+                        built_at=built_at,
+                        reason=_WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON,
+                    )
                 return self._failed_snapshot(
                     request=request,
                     built_at=built_at,
@@ -137,7 +159,7 @@ class TemperatureOfficialObservationService:
             return self._failed_snapshot(
                 request=request,
                 built_at=built_at,
-                reason="wunderground_observation_not_yet_available",
+                reason=_WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON,
             )
 
         bucket_mapper = _truncate_temperature_bucket

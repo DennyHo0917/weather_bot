@@ -338,6 +338,51 @@ def test_wunderground_same_day_observation_prefers_timeseries_observations_over_
     assert snapshot.metadata["hourly_source_url"] == api_url
 
 
+def test_wunderground_same_day_observation_marks_empty_timeseries_as_not_yet_available() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/ny/new-york-city/KLGA"
+    dated_daily_url = f"{daily_url}/date/2026-04-07"
+    station_location_url = _station_location_url(station_code="KLGA")
+    api_url = (
+        "https://api.weather.com/v1/geocode/40.761/-73.864/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
+    )
+    provider = WundergroundTemperatureProvider(
+        http_client=_MappedHttpClient(
+            {
+                dated_daily_url: '"SUN_API_KEY":"test-key"',
+                daily_url: '"SUN_API_KEY":"test-key"',
+                station_location_url: _station_location_payload(latitude=40.761, longitude=-73.864),
+                api_url: _timeseries_payload(),
+            }
+        )
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="NYC",
+            display_name="New York",
+            timezone="America/New_York",
+            target_date=date(2026, 4, 7),
+            latitude=40.7128,
+            longitude=-74.0060,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/New_York",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KLGA",
+                station_name="LaGuardia Airport",
+                url=daily_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 4, 10, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "failed"
+    assert snapshot.metadata["reason"] == "wunderground_observation_not_yet_available"
+
+
 def test_official_observation_service_fetches_weather_gov_via_aviationweather_dataserver() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "aviationweather.gov"

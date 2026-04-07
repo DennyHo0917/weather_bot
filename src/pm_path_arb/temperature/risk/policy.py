@@ -38,7 +38,10 @@ _STATION_ALIGNED_MODES = {
 }
 _SAME_DAY_BAND_NO_REASON = "same_day_prediction_outside_range_no"
 _NEXT_DAY_BAND_NO_REASON = "next_day_prediction_outside_range_no"
-_SAME_DAY_BREAKOUT_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
+_SAME_DAY_BREAKOUT_NO_REASONS = {
+    "official_new_high_invalidated_lower_exact_bucket",
+    "official_first_pullback_invalidated_higher_bucket",
+}
 
 
 def _bucket_width(bucket: TemperatureBucketMarket) -> int:
@@ -81,7 +84,7 @@ def _is_ordinary_band_no_candidate(candidate: TradeCandidate) -> bool:
     }
 
 def _is_same_day_breakout_no_candidate(candidate: TradeCandidate) -> bool:
-    return candidate.side == "buy_no" and candidate.decision_reason == _SAME_DAY_BREAKOUT_NO_REASON
+    return candidate.side == "buy_no" and candidate.decision_reason in _SAME_DAY_BREAKOUT_NO_REASONS
 
 
 def _buy_no_size_limit(

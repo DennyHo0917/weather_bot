@@ -19,6 +19,15 @@ from pm_path_arb.temperature.models.forecasts import (
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
 
+def _official_observation_warning(reason: str | None) -> tuple[str, tuple[str, ...]]:
+    if reason == "wunderground_observation_not_yet_available":
+        return (
+            "官方观测暂不可用，跳过城市：%s %s，原因：history 返回空数据，官方数据尚未发布",
+            (),
+        )
+    return ("官方观测获取失败，跳过城市：%s %s，原因：%s", (reason or "unknown",))
+
+
 class TemperatureForecastPipelineService:
     def __init__(
         self,
@@ -55,11 +64,14 @@ class TemperatureForecastPipelineService:
             and official_observation.status == "failed"
             and self._logger is not None
         ):
+            warning_message, warning_extra_args = _official_observation_warning(
+                official_observation.metadata.get("reason")
+            )
             self._logger.warning(
-                "官方观测获取失败，跳过城市：%s %s，原因：%s",
+                warning_message,
                 request.city_key,
                 request.target_date.isoformat(),
-                official_observation.metadata.get("reason"),
+                *warning_extra_args,
             )
         official_forecast = self._official_forecast_service.fetch(
             request=request,

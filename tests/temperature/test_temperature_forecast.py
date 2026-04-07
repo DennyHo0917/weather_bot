@@ -494,6 +494,9 @@ class _FakeLogger:
 
 
 class _FailingObservationService:
+    def __init__(self, reason: str = "wunderground_timeseries_observation_unavailable") -> None:
+        self._reason = reason
+
     def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialObservationSnapshot:
         return OfficialObservationSnapshot(
             observation_id="obs-failed",
@@ -502,7 +505,7 @@ class _FailingObservationService:
             status="failed",
             target_date=request.target_date,
             fetched_at=built_at,
-            metadata={"reason": "wunderground_timeseries_observation_unavailable"},
+            metadata={"reason": self._reason},
         )
 
 
@@ -550,11 +553,11 @@ def test_forecast_pipeline_service_builds_distribution_and_keeps_failed_provider
     assert reference.metadata["contract_alignment_mode"] == "reference_surface_only"
 
 
-def test_forecast_pipeline_logs_failed_official_observation_reason() -> None:
+def test_forecast_pipeline_logs_not_yet_available_official_observation_reason() -> None:
     logger = _FakeLogger()
     service = TemperatureForecastPipelineService(
         registry=ForecastProviderRegistry([]),
-        observation_service=_FailingObservationService(),
+        observation_service=_FailingObservationService("wunderground_observation_not_yet_available"),
         official_forecast_service=_NullOfficialForecastService(),
         logger=logger,
     )
@@ -566,5 +569,5 @@ def test_forecast_pipeline_logs_failed_official_observation_reason() -> None:
     )
 
     assert logger.messages == [
-        "官方观测获取失败，跳过城市：london 2026-04-01，原因：wunderground_timeseries_observation_unavailable"
+        "官方观测暂不可用，跳过城市：london 2026-04-01，原因：history 返回空数据，官方数据尚未发布"
     ]

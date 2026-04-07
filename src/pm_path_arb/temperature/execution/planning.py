@@ -22,7 +22,10 @@ _ORDINARY_BUY_NO_DECISION_REASONS = {
     "same_day_prediction_outside_range_no",
     "next_day_prediction_outside_range_no",
 }
-_BREAKOUT_BUY_NO_DECISION_REASON = "official_new_high_invalidated_lower_exact_bucket"
+_BREAKOUT_BUY_NO_DECISION_REASONS = {
+    "official_new_high_invalidated_lower_exact_bucket",
+    "official_first_pullback_invalidated_higher_bucket",
+}
 
 
 def _floor_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
@@ -140,7 +143,7 @@ class TemperatureExecutionPlanner:
             )
 
         if candidate.side == "buy_no":
-            is_breakout_buy_no = candidate.decision_reason == _BREAKOUT_BUY_NO_DECISION_REASON
+            is_breakout_buy_no = candidate.decision_reason in _BREAKOUT_BUY_NO_DECISION_REASONS
             entry_quote = (
                 None
                 if bucket.best_ask is None

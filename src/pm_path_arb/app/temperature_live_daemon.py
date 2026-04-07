@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 import os
 import threading
@@ -166,6 +166,10 @@ class TemperatureLiveCycleReport(BaseModel):
     settlement: SettlementReport | None = None
     intent_rows: list[TemperatureIntentLogRow] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+def _breakout_signal_key(market_event_id: str, signal_type: str) -> str:
+    return f"{market_event_id}::{signal_type}"
 
 
 class TemperatureLiveDaemonReport(BaseModel):
@@ -466,9 +470,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 watch_input.event.market_event_id for watch_input in self._breakout_watch_inputs
             }
             self._breakout_processed_signal_times = {
-                market_event_id: signal_at
-                for market_event_id, signal_at in self._breakout_processed_signal_times.items()
-                if market_event_id in current_breakout_event_ids
+                signal_key: signal_at
+                for signal_key, signal_at in self._breakout_processed_signal_times.items()
+                if signal_key.rsplit("::", 1)[0] in current_breakout_event_ids
             }
             reconciliation = self._stack.live_reconciliation_service.reconcile(
                 ledger=self._ledger,
@@ -884,19 +888,24 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     )
                 continue
             observation = cycle_input.forecast_snapshot.official_observation
-            signal_at = self._extract_breakout_signal_at(observation)
-            if signal_at is None:
+            signal_types: list[str] = []
+            for signal_type, signal_at in self._collect_breakout_signals(
+                observation=observation,
+                timezone_name=watch_input.event.timezone,
+            ).items():
+                signal_key = _breakout_signal_key(watch_input.event.market_event_id, signal_type)
+                previous_signal_at = self._breakout_processed_signal_times.get(signal_key)
+                if previous_signal_at is not None and signal_at <= previous_signal_at:
+                    continue
+                signal_types.append(signal_type)
+                breakout_signal_times[signal_key] = signal_at
+            if not signal_types:
                 continue
-            previous_signal_at = self._breakout_processed_signal_times.get(
-                watch_input.event.market_event_id
-            )
-            if previous_signal_at is not None and signal_at <= previous_signal_at:
-                continue
-            breakout_signal_times[watch_input.event.market_event_id] = signal_at
             breakout_cycle_inputs.append(
                 cycle_input.model_copy(
                     update={
                         "breakout_only": True,
+                        "breakout_signal_types": tuple(signal_types),
                         "skip_inventory_maintenance": True,
                     }
                 )
@@ -936,12 +945,23 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return session_result
 
     @staticmethod
-    def _extract_breakout_signal_at(
+    def _collect_breakout_signals(
         observation: OfficialObservationSnapshot | None,
-    ) -> datetime | None:
+        *,
+        timezone_name: str,
+    ) -> dict[str, datetime]:
         if observation is None or observation.status != "success":
-            return None
-        return observation.new_high_at
+            return {}
+        signals: dict[str, datetime] = {}
+        if observation.new_high_at is not None:
+            signals["new_high"] = observation.new_high_at
+        if (
+            observation.first_pullback_at is not None
+            and observation.first_pullback_at.astimezone(ZoneInfo(timezone_name)).time()
+            >= time(hour=13)
+        ):
+            signals["first_pullback"] = observation.first_pullback_at
+        return signals
 
     @staticmethod
     def _merge_breakout_cycle_report(
