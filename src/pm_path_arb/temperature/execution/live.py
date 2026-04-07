@@ -28,6 +28,9 @@ from pm_path_arb.temperature.persistence import FileExecutionJournalStore
 from pm_path_arb.temperature.types import ExecutionIntentAction, PositionState, TemperatureOrderState
 
 
+_MAX_SUBMISSION_FAILURE_REASON_CHARS = 400
+
+
 def _extract_order_id(payload: Any) -> str | None:
     if not isinstance(payload, dict):
         return None
@@ -48,6 +51,32 @@ def _parse_fee_rate_bps(payload: Any) -> int:
     if value in (None, ""):
         return 0
     return int(Decimal(str(value)))
+
+
+def _truncate_submission_failure_reason(text: str) -> str:
+    normalized = " ".join(text.split())
+    if len(normalized) <= _MAX_SUBMISSION_FAILURE_REASON_CHARS:
+        return normalized
+    return normalized[: _MAX_SUBMISSION_FAILURE_REASON_CHARS - 1] + "..."
+
+
+def _submission_failure_reason(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = exc.response.status_code
+        try:
+            response_text = exc.response.text.strip()
+        except Exception:
+            response_text = ""
+        if response_text:
+            return _truncate_submission_failure_reason(f"http_{status_code}: {response_text}")
+        return f"http_{status_code}"
+    details = str(exc).strip()
+    exc_name = type(exc).__name__
+    if not details:
+        return exc_name
+    if details == exc_name or details.startswith(f"{exc_name}[") or details.startswith(f"{exc_name}:"):
+        return _truncate_submission_failure_reason(details)
+    return _truncate_submission_failure_reason(f"{exc_name}: {details}")
 
 
 class TemperatureLiveExecutionExecutor:
@@ -284,18 +313,19 @@ class TemperatureLiveExecutionExecutor:
         order: TemperatureOrder,
         exc: Exception,
     ) -> OrderLifecycleUpdate:
+        reason = _submission_failure_reason(exc)
         if isinstance(exc, (ConfigurationError, ValueError)):
-            return self._order_lifecycle.reject_submission(order, reason=type(exc).__name__)
+            return self._order_lifecycle.reject_submission(order, reason=reason)
         if isinstance(exc, httpx.HTTPStatusError):
             status_code = exc.response.status_code
             if 400 <= status_code < 500 and status_code != 429:
                 return self._order_lifecycle.reject_submission(
                     order,
-                    reason=f"http_{status_code}",
+                    reason=reason,
                 )
         return self._order_lifecycle.mark_submission_ambiguous(
             order,
-            reason=type(exc).__name__,
+            reason=reason,
         )
 
     def _mark_exit_live(

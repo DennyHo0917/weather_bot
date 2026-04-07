@@ -40,6 +40,7 @@ from pm_path_arb.temperature.types import (
 
 _HOURLY_CYCLE_INTERVAL_SECONDS = 3600
 _MIN_INTENT_PRINT_PROBABILITY = Decimal("0.55")
+_MAX_EXECUTION_REASON_CHARS = 120
 
 
 def _write_json(path: Path, payload: dict[str, object]) -> None:
@@ -233,6 +234,35 @@ def _was_order_filled(intent_result) -> bool:
     )
 
 
+def _format_execution_reason(reason: str | None) -> str:
+    if not reason:
+        return ""
+    normalized = " ".join(str(reason).split())
+    if not normalized:
+        return ""
+    if normalized.startswith("PolyApiException["):
+        normalized = f"交易接口异常：{normalized}"
+    elif normalized.startswith("RuntimeError:"):
+        normalized = f"运行时异常：{normalized}"
+    elif normalized.startswith("ConfigurationError:"):
+        normalized = f"配置错误：{normalized}"
+    elif normalized.startswith("ValueError:"):
+        normalized = f"参数错误：{normalized}"
+    elif normalized.startswith("http_"):
+        normalized = f"HTTP 拒单：{normalized}"
+    if len(normalized) <= _MAX_EXECUTION_REASON_CHARS:
+        return normalized
+    return normalized[: _MAX_EXECUTION_REASON_CHARS - 3] + "..."
+
+
+def _latest_transition_reason(intent_result) -> str:
+    for transition in reversed(_iter_order_transitions(intent_result)):
+        reason = getattr(transition, "reason", None)
+        if reason:
+            return _format_execution_reason(reason)
+    return ""
+
+
 def _execution_status_text(intent_result) -> str:
     order = getattr(intent_result, "order", None)
     if order is None:
@@ -242,9 +272,11 @@ def _execution_status_text(intent_result) -> str:
     if order.status in {TemperatureOrderState.RESTING, TemperatureOrderState.PARTIAL_FILL}:
         return "已提交"
     if order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE:
-        return "待对账"
+        reason = _latest_transition_reason(intent_result)
+        return f"待对账（{reason}）" if reason else "待对账"
     if order.status is TemperatureOrderState.REJECTED:
-        return "已拒绝"
+        reason = _latest_transition_reason(intent_result)
+        return f"已拒绝（{reason}）" if reason else "已拒绝"
     if order.status is TemperatureOrderState.CANCELED:
         return "已撤单"
     if _was_order_submitted(intent_result):

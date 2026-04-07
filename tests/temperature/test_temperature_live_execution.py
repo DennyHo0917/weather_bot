@@ -1,6 +1,8 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from py_clob_client.exceptions import PolyApiException
+
 from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.execution import (
     PaperExecutionLedger,
@@ -207,7 +209,7 @@ def test_temperature_live_execution_executor_replace_submits_new_external_order(
 
 def test_temperature_live_execution_executor_marks_ambiguous_submission_for_reconcile() -> None:
     trading = _FakeTradingClient()
-    trading.fail_submit = RuntimeError("network_timeout")
+    trading.fail_submit = PolyApiException(error_msg={"error": "nonce too low"})
     executor = TemperatureLiveExecutionExecutor(trading_client=trading)
 
     result = executor.execute_batch(
@@ -220,3 +222,7 @@ def test_temperature_live_execution_executor_marks_ambiguous_submission_for_reco
 
     assert result.intent_results[0].order is not None
     assert result.intent_results[0].order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE
+    assert (
+        result.intent_results[0].order_transitions[-1].transitions[0].reason
+        == "PolyApiException[status_code=None, error_message={'error': 'nonce too low'}]"
+    )
