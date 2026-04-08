@@ -11,6 +11,7 @@ from pm_path_arb.temperature.forecast.observations import (
     _normalize_city_key_for_mapping,
     _official_pullback_breakout_start_local_time,
     _official_pullback_effective_local_time,
+    _round_temperature_bucket,
     _uses_delayed_wunderground_pullback_trigger,
     _wunderground_same_day_observation_mode,
 )
@@ -252,6 +253,13 @@ def test_wunderground_pullback_time_map_uses_normalized_keys_and_covers_same_day
     assert set(_WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY) == set(
         _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY
     )
+
+
+def test_temperature_bucket_rounding_uses_six_seven_rule() -> None:
+    assert _round_temperature_bucket(Decimal("17.699")) == 17
+    assert _round_temperature_bucket(Decimal("17.700")) == 18
+    assert _round_temperature_bucket(Decimal("17.778")) == 18
+    assert _round_temperature_bucket(Decimal("26.667")) == 26
 
 
 class _FakeRoutedWundergroundProvider:
@@ -1099,7 +1107,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_denver() -> None:
     assert snapshot is not None
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("20.556")
-    assert snapshot.observed_high_bucket_c == 21
+    assert snapshot.observed_high_bucket_c == 20
     assert snapshot.metadata["observation_mode"] == "observation_timeseries"
     assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
     assert provider.hourly_history_calls == 0
@@ -1323,7 +1331,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_nyc() -> None:
     assert snapshot is not None
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("11.667")
-    assert snapshot.observed_high_bucket_c == 12
+    assert snapshot.observed_high_bucket_c == 11
     assert snapshot.metadata["observation_mode"] == "observation_timeseries"
     assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
     assert provider.hourly_history_calls == 0
@@ -1995,7 +2003,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_los_angeles() -> 
     assert snapshot is not None
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("20.556")
-    assert snapshot.observed_high_bucket_c == 21
+    assert snapshot.observed_high_bucket_c == 20
     assert snapshot.metadata["observation_mode"] == "observation_timeseries"
     assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
     assert provider.hourly_history_calls == 0

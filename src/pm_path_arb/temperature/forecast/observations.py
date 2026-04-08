@@ -5,7 +5,7 @@ import io
 import math
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_FLOOR
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -617,7 +617,10 @@ def _detect_first_pullback(hourly_points, *, timezone_name: str, effective_local
 
 
 def _round_temperature_bucket(value: Decimal) -> int:
-    return int(value.to_integral_value(rounding=ROUND_HALF_UP))
+    lower_bucket = value.to_integral_value(rounding=ROUND_FLOOR)
+    if value - lower_bucket >= Decimal("0.7"):
+        return int(lower_bucket + 1)
+    return int(lower_bucket)
 
 
 def _truncate_temperature_bucket(value: Decimal) -> int:
