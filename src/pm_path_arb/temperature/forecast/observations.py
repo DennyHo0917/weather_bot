@@ -19,9 +19,59 @@ from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
 _WUNDERGROUND_HOSTS = {"wunderground.com"}
 _WEATHER_GOV_HOSTS = {"weather.gov", "noaa.gov"}
 _PULLBACK_THRESHOLD_C = Decimal("0.2")
-_PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=12, minute=30)
+_DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=12, minute=30)
+_WUNDERGROUND_PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=15)
 _NEW_HIGH_SIGNAL_MAX_AGE_MINUTES = 15
 _WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON = "wunderground_observation_not_yet_available"
+_WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT = "observation_timeseries"
+_WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY = {
+    # These cities have been manually verified against Wunderground's published
+    # same-day observation tables and need explicit routing.
+    "amsterdam": "observation_timeseries",
+    "ankara": "observation_timeseries",
+    "atlanta": "observation_timeseries",
+    "austin": "observation_timeseries",
+    "beijing": "observation_timeseries",
+    "buenos aires": "observation_timeseries",
+    "busan": "hourly_history",
+    "chicago": "observation_timeseries",
+    "chengdu": "hourly_history",
+    "chongqing": "hourly_history",
+    "dallas": "observation_timeseries",
+    "denver": "observation_timeseries",
+    "helsinki": "observation_timeseries",
+    "houston": "observation_timeseries",
+    "jakarta": "observation_timeseries",
+    "london": "observation_timeseries",
+    "lucknow": "observation_timeseries",
+    "madrid": "observation_timeseries",
+    "milan": "observation_timeseries",
+    "mexico city": "observation_timeseries",
+    "panama city": "hourly_history",
+    "munich": "observation_timeseries",
+    "nyc": "observation_timeseries",
+    "paris": "observation_timeseries",
+    "san francisco": "observation_timeseries",
+    "sao paulo": "hourly_history",
+    "seoul": "observation_timeseries",
+    "singapore": "observation_timeseries",
+    "shanghai": "observation_timeseries",
+    "shenzhen": "hourly_history",
+    "tokyo": "observation_timeseries",
+    "toronto": "observation_timeseries",
+    "wellington": "observation_timeseries",
+    "los angeles": "observation_timeseries",
+    "kuala lumpur": "observation_timeseries",
+    "warsaw": "observation_timeseries",
+    "miami": "observation_timeseries",
+    "seattle": "observation_timeseries",
+    "taipei": "observation_timeseries",
+    "wuhan": "hourly_history",
+}
+
+
+def _normalize_city_key_for_mapping(city_key: str) -> str:
+    return " ".join(str(city_key).split()).casefold()
 
 
 def _is_wunderground_observation_not_yet_available(
@@ -31,9 +81,21 @@ def _is_wunderground_observation_not_yet_available(
 ) -> bool:
     message = str(exc)
     return message in {
+        f"Wunderground hourly history did not include observations for {target_date.isoformat()}",
         "Wunderground observation timeseries response is missing observations",
         f"Wunderground observation timeseries did not include observations for {target_date.isoformat()}",
     }
+
+
+def _wunderground_same_day_observation_mode(*, city_key: str) -> str:
+    return _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY.get(
+        _normalize_city_key_for_mapping(city_key),
+        _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT,
+    )
+
+
+def _uses_delayed_wunderground_pullback_trigger(*, city_key: str) -> bool:
+    return _normalize_city_key_for_mapping(city_key) in _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY
 
 
 class TemperatureOfficialObservationService:
@@ -97,14 +159,25 @@ class TemperatureOfficialObservationService:
         timezone = ZoneInfo(request.timezone)
         local_today = built_at.astimezone(timezone).date()
         same_local_day = request.target_date == local_today
+        observation_mode = _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT
 
         if same_local_day:
+            observation_mode = _wunderground_same_day_observation_mode(
+                city_key=request.city_key,
+            )
             try:
-                reference = self._wunderground_provider.fetch_observation_timeseries(
-                    city=city,
-                    target_date=request.target_date,
-                    source_url=request.resolution_source.url,
-                )
+                if observation_mode == "hourly_history":
+                    reference = self._wunderground_provider.fetch_hourly_history(
+                        city=city,
+                        target_date=request.target_date,
+                        source_url=request.resolution_source.url,
+                    )
+                else:
+                    reference = self._wunderground_provider.fetch_observation_timeseries(
+                        city=city,
+                        target_date=request.target_date,
+                        source_url=request.resolution_source.url,
+                    )
             except ExternalApiUnavailableError as exc:
                 if _is_wunderground_observation_not_yet_available(
                     exc,
@@ -176,6 +249,11 @@ class TemperatureOfficialObservationService:
         peak_point, pullback_point = _detect_first_pullback(
             hourly_points,
             timezone_name=request.timezone,
+            effective_local_time=(
+                _WUNDERGROUND_PULLBACK_EFFECTIVE_LOCAL_TIME
+                if _uses_delayed_wunderground_pullback_trigger(city_key=request.city_key)
+                else _DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME
+            ),
         )
         observed_high_bucket_c = (
             bucket_mapper(observed_high_c) if observed_high_c is not None else None
@@ -218,6 +296,7 @@ class TemperatureOfficialObservationService:
             hourly_points=hourly_points,
             metadata={
                 "adapter": "wunderground",
+                "observation_mode": observation_mode,
                 "hourly_source_url": reference.hourly_source_url,
                 "daily_source_url": reference.source_url,
                 "hourly_point_count": len(hourly_points),
@@ -272,6 +351,7 @@ class TemperatureOfficialObservationService:
         peak_point, pullback_point = _detect_first_pullback(
             hourly_points,
             timezone_name=request.timezone,
+            effective_local_time=_DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME,
         )
         previous_high_bucket_c, new_high_at = _detect_new_high_breakout(
             hourly_points,
@@ -433,7 +513,7 @@ def _strip_or_none(value: object) -> str | None:
     return text or None
 
 
-def _detect_first_pullback(hourly_points, *, timezone_name: str):
+def _detect_first_pullback(hourly_points, *, timezone_name: str, effective_local_time: time):
     peak_point = None
     timezone = ZoneInfo(timezone_name)
     for point in hourly_points:
@@ -441,7 +521,7 @@ def _detect_first_pullback(hourly_points, *, timezone_name: str):
             peak_point = point
             continue
         local_time = point.ts_utc.astimezone(timezone).time()
-        if local_time < _PULLBACK_EFFECTIVE_LOCAL_TIME:
+        if local_time < effective_local_time:
             continue
         if point.temp_c <= peak_point.temp_c - _PULLBACK_THRESHOLD_C:
             return peak_point, point

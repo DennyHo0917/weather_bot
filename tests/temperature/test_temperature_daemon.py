@@ -24,6 +24,7 @@ from pm_path_arb.common.errors import CycleStopRequestedError, IllegalStateTrans
 from pm_path_arb.common.types import Side
 from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
+from pm_path_arb.temperature.catalog import CatalogSnapshot, MarketRejectionReason, MarketRejectionRecord
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
@@ -273,6 +274,30 @@ class _FakeAutomationService:
         return TemperaturePaperAutomationResult(eligible_event_count=3)
 
 
+class _FakeAutomationServiceWithNonWuRejection:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def run_once(self, **kwargs) -> TemperaturePaperAutomationResult:
+        self.calls.append(kwargs)
+        return TemperaturePaperAutomationResult(
+            eligible_event_count=0,
+            catalog_snapshots=[
+                CatalogSnapshot(
+                    city_key="london",
+                    rejected_events=[
+                        MarketRejectionRecord(
+                            market_event_id="event-non-wu",
+                            city_key="london",
+                            reason=MarketRejectionReason.UNSUPPORTED_RESOLUTION_SOURCE,
+                            details="only wunderground.com settlement sources are allowed",
+                        )
+                    ],
+                )
+            ],
+        )
+
+
 def _strategy_config() -> TemperatureStrategyConfig:
     return TemperatureStrategyConfig(
         universe=TemperatureUniverseConfig(target_cities=["london"]),
@@ -498,6 +523,26 @@ def test_temperature_paper_daemon_summary_can_override_visible_cycle_number() ->
     summary = _format_cycle_summary(cycle, display_cycle_number=1)
 
     assert summary.startswith("第 1 轮完成：")
+
+
+def test_temperature_paper_daemon_summary_surfaces_catalog_warning_excerpt() -> None:
+    cycle = TemperaturePaperCycleReport(
+        cycle_number=1,
+        started_at="2026-04-01T00:00:00+00:00",
+        finished_at="2026-04-01T00:00:01+00:00",
+        step_count=1,
+        discovery_mode="global_scan",
+        configured_city_filter_count=0,
+        global_top_k_buckets=10,
+        resolved_city_count=1,
+        eligible_event_count=2,
+        rejected_event_count=1,
+        catalog_warnings=["已拉黑 1 个非 WU 结算源市场：当前仅允许 wunderground.com 结算源"],
+    )
+
+    summary = _format_cycle_summary(cycle)
+
+    assert "已拉黑 1 个非 WU 结算源市场" in summary
 
 
 def test_temperature_paper_daemon_builds_execution_summary_from_execution_results_only() -> None:
@@ -837,6 +882,26 @@ def test_env_driven_temperature_paper_cycle_runner_uses_hourly_interval() -> Non
     assert report.step_count == 1
     assert report.eligible_event_count == 3
     assert automation_service.calls[0]["step_count"] == 1
+
+
+def test_env_driven_temperature_paper_cycle_runner_surfaces_non_wu_rejection_warning() -> None:
+    automation_service = _FakeAutomationServiceWithNonWuRejection()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=automation_service,
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperaturePaperCycleRunner(context, stack=stack)
+    report = runner.run_cycle(1)
+
+    assert report.rejected_event_count == 1
+    assert report.catalog_warnings == [
+        "已拉黑 1 个非 WU 结算源市场：当前仅允许 wunderground.com 结算源"
+    ]
+    assert report.warnings == report.catalog_warnings
 
 
 def test_env_driven_temperature_paper_cycle_runner_uses_t1_wait_after_forecast_cache() -> None:

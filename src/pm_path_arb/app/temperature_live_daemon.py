@@ -17,6 +17,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
 )
 from pm_path_arb.app.temperature_paper_daemon import (
     _HOURLY_CYCLE_INTERVAL_SECONDS,
+    _build_catalog_warnings,
     _build_maintenance_cycle_inputs,
     _local_hour_start,
     TemperatureExecutionSummary,
@@ -31,6 +32,7 @@ from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.marketdata.orderbooks import LocalOrderBookCache
 from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.forecast.observations import _uses_delayed_wunderground_pullback_trigger
 from pm_path_arb.temperature.models import (
     OfficialObservationSnapshot,
     TemperatureCityProfile,
@@ -45,6 +47,8 @@ from pm_path_arb.temperature.risk import TemperatureExposureBuilder, Temperature
 
 _USDC_SCALE = Decimal("1000000")
 _TOP_OF_HOUR_FORECAST_GUARD_SECONDS = 60
+_DEFAULT_PULLBACK_BREAKOUT_START_HOUR = 13
+_WUNDERGROUND_PULLBACK_BREAKOUT_START_HOUR = 15
 
 
 def _resume_requested() -> bool:
@@ -165,6 +169,7 @@ class TemperatureLiveCycleReport(BaseModel):
     filled_exit_count: int = 0
     settlement: SettlementReport | None = None
     intent_rows: list[TemperatureIntentLogRow] = Field(default_factory=list)
+    catalog_warnings: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -522,6 +527,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             city_results=result.city_results,
             eligible_event_count=result.eligible_event_count,
             rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
+            catalog_warnings=_build_catalog_warnings(catalog_snapshots=result.catalog_snapshots),
             reconciliation_healthy=reconciliation_healthy,
             reconciliation_actions=reconciliation_actions,
             reconciliation_mismatch_count=reconciliation_mismatch_count,
@@ -616,6 +622,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             city_results=[],
             eligible_event_count=len(maintenance_inputs),
             rejected_event_count=0,
+            catalog_warnings=[],
             reconciliation_healthy=reconciliation_healthy,
             reconciliation_actions=reconciliation_actions,
             reconciliation_mismatch_count=reconciliation_mismatch_count,
@@ -692,16 +699,18 @@ class EnvDrivenTemperatureLiveCycleRunner:
         city_results: list[TemperatureAutomationCityResult],
         eligible_event_count: int,
         rejected_event_count: int,
+        catalog_warnings: list[str],
         reconciliation_healthy,
         reconciliation_actions,
         reconciliation_mismatch_count: int,
         settlement,
     ) -> TemperatureLiveCycleReport:
-        warnings = [
+        warnings = list(catalog_warnings)
+        warnings.extend(
             warning
             for city_result in city_results
             for warning in city_result.warnings
-        ]
+        )
         execution_summary = (
             build_temperature_execution_summary(session_result)
             if session_result is not None
@@ -733,6 +742,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             filled_exit_count=execution_summary.filled_exit_count,
             settlement=settlement,
             intent_rows=execution_summary.intent_rows,
+            catalog_warnings=catalog_warnings,
             warnings=warnings,
         )
 
@@ -954,6 +964,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             signal_types: list[str] = []
             for signal_type, signal_at in self._collect_breakout_signals(
                 observation=observation,
+                city_key=watch_input.event.city_key,
                 timezone_name=watch_input.event.timezone,
             ).items():
                 signal_key = _breakout_signal_key(watch_input.event.market_event_id, signal_type)
@@ -1011,6 +1022,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
     def _collect_breakout_signals(
         observation: OfficialObservationSnapshot | None,
         *,
+        city_key: str,
         timezone_name: str,
     ) -> dict[str, datetime]:
         if observation is None or observation.status != "success":
@@ -1021,7 +1033,16 @@ class EnvDrivenTemperatureLiveCycleRunner:
         if (
             observation.first_pullback_at is not None
             and observation.first_pullback_at.astimezone(ZoneInfo(timezone_name)).time()
-            >= time(hour=13)
+            >= time(
+                hour=(
+                    _WUNDERGROUND_PULLBACK_BREAKOUT_START_HOUR
+                    if (
+                        str(observation.source_name or "").casefold() == "wunderground.com"
+                        and _uses_delayed_wunderground_pullback_trigger(city_key=city_key)
+                    )
+                    else _DEFAULT_PULLBACK_BREAKOUT_START_HOUR
+                )
+            )
         ):
             signals["first_pullback"] = observation.first_pullback_at
         return signals

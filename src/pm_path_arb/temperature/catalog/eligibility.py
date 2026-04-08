@@ -17,6 +17,7 @@ class MarketRejectionReason(str, Enum):
     MISSING_ORDER_BOOK = "missing_order_book"
     MISSING_RESOLUTION_SOURCE = "missing_resolution_source"
     UNPARSEABLE_RESOLUTION_SOURCE = "unparseable_resolution_source"
+    UNSUPPORTED_RESOLUTION_SOURCE = "unsupported_resolution_source"
     INVALID_STATE = "invalid_state"
 
 
@@ -70,6 +71,12 @@ class TemperatureMarketEligibilityService:
                 eligible=False,
                 reason=MarketRejectionReason.MISSING_RESOLUTION_SOURCE,
                 details="resolution source must be present",
+            )
+        if str(event.resolution_source.source_name).casefold() != "wunderground.com":
+            return EligibilityDecision(
+                eligible=False,
+                reason=MarketRejectionReason.UNSUPPORTED_RESOLUTION_SOURCE,
+                details="only wunderground.com settlement sources are allowed",
             )
         if event.resolution_source.metadata.get("parse_status") != "parsed":
             return EligibilityDecision(

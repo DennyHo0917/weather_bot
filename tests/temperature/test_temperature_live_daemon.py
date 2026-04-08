@@ -12,7 +12,7 @@ from pm_path_arb.app.temperature_live_daemon import (
 from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperCycleReport
 from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
-from pm_path_arb.temperature.catalog import CatalogSnapshot
+from pm_path_arb.temperature.catalog import CatalogSnapshot, MarketRejectionReason, MarketRejectionRecord
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models import (
     ForecastSnapshot,
@@ -228,6 +228,28 @@ class _FakeAutomationService:
                     exposure=TemperatureExposureSnapshot(),
                 ),
             ),
+        )
+
+
+class _FakeAutomationServiceWithNonWuRejection(_FakeAutomationService):
+    def run_once(self, **kwargs) -> TemperaturePaperAutomationResult:
+        result = super().run_once(**kwargs)
+        return result.model_copy(
+            update={
+                "catalog_snapshots": [
+                    CatalogSnapshot(
+                        city_key="london",
+                        rejected_events=[
+                            MarketRejectionRecord(
+                                market_event_id="event-non-wu",
+                                city_key="london",
+                                reason=MarketRejectionReason.UNSUPPORTED_RESOLUTION_SOURCE,
+                                details="only wunderground.com settlement sources are allowed",
+                            )
+                        ],
+                    )
+                ]
+            }
         )
 
 
@@ -694,6 +716,31 @@ def test_env_driven_temperature_live_cycle_runner_uses_hourly_interval() -> None
     assert automation_service.calls[0]["export_replay_dataset"] is False
 
 
+def test_env_driven_temperature_live_cycle_runner_surfaces_non_wu_rejection_warning() -> None:
+    automation_service = _FakeAutomationServiceWithNonWuRejection()
+    reconciliation_service = _FakeLiveReconciliationService()
+    settlement_service = _FakeSettlementService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=automation_service,
+        live_reconciliation_service=reconciliation_service,
+        settlement_service=settlement_service,
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    report = runner.run_cycle(1)
+
+    assert report.rejected_event_count == 1
+    assert report.catalog_warnings == [
+        "已拉黑 1 个非 WU 结算源市场：当前仅允许 wunderground.com 结算源"
+    ]
+    assert "已拉黑 1 个非 WU 结算源市场：当前仅允许 wunderground.com 结算源" in report.warnings
+
+
 def test_env_driven_temperature_live_cycle_runner_disables_startup_alignment_on_resume(
     monkeypatch,
 ) -> None:
@@ -1101,6 +1148,48 @@ def test_env_driven_temperature_live_cycle_runner_runs_pullback_breakout_as_sepa
     assert runner._breakout_processed_signal_times[
         f"{event.market_event_id}::first_pullback"
     ] == pullback_at
+
+
+def test_env_driven_temperature_live_cycle_runner_ignores_listed_wu_pullback_before_local_three_pm() -> None:
+    pullback_at = datetime(2026, 4, 4, 13, 59, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-pullback-before-3pm",
+        source_name="wunderground.com",
+        status="success",
+        target_date=date(2026, 4, 4),
+        fetched_at=datetime(2026, 4, 4, 14, 5, 0, tzinfo=UTC),
+        first_pullback_seen=True,
+        first_pullback_at=pullback_at,
+    )
+
+    signals = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
+        observation=observation,
+        city_key="london",
+        timezone_name="Europe/London",
+    )
+
+    assert "first_pullback" not in signals
+
+
+def test_env_driven_temperature_live_cycle_runner_keeps_default_pullback_gate_for_unlisted_wu_city() -> None:
+    pullback_at = datetime(2026, 4, 4, 21, 0, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-pullback-unlisted-city",
+        source_name="wunderground.com",
+        status="success",
+        target_date=date(2026, 4, 4),
+        fetched_at=datetime(2026, 4, 4, 21, 5, 0, tzinfo=UTC),
+        first_pullback_seen=True,
+        first_pullback_at=pullback_at,
+    )
+
+    signals = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
+        observation=observation,
+        city_key="phoenix",
+        timezone_name="America/Phoenix",
+    )
+
+    assert signals["first_pullback"] == pullback_at
 
 
 def test_env_driven_temperature_live_cycle_runner_uses_breakout_poll_interval_inside_maintenance() -> None:

@@ -24,6 +24,7 @@ from pm_path_arb.common.errors import CycleStopRequestedError, IllegalStateTrans
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.common.types import SystemRunState
 from pm_path_arb.infra.notify import build_env_telegram_notifier
+from pm_path_arb.temperature.catalog import CatalogSnapshot, MarketRejectionReason
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.orchestration import (
@@ -426,9 +427,11 @@ def _format_cycle_summary(
     filled_exit_count = int(getattr(cycle, "filled_exit_count", 0) or 0)
     top_yes_summaries = list(getattr(cycle, "top_yes_summaries", []) or [])
     top_yes = "；".join(top_yes_summaries) if top_yes_summaries else "无"
+    catalog_warnings = list(getattr(cycle, "catalog_warnings", []) or [])
     visible_cycle_number = (
         cycle.cycle_number if display_cycle_number is None else display_cycle_number
     )
+    warning_suffix = _format_catalog_warning_summary(catalog_warnings=catalog_warnings)
     return (
         f"第 {visible_cycle_number} 轮完成："
         f"解析城市 {cycle.resolved_city_count} 个，"
@@ -438,7 +441,36 @@ def _format_cycle_summary(
         f"入场提交 {submitted_entry_count} 条/成交 {filled_entry_count} 条，"
         f"离场提交 {submitted_exit_count} 条/成交 {filled_exit_count} 条，"
         f"Top YES：{top_yes}"
+        f"{warning_suffix}"
     )
+
+
+def _build_catalog_warnings(*, catalog_snapshots: list[CatalogSnapshot]) -> list[str]:
+    unsupported_source_count = 0
+    for snapshot in catalog_snapshots:
+        unsupported_source_count += sum(
+            1
+            for rejected_event in snapshot.rejected_events
+            if rejected_event.reason is MarketRejectionReason.UNSUPPORTED_RESOLUTION_SOURCE
+        )
+
+    warnings: list[str] = []
+    if unsupported_source_count:
+        warnings.append(
+            "已拉黑 "
+            f"{unsupported_source_count} 个非 WU 结算源市场：当前仅允许 wunderground.com 结算源"
+        )
+    return warnings
+
+
+def _format_catalog_warning_summary(*, catalog_warnings: list[str]) -> str:
+    normalized_warnings = [warning.strip() for warning in catalog_warnings if warning.strip()]
+    if not normalized_warnings:
+        return ""
+    preview = "；".join(normalized_warnings[:2])
+    if len(normalized_warnings) > 2:
+        preview = f"{preview}；等 {len(normalized_warnings)} 条"
+    return f"；告警：{preview}"
 
 
 def _format_cycle_intent_table(cycle) -> str | None:
@@ -592,6 +624,7 @@ class TemperaturePaperCycleReport(BaseModel):
     filled_exit_count: int = 0
     top_yes_summaries: list[str] = Field(default_factory=list)
     intent_rows: list[TemperatureIntentLogRow] = Field(default_factory=list)
+    catalog_warnings: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -796,6 +829,7 @@ class EnvDrivenTemperaturePaperCycleRunner:
             city_results=result.city_results,
             eligible_event_count=result.eligible_event_count,
             rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
+            catalog_warnings=_build_catalog_warnings(catalog_snapshots=result.catalog_snapshots),
         )
 
     def _run_maintenance_cycle(
@@ -844,6 +878,7 @@ class EnvDrivenTemperaturePaperCycleRunner:
             city_results=[],
             eligible_event_count=len(maintenance_inputs),
             rejected_event_count=0,
+            catalog_warnings=[],
         )
 
     def _build_cycle_report(
@@ -857,17 +892,19 @@ class EnvDrivenTemperaturePaperCycleRunner:
         city_results: list[TemperatureAutomationCityResult],
         eligible_event_count: int,
         rejected_event_count: int,
+        catalog_warnings: list[str],
     ) -> TemperaturePaperCycleReport:
         execution_summary = (
             build_temperature_execution_summary(session_result)
             if session_result is not None
             else TemperatureExecutionSummary()
         )
-        warnings = [
+        warnings = list(catalog_warnings)
+        warnings.extend(
             warning
             for city_result in city_results
             for warning in city_result.warnings
-        ]
+        )
         return TemperaturePaperCycleReport(
             cycle_number=cycle_number,
             started_at=started_at.isoformat(),
@@ -889,6 +926,7 @@ class EnvDrivenTemperaturePaperCycleRunner:
             filled_exit_count=execution_summary.filled_exit_count,
             top_yes_summaries=execution_summary.top_yes_summaries,
             intent_rows=execution_summary.intent_rows,
+            catalog_warnings=catalog_warnings,
             warnings=warnings,
         )
 

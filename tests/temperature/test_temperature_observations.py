@@ -5,6 +5,12 @@ from decimal import Decimal
 import httpx
 
 from pm_path_arb.temperature.forecast import ForecastRequest, TemperatureOfficialObservationService
+from pm_path_arb.temperature.forecast.observations import (
+    _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY,
+    _normalize_city_key_for_mapping,
+    _uses_delayed_wunderground_pullback_trigger,
+    _wunderground_same_day_observation_mode,
+)
 from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, ResolutionSource
 from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot, ProviderForecast
 from pm_path_arb.temperature.forecast.ensemble import (
@@ -13,6 +19,10 @@ from pm_path_arb.temperature.forecast.ensemble import (
 )
 from pm_path_arb.temperature.config import TemperatureForecastConfig
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus, TemperatureMetric
+from pm_path_arb.weather.models import (
+    HourlyTemperaturePoint as WeatherHourlyTemperaturePoint,
+    TemperatureReference,
+)
 from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
 
 
@@ -63,6 +73,240 @@ def _timeseries_observation(
     }
 
 
+def _weather_hourly_point(local_time: str, *, temp: int) -> WeatherHourlyTemperaturePoint:
+    local_dt = datetime.fromisoformat(local_time)
+    temperature_f = Decimal(str(temp))
+    temperature_c = ((temperature_f - Decimal("32")) * Decimal("5") / Decimal("9")).quantize(
+        Decimal("0.001")
+    )
+    return WeatherHourlyTemperaturePoint(
+        local_time=local_dt,
+        temperature_f=temperature_f,
+        temperature_c=temperature_c,
+    )
+
+
+def _temperature_reference(
+    *,
+    target_date: date,
+    source_url: str,
+    hourly_source_url: str,
+    points: list[WeatherHourlyTemperaturePoint],
+) -> TemperatureReference:
+    high_f = max(point.temperature_f for point in points)
+    high_c = max(point.temperature_c for point in points)
+    return TemperatureReference(
+        target_date=target_date,
+        source_url=source_url,
+        source_unit="F",
+        high_f=high_f,
+        high_c=high_c,
+        hourly_source_url=hourly_source_url,
+        hourly_high_f=high_f,
+        hourly_high_c=high_c,
+        hourly_points=points,
+        fetched_at=datetime(2026, 4, 7, 18, 0, tzinfo=UTC),
+    )
+
+
+def test_wunderground_same_day_observation_mode_matches_discovered_city_key_spellings() -> None:
+    expected_by_city_key = {
+        "Amsterdam": "observation_timeseries",
+        "Austin": "observation_timeseries",
+        "Beijing": "observation_timeseries",
+        "Buenos Aires": "observation_timeseries",
+        "Chengdu": "hourly_history",
+        "Chicago": "observation_timeseries",
+        "Dallas": "observation_timeseries",
+        "Denver": "observation_timeseries",
+        "Kuala Lumpur": "observation_timeseries",
+        "Los Angeles": "observation_timeseries",
+        "london": "observation_timeseries",
+        "Madrid": "observation_timeseries",
+        "Miami": "observation_timeseries",
+        "Mexico City": "observation_timeseries",
+        "Milan": "observation_timeseries",
+        "Munich": "observation_timeseries",
+        "NYC": "observation_timeseries",
+        "Paris": "observation_timeseries",
+        "Seattle": "observation_timeseries",
+        "Seoul": "observation_timeseries",
+        "singapore": "observation_timeseries",
+        "shanghai": "observation_timeseries",
+        "Shenzhen": "hourly_history",
+        "taipei": "observation_timeseries",
+        "Tokyo": "observation_timeseries",
+        "Toronto": "observation_timeseries",
+        "Warsaw": "observation_timeseries",
+        "Wellington": "observation_timeseries",
+        "Atlanta": "observation_timeseries",
+        "Houston": "observation_timeseries",
+        "San Francisco": "observation_timeseries",
+        "Panama City": "hourly_history",
+        "chongqing": "hourly_history",
+        "wuhan": "hourly_history",
+        "lucknow": "observation_timeseries",
+        "Ankara": "observation_timeseries",
+        "busan": "hourly_history",
+        "helsinki": "observation_timeseries",
+        "sao paulo": "hourly_history",
+        "jakarta": "observation_timeseries",
+    }
+
+    for city_key, expected_mode in expected_by_city_key.items():
+        assert _wunderground_same_day_observation_mode(city_key=city_key) == expected_mode
+
+    assert _wunderground_same_day_observation_mode(city_key="  Mexico   City  ") == "observation_timeseries"
+    assert _wunderground_same_day_observation_mode(city_key="  Shenzhen  ") == "hourly_history"
+
+
+def test_wunderground_same_day_observation_mode_map_uses_normalized_keys() -> None:
+    for city_key in _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY:
+        assert city_key == _normalize_city_key_for_mapping(city_key)
+
+    expected_normalized_keys = {
+        "amsterdam",
+        "ankara",
+        "atlanta",
+        "austin",
+        "beijing",
+        "buenos aires",
+        "busan",
+        "chengdu",
+        "chicago",
+        "chongqing",
+        "dallas",
+        "denver",
+        "helsinki",
+        "houston",
+        "jakarta",
+        "kuala lumpur",
+        "los angeles",
+        "london",
+        "lucknow",
+        "madrid",
+        "mexico city",
+        "miami",
+        "milan",
+        "munich",
+        "nyc",
+        "panama city",
+        "paris",
+        "san francisco",
+        "sao paulo",
+        "seattle",
+        "seoul",
+        "shanghai",
+        "shenzhen",
+        "singapore",
+        "taipei",
+        "tokyo",
+        "toronto",
+        "warsaw",
+        "wellington",
+    }
+
+    assert expected_normalized_keys <= set(_WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY)
+
+
+def test_delayed_wunderground_pullback_trigger_applies_only_to_listed_cities() -> None:
+    assert _uses_delayed_wunderground_pullback_trigger(city_key="taipei") is True
+    assert _uses_delayed_wunderground_pullback_trigger(city_key="  Mexico   City  ") is True
+    assert _uses_delayed_wunderground_pullback_trigger(city_key="phoenix") is False
+
+
+class _FakeRoutedWundergroundProvider:
+    def __init__(
+        self,
+        *,
+        hourly_history_reference: TemperatureReference,
+        observation_timeseries_reference: TemperatureReference,
+    ) -> None:
+        self.hourly_history_reference = hourly_history_reference
+        self.observation_timeseries_reference = observation_timeseries_reference
+        self.hourly_history_calls = 0
+        self.observation_timeseries_calls = 0
+
+    def fetch_hourly_history(self, *, city, target_date, source_url=None) -> TemperatureReference:
+        del city, target_date, source_url
+        self.hourly_history_calls += 1
+        return self.hourly_history_reference
+
+    def fetch_observation_timeseries(self, *, city, target_date, source_url=None) -> TemperatureReference:
+        del city, target_date, source_url
+        self.observation_timeseries_calls += 1
+        return self.observation_timeseries_reference
+
+
+def _assert_routed_wunderground_snapshot(
+    *,
+    city_key: str,
+    display_name: str,
+    timezone_name: str,
+    target_date: date,
+    latitude: float,
+    longitude: float,
+    station_id: str,
+    station_name: str,
+    source_url: str,
+    built_at: datetime,
+    expected_mode: str,
+    expected_high_c: Decimal,
+    expected_high_bucket_c: int,
+    hourly_points: list[tuple[str, int]],
+    timeseries_points: list[tuple[str, int]],
+) -> None:
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[_weather_hourly_point(local_time, temp=temp) for local_time, temp in hourly_points],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[_weather_hourly_point(local_time, temp=temp) for local_time, temp in timeseries_points],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key=city_key,
+            display_name=display_name,
+            timezone=timezone_name,
+            target_date=target_date,
+            latitude=latitude,
+            longitude=longitude,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone=timezone_name,
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id=station_id,
+                station_name=station_name,
+                url=source_url,
+            ),
+        ),
+        built_at=built_at,
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == expected_high_c
+    assert snapshot.observed_high_bucket_c == expected_high_bucket_c
+    assert snapshot.metadata["observation_mode"] == expected_mode
+    if expected_mode == "hourly_history":
+        assert snapshot.metadata["hourly_source_url"] == "fake://hourly-history"
+        assert provider.hourly_history_calls == 1
+        assert provider.observation_timeseries_calls == 0
+    else:
+        assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+        assert provider.hourly_history_calls == 0
+        assert provider.observation_timeseries_calls == 1
+
+
 def test_official_observation_service_builds_wunderground_snapshot_and_detects_pullback() -> None:
     daily_url = "https://www.wunderground.com/history/daily/cn/taipei/RCTP"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
@@ -73,9 +317,9 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
     )
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
-        _timeseries_observation("2026-04-02T12:00:00+08:00", temp=74),
-        _timeseries_observation("2026-04-02T13:00:00+08:00", temp=77),
-        _timeseries_observation("2026-04-02T14:00:00+08:00", temp=75),
+        _timeseries_observation("2026-04-02T14:00:00+08:00", temp=74),
+        _timeseries_observation("2026-04-02T15:00:00+08:00", temp=77),
+        _timeseries_observation("2026-04-02T16:00:00+08:00", temp=75),
     )
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
@@ -106,7 +350,7 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
                 url=daily_url,
             ),
         ),
-        built_at=datetime(2026, 4, 2, 6, 30, tzinfo=UTC),
+        built_at=datetime(2026, 4, 2, 8, 30, tzinfo=UTC),
     )
 
     assert snapshot is not None
@@ -115,6 +359,59 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
     assert snapshot.first_pullback_seen is True
     assert snapshot.observation_finalized is True
     assert snapshot.latest_observed_temp_c == Decimal("23.889")
+
+
+def test_official_observation_service_ignores_wunderground_pullbacks_before_local_1500() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/cn/taipei/RCTP"
+    dated_daily_url = f"{daily_url}/date/2026-04-02"
+    station_location_url = _station_location_url(station_code="RCTP")
+    api_url = (
+        "https://api.weather.com/v1/geocode/25.0777/121.2328/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
+    )
+    daily_html = '"SUN_API_KEY":"test-key"'
+    history_payload = _timeseries_payload(
+        _timeseries_observation("2026-04-02T13:00:00+08:00", temp=74),
+        _timeseries_observation("2026-04-02T14:00:00+08:00", temp=77),
+        _timeseries_observation("2026-04-02T14:30:00+08:00", temp=75),
+    )
+    provider = WundergroundTemperatureProvider(
+        http_client=_MappedHttpClient(
+            {
+                dated_daily_url: daily_html,
+                daily_url: daily_html,
+                station_location_url: _station_location_payload(latitude=25.0777, longitude=121.2328),
+                api_url: history_payload,
+            }
+        )
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="taipei",
+            display_name="Taipei",
+            timezone="Asia/Taipei",
+            target_date=date(2026, 4, 2),
+            latitude=25.0777,
+            longitude=121.2328,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Taipei",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="RCTP",
+                station_name="Taiwan Taoyuan International Airport",
+                url=daily_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 2, 6, 40, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_bucket_c == 25
+    assert snapshot.first_pullback_seen is False
+    assert snapshot.observation_finalized is False
 
 
 def test_wunderground_same_day_observation_ignores_future_hourly_points() -> None:
@@ -381,6 +678,1891 @@ def test_wunderground_same_day_observation_marks_empty_timeseries_as_not_yet_ava
     assert snapshot is not None
     assert snapshot.status == "failed"
     assert snapshot.metadata["reason"] == "wunderground_observation_not_yet_available"
+
+
+def test_wunderground_same_day_observation_uses_hourly_history_for_shenzhen() -> None:
+    target_date = date(2026, 4, 8)
+    source_url = "https://www.wunderground.com/history/daily/cn/shenzhen/ZGSZ"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-08T00:00:00+08:00", temp=79),
+                _weather_hourly_point("2026-04-08T01:00:00+08:00", temp=79),
+                _weather_hourly_point("2026-04-08T02:00:00+08:00", temp=79),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-08T00:00:00+08:00", temp=81),
+                _weather_hourly_point("2026-04-08T01:00:00+08:00", temp=81),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Shenzhen",
+            display_name="Shenzhen",
+            timezone="Asia/Shanghai",
+            target_date=target_date,
+            latitude=22.637,
+            longitude=113.831,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Shanghai",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="ZGSZ",
+                station_name="Shenzhen Bao'an International Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 8, 3, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("26.111")
+    assert snapshot.observed_high_bucket_c == 26
+    assert snapshot.metadata["observation_mode"] == "hourly_history"
+    assert snapshot.metadata["hourly_source_url"] == "fake://hourly-history"
+    assert provider.hourly_history_calls == 1
+    assert provider.observation_timeseries_calls == 0
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_chicago() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/us/il/chicago/KORD"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T14:00:00-05:00", temp=36),
+                _weather_hourly_point("2026-04-07T17:00:00-05:00", temp=38),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T14:51:00-05:00", temp=38),
+                _weather_hourly_point("2026-04-07T15:51:00-05:00", temp=37),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Chicago",
+            display_name="Chicago",
+            timezone="America/Chicago",
+            target_date=target_date,
+            latitude=41.977,
+            longitude=-87.905,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Chicago",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KORD",
+                station_name="Chicago O'Hare Intl Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 20, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("3.333")
+    assert snapshot.observed_high_bucket_c == 3
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_shanghai() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/cn/shanghai/ZSPD"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T15:00:00+08:00", temp=60),
+                _weather_hourly_point("2026-04-07T16:00:00+08:00", temp=57),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T15:00:00+08:00", temp=59),
+                _weather_hourly_point("2026-04-07T15:30:00+08:00", temp=59),
+                _weather_hourly_point("2026-04-07T16:00:00+08:00", temp=57),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="shanghai",
+            display_name="Shanghai",
+            timezone="Asia/Shanghai",
+            target_date=target_date,
+            latitude=31.15,
+            longitude=121.803,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Shanghai",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="ZSPD",
+                station_name="Shanghai Pudong International Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 9, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("15.000")
+    assert snapshot.observed_high_bucket_c == 15
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_london() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/gb/london/EGLC"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T14:00:00+01:00", temp=64),
+                _weather_hourly_point("2026-04-07T15:00:00+01:00", temp=64),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T12:20:00+01:00", temp=61),
+                _weather_hourly_point("2026-04-07T12:50:00+01:00", temp=63),
+                _weather_hourly_point("2026-04-07T15:50:00+01:00", temp=64),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="london",
+            display_name="London",
+            timezone="Europe/London",
+            target_date=target_date,
+            latitude=51.51,
+            longitude=0.028,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Europe/London",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="EGLC",
+                station_name="London City Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 16, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("17.778")
+    assert snapshot.observed_high_bucket_c == 17
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_seoul() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/kr/incheon/RKSI"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T15:00:00+09:00", temp=51),
+                _weather_hourly_point("2026-04-07T16:00:00+09:00", temp=49),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00+09:00", temp=50),
+                _weather_hourly_point("2026-04-07T16:30:00+09:00", temp=50),
+                _weather_hourly_point("2026-04-07T17:00:00+09:00", temp=50),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Seoul",
+            display_name="Seoul",
+            timezone="Asia/Seoul",
+            target_date=target_date,
+            latitude=37.4943,
+            longitude=126.4905,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Seoul",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="RKSI",
+                station_name="Incheon Intl Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 8, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("10.000")
+    assert snapshot.observed_high_bucket_c == 10
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_denver() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/us/co/aurora/KBKF"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T14:00:00-06:00", temp=71),
+                _weather_hourly_point("2026-04-07T15:00:00-06:00", temp=69),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T12:58:00-06:00", temp=68),
+                _weather_hourly_point("2026-04-07T15:58:00-06:00", temp=69),
+                _weather_hourly_point("2026-04-07T18:03:00-06:00", temp=64),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Denver",
+            display_name="Denver",
+            timezone="America/Denver",
+            target_date=target_date,
+            latitude=39.705,
+            longitude=-104.764,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Denver",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KBKF",
+                station_name="Buckley Space Force Base",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 22, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("20.556")
+    assert snapshot.observed_high_bucket_c == 20
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_milan() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/it/milan/LIMC"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T17:00:00+02:00", temp=77),
+                _weather_hourly_point("2026-04-07T18:00:00+02:00", temp=77),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T12:50:00+02:00", temp=70),
+                _weather_hourly_point("2026-04-07T14:20:00+02:00", temp=73),
+                _weather_hourly_point("2026-04-07T16:50:00+02:00", temp=77),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="milan",
+            display_name="Milan",
+            timezone="Europe/Rome",
+            target_date=target_date,
+            latitude=45.626,
+            longitude=8.696,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Europe/Rome",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="LIMC",
+                station_name="Milan Malpensa Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 17, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("25.000")
+    assert snapshot.observed_high_bucket_c == 25
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_munich() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/de/munich/EDDM"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T15:00:00+02:00", temp=64),
+                _weather_hourly_point("2026-04-07T16:00:00+02:00", temp=64),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T11:50:00+02:00", temp=59),
+                _weather_hourly_point("2026-04-07T14:50:00+02:00", temp=64),
+                _weather_hourly_point("2026-04-07T17:50:00+02:00", temp=64),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Munich",
+            display_name="Munich",
+            timezone="Europe/Berlin",
+            target_date=target_date,
+            latitude=48.354,
+            longitude=11.792,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Europe/Berlin",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="EDDM",
+                station_name="Munich Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 16, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("17.778")
+    assert snapshot.observed_high_bucket_c == 17
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_paris() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/fr/paris/LFPG"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00+02:00", temp=73),
+                _weather_hourly_point("2026-04-07T17:00:00+02:00", temp=73),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T12:30:00+02:00", temp=66),
+                _weather_hourly_point("2026-04-07T16:00:00+02:00", temp=73),
+                _weather_hourly_point("2026-04-07T18:30:00+02:00", temp=72),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Paris",
+            display_name="Paris",
+            timezone="Europe/Paris",
+            target_date=target_date,
+            latitude=49.017,
+            longitude=2.594,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Europe/Paris",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="LFPG",
+                station_name="Charles de Gaulle Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 16, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("22.778")
+    assert snapshot.observed_high_bucket_c == 22
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_nyc() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/us/ny/new-york-city/KLGA"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T13:00:00-04:00", temp=51),
+                _weather_hourly_point("2026-04-07T14:00:00-04:00", temp=53),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T12:51:00-04:00", temp=51),
+                _weather_hourly_point("2026-04-07T13:51:00-04:00", temp=53),
+                _weather_hourly_point("2026-04-07T15:51:00-04:00", temp=48),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="NYC",
+            display_name="New York City",
+            timezone="America/New_York",
+            target_date=target_date,
+            latitude=40.761,
+            longitude=-73.864,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/New_York",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KLGA",
+                station_name="LaGuardia Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 20, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("11.667")
+    assert snapshot.observed_high_bucket_c == 11
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_amsterdam() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/nl/amsterdam/EHAM"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00+02:00", temp=60),
+                _weather_hourly_point("2026-04-07T17:00:00+02:00", temp=61),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T12:25:00+02:00", temp=55),
+                _weather_hourly_point("2026-04-07T14:55:00+02:00", temp=59),
+                _weather_hourly_point("2026-04-07T16:25:00+02:00", temp=61),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Amsterdam",
+            display_name="Amsterdam",
+            timezone="Europe/Amsterdam",
+            target_date=target_date,
+            latitude=52.31,
+            longitude=4.765,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Europe/Amsterdam",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="EHAM",
+                station_name="Amsterdam Airport Schiphol",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 15, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("16.111")
+    assert snapshot.observed_high_bucket_c == 16
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_toronto() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/ca/mississauga/CYYZ"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00-04:00", temp=35),
+                _weather_hourly_point("2026-04-07T18:00:00-04:00", temp=35),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T12:00:00-04:00", temp=28),
+                _weather_hourly_point("2026-04-07T15:00:00-04:00", temp=32),
+                _weather_hourly_point("2026-04-07T16:00:00-04:00", temp=34),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Toronto",
+            display_name="Toronto",
+            timezone="America/Toronto",
+            target_date=target_date,
+            latitude=43.712,
+            longitude=-79.655,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Toronto",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="CYYZ",
+                station_name="Toronto Pearson Intl Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 20, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("1.111")
+    assert snapshot.observed_high_bucket_c == 1
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_beijing() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/cn/beijing/ZBAA"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T15:00:00+08:00", temp=60),
+                _weather_hourly_point("2026-04-07T16:00:00+08:00", temp=59),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T15:30:00+08:00", temp=61),
+                _weather_hourly_point("2026-04-07T16:00:00+08:00", temp=59),
+                _weather_hourly_point("2026-04-07T18:30:00+08:00", temp=57),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Beijing",
+            display_name="Beijing",
+            timezone="Asia/Shanghai",
+            target_date=target_date,
+            latitude=40.047,
+            longitude=116.593,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Shanghai",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="ZBAA",
+                station_name="Beijing Capital International Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 11, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("16.111")
+    assert snapshot.observed_high_bucket_c == 16
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_wellington() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/nz/wellington/NZWN"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T21:00:00+12:00", temp=61),
+                _weather_hourly_point("2026-04-07T22:00:00+12:00", temp=61),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T19:30:00+12:00", temp=61),
+                _weather_hourly_point("2026-04-07T21:00:00+12:00", temp=63),
+                _weather_hourly_point("2026-04-07T23:30:00+12:00", temp=61),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Wellington",
+            display_name="Wellington",
+            timezone="Pacific/Auckland",
+            target_date=target_date,
+            latitude=-41.318,
+            longitude=174.796,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Pacific/Auckland",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="NZWN",
+                station_name="Wellington Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 11, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("17.222")
+    assert snapshot.observed_high_bucket_c == 17
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_mexico_city() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/mx/mexico-city/MMMX"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T14:00:00-06:00", temp=75),
+                _weather_hourly_point("2026-04-07T15:00:00-06:00", temp=76),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T11:43:00-06:00", temp=73),
+                _weather_hourly_point("2026-04-07T15:40:00-06:00", temp=77),
+                _weather_hourly_point("2026-04-07T16:17:00-06:00", temp=61),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Mexico City",
+            display_name="Mexico City",
+            timezone="America/Mexico_City",
+            target_date=target_date,
+            latitude=19.437,
+            longitude=-99.081,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Mexico_City",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="MMMX",
+                station_name="Mexico City International Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 22, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("25.000")
+    assert snapshot.observed_high_bucket_c == 25
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_dallas() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/us/tx/dallas/KDAL"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T15:00:00-05:00", temp=72),
+                _weather_hourly_point("2026-04-07T17:00:00-05:00", temp=73),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T12:53:00-05:00", temp=69),
+                _weather_hourly_point("2026-04-07T15:53:00-05:00", temp=72),
+                _weather_hourly_point("2026-04-07T17:53:00-05:00", temp=71),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Dallas",
+            display_name="Dallas",
+            timezone="America/Chicago",
+            target_date=target_date,
+            latitude=32.846,
+            longitude=-96.87,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Chicago",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KDAL",
+                station_name="Dallas Love Field",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 23, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("22.222")
+    assert snapshot.observed_high_bucket_c == 22
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_singapore() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/sg/singapore/WSSS"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T17:00:00+08:00", temp=80),
+                _weather_hourly_point("2026-04-07T18:00:00+08:00", temp=81),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T16:30:00+08:00", temp=79),
+                _weather_hourly_point("2026-04-07T18:00:00+08:00", temp=81),
+                _weather_hourly_point("2026-04-07T20:30:00+08:00", temp=79),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="singapore",
+            display_name="Singapore",
+            timezone="Asia/Singapore",
+            target_date=target_date,
+            latitude=1.347,
+            longitude=103.998,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Singapore",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="WSSS",
+                station_name="Singapore Changi Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 12, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("27.222")
+    assert snapshot.observed_high_bucket_c == 27
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_madrid() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/es/madrid/LEMD"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00+02:00", temp=70),
+                _weather_hourly_point("2026-04-07T18:00:00+02:00", temp=71),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T15:30:00+02:00", temp=68),
+                _weather_hourly_point("2026-04-07T16:30:00+02:00", temp=72),
+                _weather_hourly_point("2026-04-07T18:30:00+02:00", temp=72),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Madrid",
+            display_name="Madrid",
+            timezone="Europe/Madrid",
+            target_date=target_date,
+            latitude=40.452,
+            longitude=-3.584,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Europe/Madrid",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="LEMD",
+                station_name="Adolfo Suarez Madrid-Barajas Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 17, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("22.222")
+    assert snapshot.observed_high_bucket_c == 22
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_buenos_aires() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/ar/buenos-aires/SABE"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T04:00:00-03:00", temp=67),
+                _weather_hourly_point("2026-04-07T05:00:00-03:00", temp=66),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T08:19:00-03:00", temp=66),
+                _weather_hourly_point("2026-04-07T13:45:00-03:00", temp=66),
+                _weather_hourly_point("2026-04-07T20:42:00-03:00", temp=63),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Buenos Aires",
+            display_name="Buenos Aires",
+            timezone="America/Argentina/Buenos_Aires",
+            target_date=target_date,
+            latitude=-34.586,
+            longitude=-58.432,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Argentina/Buenos_Aires",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="SABE",
+                station_name="Aeroparque Jorge Newbery",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 18, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("18.889")
+    assert snapshot.observed_high_bucket_c == 18
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_austin() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/us/tx/austin/KAUS"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T14:00:00-05:00", temp=74),
+                _weather_hourly_point("2026-04-07T15:00:00-05:00", temp=75),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T12:53:00-05:00", temp=72),
+                _weather_hourly_point("2026-04-07T14:53:00-05:00", temp=75),
+                _weather_hourly_point("2026-04-07T16:53:00-05:00", temp=75),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Austin",
+            display_name="Austin",
+            timezone="America/Chicago",
+            target_date=target_date,
+            latitude=30.162,
+            longitude=-97.689,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Chicago",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KAUS",
+                station_name="Austin-Bergstrom International Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 22, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("23.889")
+    assert snapshot.observed_high_bucket_c == 23
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_tokyo() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/jp/tokyo/RJTT"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00+09:00", temp=65),
+                _weather_hourly_point("2026-04-07T17:00:00+09:00", temp=62),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T17:30:00+09:00", temp=55),
+                _weather_hourly_point("2026-04-07T18:00:00+09:00", temp=55),
+                _weather_hourly_point("2026-04-07T23:30:00+09:00", temp=50),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Tokyo",
+            display_name="Tokyo",
+            timezone="Asia/Tokyo",
+            target_date=target_date,
+            latitude=35.55,
+            longitude=139.784,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Tokyo",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="RJTT",
+                station_name="Tokyo Haneda Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 14, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("12.778")
+    assert snapshot.observed_high_bucket_c == 12
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_los_angeles() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T11:00:00-07:00", temp=68),
+                _weather_hourly_point("2026-04-07T12:00:00-07:00", temp=69),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T09:53:00-07:00", temp=66),
+                _weather_hourly_point("2026-04-07T10:53:00-07:00", temp=68),
+                _weather_hourly_point("2026-04-07T12:53:00-07:00", temp=69),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Los Angeles",
+            display_name="Los Angeles",
+            timezone="America/Los_Angeles",
+            target_date=target_date,
+            latitude=33.942,
+            longitude=-118.408,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Los_Angeles",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KLAX",
+                station_name="Los Angeles International Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 20, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("20.556")
+    assert snapshot.observed_high_bucket_c == 20
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_kuala_lumpur() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/my/kuala-lumpur/WMKK"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00+08:00", temp=93),
+                _weather_hourly_point("2026-04-07T17:00:00+08:00", temp=92),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T16:30:00+08:00", temp=95),
+                _weather_hourly_point("2026-04-07T18:00:00+08:00", temp=93),
+                _weather_hourly_point("2026-04-07T21:00:00+08:00", temp=84),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Kuala Lumpur",
+            display_name="Kuala Lumpur",
+            timezone="Asia/Kuala_Lumpur",
+            target_date=target_date,
+            latitude=2.745,
+            longitude=101.707,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Kuala_Lumpur",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="WMKK",
+                station_name="Kuala Lumpur International Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 15, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("35.000")
+    assert snapshot.observed_high_bucket_c == 35
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_warsaw() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/pl/warsaw/EPWA"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T15:00:00+02:00", temp=50),
+                _weather_hourly_point("2026-04-07T16:00:00+02:00", temp=49),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T13:00:00+02:00", temp=50),
+                _weather_hourly_point("2026-04-07T14:30:00+02:00", temp=50),
+                _weather_hourly_point("2026-04-07T16:00:00+02:00", temp=50),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Warsaw",
+            display_name="Warsaw",
+            timezone="Europe/Warsaw",
+            target_date=target_date,
+            latitude=52.165,
+            longitude=20.967,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Europe/Warsaw",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="EPWA",
+                station_name="Warsaw Chopin Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 15, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("10.000")
+    assert snapshot.observed_high_bucket_c == 10
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_miami() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/us/fl/miami/KMIA"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T13:00:00-04:00", temp=81),
+                _weather_hourly_point("2026-04-07T14:00:00-04:00", temp=81),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T11:53:00-04:00", temp=79),
+                _weather_hourly_point("2026-04-07T13:53:00-04:00", temp=83),
+                _weather_hourly_point("2026-04-07T14:53:00-04:00", temp=81),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Miami",
+            display_name="Miami",
+            timezone="America/New_York",
+            target_date=target_date,
+            latitude=25.795,
+            longitude=-80.287,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/New_York",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KMIA",
+                station_name="Miami Intl Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 19, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("28.333")
+    assert snapshot.observed_high_bucket_c == 28
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_seattle() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/us/wa/seattle/KSEA"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T13:00:00-07:00", temp=53),
+                _weather_hourly_point("2026-04-07T14:00:00-07:00", temp=55),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T09:53:00-07:00", temp=47),
+                _weather_hourly_point("2026-04-07T12:53:00-07:00", temp=51),
+                _weather_hourly_point("2026-04-07T14:53:00-07:00", temp=55),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Seattle",
+            display_name="Seattle",
+            timezone="America/Los_Angeles",
+            target_date=target_date,
+            latitude=47.45,
+            longitude=-122.309,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Los_Angeles",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KSEA",
+                station_name="Seattle-Tacoma International Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 22, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("12.778")
+    assert snapshot.observed_high_bucket_c == 12
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_taipei() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/tw/taipei/RCSS"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00+08:00", temp=69),
+                _weather_hourly_point("2026-04-07T17:00:00+08:00", temp=68),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T16:30:00+08:00", temp=68),
+                _weather_hourly_point("2026-04-07T17:00:00+08:00", temp=68),
+                _weather_hourly_point("2026-04-07T23:30:00+08:00", temp=68),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="taipei",
+            display_name="Taipei",
+            timezone="Asia/Taipei",
+            target_date=target_date,
+            latitude=25.058,
+            longitude=121.551,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Taipei",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="RCSS",
+                station_name="Taipei Songshan Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 15, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("20.000")
+    assert snapshot.observed_high_bucket_c == 20
+    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
+    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert provider.hourly_history_calls == 0
+    assert provider.observation_timeseries_calls == 1
+
+
+def test_wunderground_same_day_observation_uses_hourly_history_for_chengdu() -> None:
+    target_date = date(2026, 4, 7)
+    source_url = "https://www.wunderground.com/history/daily/cn/chengdu/ZUUU"
+    provider = _FakeRoutedWundergroundProvider(
+        hourly_history_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://hourly-history",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00+08:00", temp=68),
+                _weather_hourly_point("2026-04-07T19:00:00+08:00", temp=67),
+            ],
+        ),
+        observation_timeseries_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://timeseries",
+            points=[
+                _weather_hourly_point("2026-04-07T17:00:00+08:00", temp=67),
+                _weather_hourly_point("2026-04-07T20:00:00+08:00", temp=66),
+                _weather_hourly_point("2026-04-07T23:00:00+08:00", temp=64),
+            ],
+        ),
+    )
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="Chengdu",
+            display_name="Chengdu",
+            timezone="Asia/Shanghai",
+            target_date=target_date,
+            latitude=30.578,
+            longitude=103.947,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="Asia/Shanghai",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="ZUUU",
+                station_name="Chengdu Shuangliu International Airport",
+                url=source_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 7, 15, 30, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_c == Decimal("20.000")
+    assert snapshot.observed_high_bucket_c == 20
+    assert snapshot.metadata["observation_mode"] == "hourly_history"
+    assert snapshot.metadata["hourly_source_url"] == "fake://hourly-history"
+    assert provider.hourly_history_calls == 1
+    assert provider.observation_timeseries_calls == 0
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_atlanta() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="Atlanta",
+        display_name="Atlanta",
+        timezone_name="America/New_York",
+        target_date=date(2026, 4, 7),
+        latitude=33.64,
+        longitude=-84.427,
+        station_id="KATL",
+        station_name="Hartsfield-Jackson Atlanta International Airport",
+        source_url="https://www.wunderground.com/history/daily/us/ga/atlanta/KATL",
+        built_at=datetime(2026, 4, 7, 19, 30, tzinfo=UTC),
+        expected_mode="observation_timeseries",
+        expected_high_c=Decimal("22.222"),
+        expected_high_bucket_c=22,
+        hourly_points=[
+            ("2026-04-07T11:00:00-04:00", 70),
+            ("2026-04-07T12:00:00-04:00", 71),
+        ],
+        timeseries_points=[
+            ("2026-04-07T10:53:00-04:00", 67),
+            ("2026-04-07T12:53:00-04:00", 71),
+            ("2026-04-07T14:53:00-04:00", 72),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_houston() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="Houston",
+        display_name="Houston",
+        timezone_name="America/Chicago",
+        target_date=date(2026, 4, 7),
+        latitude=29.99,
+        longitude=-95.336,
+        station_id="KIAH",
+        station_name="George Bush Intercontinental Airport",
+        source_url="https://www.wunderground.com/history/daily/us/tx/houston/KIAH",
+        built_at=datetime(2026, 4, 7, 20, 0, tzinfo=UTC),
+        expected_mode="observation_timeseries",
+        expected_high_c=Decimal("27.778"),
+        expected_high_bucket_c=27,
+        hourly_points=[
+            ("2026-04-07T13:00:00-05:00", 80),
+            ("2026-04-07T14:00:00-05:00", 81),
+        ],
+        timeseries_points=[
+            ("2026-04-07T11:53:00-05:00", 79),
+            ("2026-04-07T13:53:00-05:00", 82),
+            ("2026-04-07T14:53:00-05:00", 81),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_san_francisco() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="San Francisco",
+        display_name="San Francisco",
+        timezone_name="America/Los_Angeles",
+        target_date=date(2026, 4, 7),
+        latitude=37.618,
+        longitude=-122.375,
+        station_id="KSFO",
+        station_name="San Francisco International Airport",
+        source_url="https://www.wunderground.com/history/daily/us/ca/san-francisco/KSFO",
+        built_at=datetime(2026, 4, 7, 22, 30, tzinfo=UTC),
+        expected_mode="observation_timeseries",
+        expected_high_c=Decimal("17.222"),
+        expected_high_bucket_c=17,
+        hourly_points=[
+            ("2026-04-07T13:00:00-07:00", 61),
+            ("2026-04-07T14:00:00-07:00", 62),
+        ],
+        timeseries_points=[
+            ("2026-04-07T09:56:00-07:00", 58),
+            ("2026-04-07T12:56:00-07:00", 62),
+            ("2026-04-07T14:56:00-07:00", 63),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_hourly_history_for_panama_city() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="Panama City",
+        display_name="Panama City",
+        timezone_name="America/Panama",
+        target_date=date(2026, 4, 7),
+        latitude=9.071,
+        longitude=-79.383,
+        station_id="MPTO",
+        station_name="Tocumen International Airport",
+        source_url="https://www.wunderground.com/history/daily/pa/panama-city/MPTO",
+        built_at=datetime(2026, 4, 7, 21, 0, tzinfo=UTC),
+        expected_mode="hourly_history",
+        expected_high_c=Decimal("33.333"),
+        expected_high_bucket_c=33,
+        hourly_points=[
+            ("2026-04-07T13:00:00-05:00", 91),
+            ("2026-04-07T14:00:00-05:00", 92),
+        ],
+        timeseries_points=[
+            ("2026-04-07T13:27:00-05:00", 90),
+            ("2026-04-07T14:27:00-05:00", 90),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_hourly_history_for_chongqing() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="chongqing",
+        display_name="Chongqing",
+        timezone_name="Asia/Shanghai",
+        target_date=date(2026, 4, 7),
+        latitude=29.719,
+        longitude=106.641,
+        station_id="ZUCK",
+        station_name="Chongqing Jiangbei International Airport",
+        source_url="https://www.wunderground.com/history/daily/cn/chongqing/ZUCK",
+        built_at=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
+        expected_mode="hourly_history",
+        expected_high_c=Decimal("22.222"),
+        expected_high_bucket_c=22,
+        hourly_points=[
+            ("2026-04-07T16:00:00+08:00", 70),
+            ("2026-04-07T17:00:00+08:00", 72),
+        ],
+        timeseries_points=[
+            ("2026-04-07T16:30:00+08:00", 71),
+            ("2026-04-07T17:30:00+08:00", 70),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_hourly_history_for_wuhan() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="wuhan",
+        display_name="Wuhan",
+        timezone_name="Asia/Shanghai",
+        target_date=date(2026, 4, 7),
+        latitude=30.783,
+        longitude=114.208,
+        station_id="ZHHH",
+        station_name="Wuhan Tianhe International Airport",
+        source_url="https://www.wunderground.com/history/daily/cn/wuhan/ZHHH",
+        built_at=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
+        expected_mode="hourly_history",
+        expected_high_c=Decimal("25.000"),
+        expected_high_bucket_c=25,
+        hourly_points=[
+            ("2026-04-07T15:00:00+08:00", 75),
+            ("2026-04-07T16:00:00+08:00", 77),
+        ],
+        timeseries_points=[
+            ("2026-04-07T15:30:00+08:00", 76),
+            ("2026-04-07T16:30:00+08:00", 76),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_lucknow() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="lucknow",
+        display_name="Lucknow",
+        timezone_name="Asia/Kolkata",
+        target_date=date(2026, 4, 7),
+        latitude=26.761,
+        longitude=80.889,
+        station_id="VILK",
+        station_name="Chaudhary Charan Singh International Airport",
+        source_url="https://www.wunderground.com/history/daily/in/lucknow/VILK",
+        built_at=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
+        expected_mode="observation_timeseries",
+        expected_high_c=Decimal("35.000"),
+        expected_high_bucket_c=35,
+        hourly_points=[
+            ("2026-04-07T15:00:00+05:30", 94),
+            ("2026-04-07T16:00:00+05:30", 93),
+        ],
+        timeseries_points=[
+            ("2026-04-07T15:30:00+05:30", 95),
+            ("2026-04-07T16:00:00+05:30", 95),
+            ("2026-04-07T17:00:00+05:30", 93),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_ankara() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="Ankara",
+        display_name="Ankara",
+        timezone_name="Europe/Istanbul",
+        target_date=date(2026, 4, 7),
+        latitude=40.128,
+        longitude=32.995,
+        station_id="LTAC",
+        station_name="Esenboga Airport",
+        source_url="https://www.wunderground.com/history/daily/tr/ankara/LTAC",
+        built_at=datetime(2026, 4, 7, 15, 0, tzinfo=UTC),
+        expected_mode="observation_timeseries",
+        expected_high_c=Decimal("16.111"),
+        expected_high_bucket_c=16,
+        hourly_points=[
+            ("2026-04-07T15:00:00+03:00", 59),
+            ("2026-04-07T16:00:00+03:00", 60),
+        ],
+        timeseries_points=[
+            ("2026-04-07T15:20:00+03:00", 59),
+            ("2026-04-07T16:50:00+03:00", 61),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_hourly_history_for_busan() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="busan",
+        display_name="Busan",
+        timezone_name="Asia/Seoul",
+        target_date=date(2026, 4, 7),
+        latitude=35.179,
+        longitude=128.938,
+        station_id="RKPK",
+        station_name="Gimhae International Airport",
+        source_url="https://www.wunderground.com/history/daily/kr/busan/RKPK",
+        built_at=datetime(2026, 4, 7, 10, 0, tzinfo=UTC),
+        expected_mode="hourly_history",
+        expected_high_c=Decimal("16.111"),
+        expected_high_bucket_c=16,
+        hourly_points=[
+            ("2026-04-07T15:00:00+09:00", 59),
+            ("2026-04-07T16:00:00+09:00", 61),
+        ],
+        timeseries_points=[
+            ("2026-04-07T15:30:00+09:00", 60),
+            ("2026-04-07T16:30:00+09:00", 60),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_helsinki() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="helsinki",
+        display_name="Helsinki",
+        timezone_name="Europe/Helsinki",
+        target_date=date(2026, 4, 7),
+        latitude=60.317,
+        longitude=24.963,
+        station_id="EFHK",
+        station_name="Helsinki Airport",
+        source_url="https://www.wunderground.com/history/daily/fi/helsinki/EFHK",
+        built_at=datetime(2026, 4, 7, 13, 0, tzinfo=UTC),
+        expected_mode="observation_timeseries",
+        expected_high_c=Decimal("10.000"),
+        expected_high_bucket_c=10,
+        hourly_points=[
+            ("2026-04-07T14:00:00+03:00", 48),
+            ("2026-04-07T15:00:00+03:00", 49),
+        ],
+        timeseries_points=[
+            ("2026-04-07T14:20:00+03:00", 46),
+            ("2026-04-07T14:50:00+03:00", 48),
+            ("2026-04-07T15:20:00+03:00", 50),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_hourly_history_for_sao_paulo() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="sao paulo",
+        display_name="Sao Paulo",
+        timezone_name="America/Sao_Paulo",
+        target_date=date(2026, 4, 7),
+        latitude=-23.435,
+        longitude=-46.473,
+        station_id="SBGR",
+        station_name="Sao Paulo/Guarulhos International Airport",
+        source_url="https://www.wunderground.com/history/daily/br/sao-paulo/SBGR",
+        built_at=datetime(2026, 4, 7, 18, 0, tzinfo=UTC),
+        expected_mode="hourly_history",
+        expected_high_c=Decimal("26.111"),
+        expected_high_bucket_c=26,
+        hourly_points=[
+            ("2026-04-07T13:00:00-03:00", 77),
+            ("2026-04-07T14:00:00-03:00", 79),
+        ],
+        timeseries_points=[
+            ("2026-04-07T13:25:00-03:00", 78),
+            ("2026-04-07T14:55:00-03:00", 78),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_timeseries_for_jakarta() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="jakarta",
+        display_name="Jakarta",
+        timezone_name="Asia/Jakarta",
+        target_date=date(2026, 4, 7),
+        latitude=-6.126,
+        longitude=106.655,
+        station_id="WIII",
+        station_name="Soekarno-Hatta International Airport",
+        source_url="https://www.wunderground.com/history/daily/id/jakarta/WIII",
+        built_at=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
+        expected_mode="observation_timeseries",
+        expected_high_c=Decimal("31.111"),
+        expected_high_bucket_c=31,
+        hourly_points=[
+            ("2026-04-07T15:00:00+07:00", 86),
+            ("2026-04-07T16:00:00+07:00", 87),
+        ],
+        timeseries_points=[
+            ("2026-04-07T15:30:00+07:00", 86),
+            ("2026-04-07T16:00:00+07:00", 88),
+            ("2026-04-07T16:30:00+07:00", 87),
+        ],
+    )
 
 
 def test_official_observation_service_fetches_weather_gov_via_aviationweather_dataserver() -> None:
