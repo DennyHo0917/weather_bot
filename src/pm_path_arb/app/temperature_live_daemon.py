@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 import os
 import threading
@@ -32,7 +32,9 @@ from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.marketdata.orderbooks import LocalOrderBookCache
 from pm_path_arb.temperature.execution import PaperExecutionLedger
-from pm_path_arb.temperature.forecast.observations import _uses_delayed_wunderground_pullback_trigger
+from pm_path_arb.temperature.forecast.observations import (
+    _official_pullback_breakout_start_local_time,
+)
 from pm_path_arb.temperature.models import (
     OfficialObservationSnapshot,
     TemperatureCityProfile,
@@ -47,8 +49,6 @@ from pm_path_arb.temperature.risk import TemperatureExposureBuilder, Temperature
 
 _USDC_SCALE = Decimal("1000000")
 _TOP_OF_HOUR_FORECAST_GUARD_SECONDS = 60
-_DEFAULT_PULLBACK_BREAKOUT_START_HOUR = 13
-_WUNDERGROUND_PULLBACK_BREAKOUT_START_HOUR = 15
 
 
 def _resume_requested() -> bool:
@@ -1033,15 +1033,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
         if (
             observation.first_pullback_at is not None
             and observation.first_pullback_at.astimezone(ZoneInfo(timezone_name)).time()
-            >= time(
-                hour=(
-                    _WUNDERGROUND_PULLBACK_BREAKOUT_START_HOUR
-                    if (
-                        str(observation.source_name or "").casefold() == "wunderground.com"
-                        and _uses_delayed_wunderground_pullback_trigger(city_key=city_key)
-                    )
-                    else _DEFAULT_PULLBACK_BREAKOUT_START_HOUR
-                )
+            >= _official_pullback_breakout_start_local_time(
+                city_key=city_key,
+                source_name=observation.source_name,
             )
         ):
             signals["first_pullback"] = observation.first_pullback_at

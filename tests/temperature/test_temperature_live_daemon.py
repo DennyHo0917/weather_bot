@@ -1090,11 +1090,11 @@ def test_env_driven_temperature_live_cycle_runner_runs_breakout_poll_without_top
 
 
 def test_env_driven_temperature_live_cycle_runner_runs_pullback_breakout_as_separate_signal() -> None:
-    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
     event = _maintenance_watch_event(now, "london:evt-breakout")
     city_profile = _city_profile()
     new_high_at = datetime(2026, 4, 4, 14, 0, 0, tzinfo=UTC)
-    pullback_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    pullback_at = datetime(2026, 4, 4, 15, 30, 0, tzinfo=UTC)
     observation = OfficialObservationSnapshot(
         observation_id="obs-breakout-pullback",
         source_name="wunderground.com",
@@ -1169,6 +1169,27 @@ def test_env_driven_temperature_live_cycle_runner_ignores_listed_wu_pullback_bef
     )
 
     assert "first_pullback" not in signals
+
+
+def test_env_driven_temperature_live_cycle_runner_uses_shanghai_specific_pullback_gate() -> None:
+    pullback_at = datetime(2026, 4, 4, 6, 30, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-pullback-shanghai",
+        source_name="wunderground.com",
+        status="success",
+        target_date=date(2026, 4, 4),
+        fetched_at=datetime(2026, 4, 4, 6, 35, 0, tzinfo=UTC),
+        first_pullback_seen=True,
+        first_pullback_at=pullback_at,
+    )
+
+    signals = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
+        observation=observation,
+        city_key="shanghai",
+        timezone_name="Asia/Shanghai",
+    )
+
+    assert signals["first_pullback"] == pullback_at
 
 
 def test_env_driven_temperature_live_cycle_runner_keeps_default_pullback_gate_for_unlisted_wu_city() -> None:

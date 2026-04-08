@@ -1333,7 +1333,7 @@ def test_temperature_entry_cycle_breakout_only_skips_same_day_band_buy_no_candid
     assert [intent.token_id for intent in result.execution_intents] == ["no-token-30"]
 
 
-def test_temperature_entry_cycle_breakout_only_builds_upper_no_candidates_after_first_pullback() -> None:
+def test_temperature_entry_cycle_breakout_only_builds_upper_no_candidates_after_shanghai_pullback_gate() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 7, 5, tzinfo=UTC)
     event = TemperatureMarketEvent(
@@ -1412,7 +1412,7 @@ def test_temperature_entry_cycle_breakout_only_builds_upper_no_candidates_after_
             latest_observed_bucket_c=18,
             peak_observed_at=datetime(2026, 4, 2, 5, 0, tzinfo=UTC),
             first_pullback_seen=True,
-            first_pullback_at=datetime(2026, 4, 2, 7, 0, tzinfo=UTC),
+            first_pullback_at=datetime(2026, 4, 2, 6, 30, tzinfo=UTC),
         ),
         built_at=now,
         freshness_ok=True,
@@ -1456,7 +1456,7 @@ def test_temperature_entry_cycle_breakout_only_builds_upper_no_candidates_after_
     }
 
 
-def test_temperature_entry_cycle_breakout_only_skips_wunderground_pullback_before_local_three_pm() -> None:
+def test_temperature_entry_cycle_breakout_only_skips_shanghai_pullback_before_city_gate() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 6, 5, tzinfo=UTC)
     event = TemperatureMarketEvent(

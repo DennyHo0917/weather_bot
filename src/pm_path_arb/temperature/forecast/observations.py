@@ -20,10 +20,57 @@ _WUNDERGROUND_HOSTS = {"wunderground.com"}
 _WEATHER_GOV_HOSTS = {"weather.gov", "noaa.gov"}
 _PULLBACK_THRESHOLD_C = Decimal("0.2")
 _DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=12, minute=30)
-_WUNDERGROUND_PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=15)
+_DEFAULT_PULLBACK_BREAKOUT_START_LOCAL_TIME = time(hour=13)
+_DEFAULT_WUNDERGROUND_PULLBACK_LOCAL_TIME = time(hour=15)
 _NEW_HIGH_SIGNAL_MAX_AGE_MINUTES = 15
 _WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON = "wunderground_observation_not_yet_available"
 _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT = "observation_timeseries"
+_WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY = {
+    # Derived from local Wunderground runtime snapshots on 2026-04-08.
+    # Observed pullback medians are preferred. Cities without observed pullback
+    # samples fall back to forecast median peak time plus one hour, and the
+    # remaining sparse cities use regional approximations.
+    "amsterdam": time(hour=18),
+    "ankara": time(hour=15, minute=30),
+    "atlanta": time(hour=18),
+    "austin": time(hour=18),
+    "beijing": time(hour=16),
+    "buenos aires": time(hour=15),
+    "busan": time(hour=17),
+    "chengdu": time(hour=15, minute=30),
+    "chicago": time(hour=16),
+    "chongqing": time(hour=16),
+    "dallas": time(hour=17),
+    "denver": time(hour=17, minute=30),
+    "helsinki": time(hour=17),
+    "houston": time(hour=17),
+    "jakarta": time(hour=15),
+    "kuala lumpur": time(hour=15),
+    "london": time(hour=16, minute=30),
+    "los angeles": time(hour=13),
+    "lucknow": time(hour=16),
+    "madrid": time(hour=17, minute=30),
+    "mexico city": time(hour=16, minute=30),
+    "miami": time(hour=14),
+    "milan": time(hour=19),
+    "munich": time(hour=18, minute=30),
+    "nyc": time(hour=15),
+    "panama city": time(hour=15),
+    "paris": time(hour=18, minute=30),
+    "san francisco": time(hour=15),
+    "sao paulo": time(hour=15),
+    "seattle": time(hour=18, minute=30),
+    "seoul": time(hour=14),
+    "shanghai": time(hour=14, minute=30),
+    "shenzhen": time(hour=16),
+    "singapore": time(hour=15),
+    "taipei": time(hour=17),
+    "tokyo": time(hour=14),
+    "toronto": time(hour=13),
+    "warsaw": time(hour=13, minute=30),
+    "wellington": time(hour=16, minute=30),
+    "wuhan": time(hour=19),
+}
 _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY = {
     # These cities have been manually verified against Wunderground's published
     # same-day observation tables and need explicit routing.
@@ -95,7 +142,49 @@ def _wunderground_same_day_observation_mode(*, city_key: str) -> str:
 
 
 def _uses_delayed_wunderground_pullback_trigger(*, city_key: str) -> bool:
-    return _normalize_city_key_for_mapping(city_key) in _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY
+    return (
+        _wunderground_pullback_effective_local_time(city_key=city_key)
+        > _DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME
+    )
+
+
+def _wunderground_pullback_local_time_override(*, city_key: str) -> time | None:
+    return _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY.get(
+        _normalize_city_key_for_mapping(city_key)
+    )
+
+
+def _wunderground_pullback_effective_local_time(*, city_key: str) -> time:
+    override = _wunderground_pullback_local_time_override(city_key=city_key)
+    if override is not None:
+        return override
+    if _normalize_city_key_for_mapping(city_key) in _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY:
+        return _DEFAULT_WUNDERGROUND_PULLBACK_LOCAL_TIME
+    return _DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME
+
+
+def _official_pullback_effective_local_time(
+    *,
+    city_key: str,
+    source_name: str | None,
+) -> time:
+    if str(source_name or "").casefold() == "wunderground.com":
+        return _wunderground_pullback_effective_local_time(city_key=city_key)
+    return _DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME
+
+
+def _official_pullback_breakout_start_local_time(
+    *,
+    city_key: str,
+    source_name: str | None,
+) -> time:
+    if str(source_name or "").casefold() == "wunderground.com":
+        override = _wunderground_pullback_local_time_override(city_key=city_key)
+        if override is not None:
+            return override
+        if _normalize_city_key_for_mapping(city_key) in _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY:
+            return _DEFAULT_WUNDERGROUND_PULLBACK_LOCAL_TIME
+    return _DEFAULT_PULLBACK_BREAKOUT_START_LOCAL_TIME
 
 
 class TemperatureOfficialObservationService:
@@ -235,7 +324,7 @@ class TemperatureOfficialObservationService:
                 reason=_WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON,
             )
 
-        bucket_mapper = _truncate_temperature_bucket
+        bucket_mapper = _round_temperature_bucket
         observed_high_c = max(
             (point.temp_c for point in hourly_points),
             default=None if same_local_day else reference.high_c,
@@ -249,10 +338,9 @@ class TemperatureOfficialObservationService:
         peak_point, pullback_point = _detect_first_pullback(
             hourly_points,
             timezone_name=request.timezone,
-            effective_local_time=(
-                _WUNDERGROUND_PULLBACK_EFFECTIVE_LOCAL_TIME
-                if _uses_delayed_wunderground_pullback_trigger(city_key=request.city_key)
-                else _DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME
+            effective_local_time=_official_pullback_effective_local_time(
+                city_key=request.city_key,
+                source_name=request.resolution_source.source_name,
             ),
         )
         observed_high_bucket_c = (

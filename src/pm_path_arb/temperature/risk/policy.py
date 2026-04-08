@@ -38,9 +38,12 @@ _STATION_ALIGNED_MODES = {
 }
 _SAME_DAY_BAND_NO_REASON = "same_day_prediction_outside_range_no"
 _NEXT_DAY_BAND_NO_REASON = "next_day_prediction_outside_range_no"
+_SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
+_PULLBACK_BREAKOUT_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
+_PULLBACK_BREAKOUT_ORDER_SHARES = Decimal("12")
 _SAME_DAY_BREAKOUT_NO_REASONS = {
-    "official_new_high_invalidated_lower_exact_bucket",
-    "official_first_pullback_invalidated_higher_bucket",
+    _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON,
+    _PULLBACK_BREAKOUT_NO_REASON,
 }
 
 
@@ -83,8 +86,13 @@ def _is_ordinary_band_no_candidate(candidate: TradeCandidate) -> bool:
         _NEXT_DAY_BAND_NO_REASON,
     }
 
+
 def _is_same_day_breakout_no_candidate(candidate: TradeCandidate) -> bool:
     return candidate.side == "buy_no" and candidate.decision_reason in _SAME_DAY_BREAKOUT_NO_REASONS
+
+
+def _is_pullback_breakout_no_candidate(candidate: TradeCandidate) -> bool:
+    return candidate.side == "buy_no" and candidate.decision_reason == _PULLBACK_BREAKOUT_NO_REASON
 
 
 def _buy_no_size_limit(
@@ -94,7 +102,11 @@ def _buy_no_size_limit(
     forecast_snapshot: ForecastSnapshot,
     configured_order_shares: Decimal | None,
 ) -> Decimal | None:
-    if candidate.side != "buy_no" or configured_order_shares is None:
+    if candidate.side != "buy_no":
+        return None
+    if _is_pullback_breakout_no_candidate(candidate):
+        return _PULLBACK_BREAKOUT_ORDER_SHARES
+    if configured_order_shares is None:
         return None
     if _is_ordinary_band_no_candidate(candidate):
         return configured_order_shares
@@ -448,11 +460,11 @@ class TemperatureRiskPolicyService:
                 decided_at=now,
             )
 
-        if risk.order_shares is not None:
+        if _is_same_day_breakout_no_candidate(candidate) and buy_no_size_cap is not None:
+            size = buy_no_size_cap.quantize(Decimal("1.000000"))
+        elif risk.order_shares is not None:
             requested_size = risk.order_shares
-            if _is_same_day_breakout_no_candidate(candidate) and buy_no_size_cap is not None:
-                requested_size = buy_no_size_cap
-            elif buy_no_size_cap is not None:
+            if buy_no_size_cap is not None:
                 requested_size = min(
                     requested_size,
                     max(buy_no_size_cap - token_active_size, Decimal("0")),

@@ -21,7 +21,9 @@ from pm_path_arb.temperature.config import (
     TemperaturePricingConfig,
     TemperatureRiskConfig,
 )
-from pm_path_arb.temperature.forecast.observations import _uses_delayed_wunderground_pullback_trigger
+from pm_path_arb.temperature.forecast.observations import (
+    _official_pullback_breakout_start_local_time,
+)
 from pm_path_arb.temperature.execution import TemperatureExecutionPlanner
 from pm_path_arb.temperature.models import TemperatureCityProfile, TemperatureNextDayNoAnchorState
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
@@ -54,8 +56,6 @@ _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _NEXT_DAY_NO_BAND_REASON = "next_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 _SAME_DAY_PULLBACK_UPPER_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
-_DEFAULT_PULLBACK_BREAKOUT_START_HOUR = 13
-_WUNDERGROUND_PULLBACK_BREAKOUT_START_HOUR = 15
 
 
 def _rank_scores(
@@ -528,19 +528,13 @@ def _pullback_breakout_window_open(
         or observation.first_pullback_at is None
     ):
         return False
-    start_hour = (
-        _WUNDERGROUND_PULLBACK_BREAKOUT_START_HOUR
-        if (
-            str(observation.source_name or "").casefold() == "wunderground.com"
-            and _uses_delayed_wunderground_pullback_trigger(
-                city_key=forecast_snapshot.city_key,
-            )
-        )
-        else _DEFAULT_PULLBACK_BREAKOUT_START_HOUR
+    start_local_time = _official_pullback_breakout_start_local_time(
+        city_key=forecast_snapshot.city_key,
+        source_name=observation.source_name,
     )
     return (
         observation.first_pullback_at.astimezone(ZoneInfo(timezone_name)).time()
-        >= time(hour=start_hour)
+        >= start_local_time
     )
 
 

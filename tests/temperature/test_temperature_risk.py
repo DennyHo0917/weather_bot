@@ -874,3 +874,91 @@ def test_temperature_risk_policy_sizes_same_day_breakout_buy_no_at_double_order_
 
     assert len(larger_inventory.approved) == 1
     assert larger_inventory.approved[0].decision.proposed_size == Decimal("20.000000")
+
+
+def test_temperature_risk_policy_sizes_pullback_breakout_buy_no_at_fixed_twelve() -> None:
+    event = _event().model_copy(update={"target_date": date(2026, 4, 2)})
+    bucket = event.buckets[2].model_copy(update={"token_id": "no-token-pullback"})
+    fair_value = BucketFairValue(
+        pricing_id="pricing-no-token-pullback",
+        token_id="no-token-pullback",
+        bucket_probability=Decimal("1"),
+        fair_value=Decimal("1"),
+        entry_price_target=Decimal("0.90"),
+        exit_price_target=Decimal("0.99"),
+        ev_net_entry=Decimal("0.09"),
+        ev_net_exit=Decimal("1"),
+        explanation=PricingExplanation(
+            provider_ids=[],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0"),
+            stale_penalty=Decimal("0"),
+            entry_price_assumption=Decimal("0.90"),
+            exit_price_assumption=Decimal("0.99"),
+        ),
+    )
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-pullback-size-fixed",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id="no-token-pullback",
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=Decimal("0.90"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.09"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="official_first_pullback_invalidated_higher_bucket",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=2,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.90"),
+    )
+    snapshot = _snapshot_with_provider_alignment("station_name_aligned").model_copy(
+        update={
+            "official_observation": OfficialObservationSnapshot(
+                observation_id="obs-pullback",
+                source_name="wunderground.com",
+                status="success",
+                target_date=event.target_date,
+                fetched_at=datetime(2026, 4, 2, 15, tzinfo=UTC),
+                observed_high_c=Decimal("21"),
+                observed_high_bucket_c=21,
+                latest_observed_temp_c=Decimal("20"),
+                latest_observed_bucket_c=20,
+                first_pullback_seen=True,
+                first_pullback_at=datetime(2026, 4, 2, 15, tzinfo=UTC),
+            )
+        }
+    )
+
+    configured = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=snapshot,
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 2, 15, tzinfo=UTC),
+    )
+
+    unconfigured = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(order_shares=None),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=snapshot,
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 2, 15, tzinfo=UTC),
+    )
+
+    assert len(configured.approved) == 1
+    assert configured.approved[0].decision.proposed_size == Decimal("12.000000")
+    assert len(unconfigured.approved) == 1
+    assert unconfigured.approved[0].decision.proposed_size == Decimal("12.000000")
