@@ -30,6 +30,13 @@ def _fahrenheit_to_celsius(value: Decimal) -> Decimal:
     return celsius.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
 
 
+def _normalize_station_code(value: object | None) -> str | None:
+    if value in {None, ""}:
+        return None
+    normalized = "".join(ch for ch in str(value).upper() if ch.isalnum())
+    return normalized or None
+
+
 def _looks_like_hourly_valid_times(values: list[object]) -> bool:
     hours = {
         str(value)[11:16]
@@ -84,6 +91,20 @@ def _extract_station_code(source_url: str) -> str:
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", station_code) and len(segments) >= 2:
         station_code = segments[-2]
     return station_code.upper()
+
+
+def _extract_country_code(source_url: str) -> str | None:
+    segments = [segment for segment in str(source_url or "").split("?", 1)[0].split("/") if segment]
+    for anchor in ("daily", "hourly", "weather"):
+        if anchor not in segments:
+            continue
+        anchor_index = segments.index(anchor)
+        if anchor_index + 1 >= len(segments):
+            continue
+        country_code = segments[anchor_index + 1]
+        if re.fullmatch(r"[A-Za-z]{2}", country_code):
+            return country_code.upper()
+    return None
 
 
 def _best_matching_series(
@@ -228,6 +249,7 @@ def _extract_observation_timeseries_points(
     *,
     target_date: date,
     timezone_name: str,
+    expected_station_code: str | None = None,
 ) -> list[HourlyTemperaturePoint]:
     try:
         payload = json.loads(text)
@@ -246,6 +268,8 @@ def _extract_observation_timeseries_points(
 
     timezone = ZoneInfo(timezone_name)
     points: list[HourlyTemperaturePoint] = []
+    normalized_expected_station_code = _normalize_station_code(expected_station_code)
+    station_filtered_points = 0
     for observation in observations:
         if not isinstance(observation, dict):
             continue
@@ -259,6 +283,13 @@ def _extract_observation_timeseries_points(
             continue
         if local_time.date() != target_date:
             continue
+        if normalized_expected_station_code is not None:
+            observed_station_code = _normalize_station_code(
+                observation.get("obs_id") or observation.get("key") or observation.get("stationID")
+            )
+            if observed_station_code != normalized_expected_station_code:
+                station_filtered_points += 1
+                continue
         temperature_f = Decimal(str(raw_temp))
         feels_like_f = None
         raw_feels_like = observation.get("feels_like")
@@ -281,29 +312,27 @@ def _extract_observation_timeseries_points(
         )
     points.sort(key=lambda item: item.local_time)
     if not points:
+        if normalized_expected_station_code is not None and station_filtered_points > 0:
+            raise ExternalApiUnavailableError(
+                "Wunderground observation timeseries did not include matching station observations "
+                f"for {normalized_expected_station_code}"
+            )
         raise ExternalApiUnavailableError(
             f"Wunderground observation timeseries did not include observations for {target_date.isoformat()}"
         )
     return points
 
 
-def _extract_location_point_coordinates(text: str) -> tuple[float, float]:
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ExternalApiUnavailableError("Wunderground location point response was not valid JSON") from exc
-
-    location = payload.get("location")
-    if not isinstance(location, dict):
-        raise ExternalApiUnavailableError("Wunderground location point response is missing location")
-    latitude = location.get("latitude")
-    longitude = location.get("longitude")
-    if latitude in {None, ""} or longitude in {None, ""}:
-        raise ExternalApiUnavailableError("Wunderground location point response is missing coordinates")
-    try:
-        return float(latitude), float(longitude)
-    except (TypeError, ValueError) as exc:
-        raise ExternalApiUnavailableError("Wunderground location point response has invalid coordinates") from exc
+def _is_observation_timeseries_not_yet_available(
+    exc: ExternalApiUnavailableError,
+    *,
+    target_date: date,
+) -> bool:
+    message = str(exc)
+    return message in {
+        "Wunderground observation timeseries response is missing observations",
+        f"Wunderground observation timeseries did not include observations for {target_date.isoformat()}",
+    }
 
 
 class TemperatureReferenceProvider(Protocol):
@@ -477,37 +506,64 @@ class WundergroundTemperatureProvider:
             )
 
         station_code = _extract_station_code(resolved_source_url)
-        station_location_url = self._station_location_api_url(
-            station_code=station_code,
-            api_key=api_key,
-        )
-        station_location_text = self._fetch_page_text(station_location_url)
-        station_latitude, station_longitude = _extract_location_point_coordinates(station_location_text)
-        api_url = self._observation_timeseries_api_url(
-            latitude=station_latitude,
-            longitude=station_longitude,
-            api_key=api_key,
-        )
-        timeseries_text = self._fetch_page_text(api_url)
-        hourly_points = _extract_observation_timeseries_points(
-            timeseries_text,
-            target_date=target_date,
-            timezone_name=city.timezone,
-        )
-        hourly_high_f = max(point.temperature_f for point in hourly_points)
-        hourly_high_c = _fahrenheit_to_celsius(hourly_high_f)
-        return TemperatureReference(
-            target_date=target_date,
-            source_url=resolved_source_url,
-            source_unit="F",
-            high_f=hourly_high_f,
-            high_c=hourly_high_c,
-            hourly_source_url=api_url,
-            hourly_high_f=hourly_high_f,
-            hourly_high_c=hourly_high_c,
-            hourly_points=hourly_points,
-            fetched_at=utc_now(),
-        )
+        country_code = str(city.country_code or _extract_country_code(resolved_source_url) or "").strip().upper()
+        station_timeseries_exc: ExternalApiUnavailableError | None = None
+        if country_code:
+            api_url = self._station_observation_timeseries_api_url(
+                station_code=station_code,
+                country_code=country_code,
+                api_key=api_key,
+            )
+            try:
+                timeseries_text = self._fetch_page_text(api_url)
+                hourly_points = _extract_observation_timeseries_points(
+                    timeseries_text,
+                    target_date=target_date,
+                    timezone_name=city.timezone,
+                    expected_station_code=station_code,
+                )
+            except ExternalApiUnavailableError as exc:
+                station_timeseries_exc = exc
+            except Exception as exc:
+                station_timeseries_exc = ExternalApiUnavailableError(str(exc))
+            else:
+                hourly_high_f = max(point.temperature_f for point in hourly_points)
+                hourly_high_c = _fahrenheit_to_celsius(hourly_high_f)
+                return TemperatureReference(
+                    target_date=target_date,
+                    source_url=resolved_source_url,
+                    source_unit="F",
+                    high_f=hourly_high_f,
+                    high_c=hourly_high_c,
+                    hourly_source_url=api_url,
+                    hourly_high_f=hourly_high_f,
+                    hourly_high_c=hourly_high_c,
+                    hourly_points=hourly_points,
+                    fetched_at=utc_now(),
+                )
+            if (
+                station_timeseries_exc is not None
+                and _is_observation_timeseries_not_yet_available(
+                    station_timeseries_exc,
+                    target_date=target_date,
+                )
+            ):
+                raise station_timeseries_exc
+
+        try:
+            return self.fetch_hourly_history(
+                city=city,
+                target_date=target_date,
+                source_url=resolved_source_url,
+            )
+        except ExternalApiUnavailableError:
+            if station_timeseries_exc is not None:
+                raise station_timeseries_exc
+            raise
+        except Exception:
+            if station_timeseries_exc is not None:
+                raise station_timeseries_exc
+            raise
 
     def _fetch_page_text(self, url: str) -> str:
         response = self._client.get(url)
@@ -605,21 +661,15 @@ class WundergroundTemperatureProvider:
         )
 
     @staticmethod
-    def _observation_timeseries_api_url(
+    def _station_observation_timeseries_api_url(
         *,
-        latitude: float,
-        longitude: float,
+        station_code: str,
+        country_code: str,
         api_key: str,
     ) -> str:
+        location_id = f"{station_code.upper()}:9:{country_code.upper()}"
         return (
-            "https://api.weather.com/v1/geocode/"
-            f"{quote(str(latitude))}/{quote(str(longitude))}/observations/timeseries.json"
+            "https://api.weather.com/v1/location/"
+            f"{quote(location_id)}/observations/timeseries.json"
             f"?language=en-US&units=e&hours=23&apiKey={quote(api_key)}"
-        )
-
-    @staticmethod
-    def _station_location_api_url(*, station_code: str, api_key: str) -> str:
-        return (
-            "https://api.weather.com/v3/location/point"
-            f"?apiKey={quote(api_key)}&language=en-US&icaoCode={quote(station_code)}&format=json"
         )

@@ -275,21 +275,30 @@ def test_wunderground_provider_fetches_hourly_history_from_history_page_api() ->
 def test_wunderground_provider_fetches_observation_timeseries_for_same_day_history() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
     dated_daily_url = f"{daily_url}/date/2026-04-06"
-    station_location_url = (
-        "https://api.weather.com/v3/location/point"
-        "?apiKey=test-key&language=en-US&icaoCode=KLAX&format=json"
-    )
     api_url = (
-        "https://api.weather.com/v1/geocode/33.96/-118.4/observations/timeseries.json"
+        "https://api.weather.com/v1/location/KLAX%3A9%3AUS/observations/timeseries.json"
         "?language=en-US&units=e&hours=23&apiKey=test-key"
     )
     page_html = '"SUN_API_KEY":"test-key"'
-    station_location_payload = json.dumps({"location": {"latitude": 33.96, "longitude": -118.4}})
     timeseries_payload = json.dumps(
         {
             "observations": [
-                {"valid_time_gmt": 1775497980, "temp": 75, "feels_like": 75, "wx_phrase": "Mostly Cloudy"},
-                {"valid_time_gmt": 1775501580, "temp": 77, "feels_like": 77, "wx_phrase": "Mostly Cloudy"},
+                {
+                    "obs_id": "KLAX",
+                    "key": "KLAX",
+                    "valid_time_gmt": 1775497980,
+                    "temp": 75,
+                    "feels_like": 75,
+                    "wx_phrase": "Mostly Cloudy",
+                },
+                {
+                    "obs_id": "KLAX",
+                    "key": "KLAX",
+                    "valid_time_gmt": 1775501580,
+                    "temp": 77,
+                    "feels_like": 77,
+                    "wx_phrase": "Mostly Cloudy",
+                },
             ]
         }
     )
@@ -297,7 +306,6 @@ def test_wunderground_provider_fetches_observation_timeseries_for_same_day_histo
         {
             dated_daily_url: page_html,
             daily_url: page_html,
-            station_location_url: station_location_payload,
             api_url: timeseries_payload,
         }
     )
@@ -309,8 +317,8 @@ def test_wunderground_provider_fetches_observation_timeseries_for_same_day_histo
         timezone="America/Los_Angeles",
         latitude=34.05223,
         longitude=-118.24368,
-        country_code="US",
-        country="United States",
+        country_code=None,
+        country=None,
         admin1="California",
         reference_unit="F",
         wunderground_url=daily_url,
@@ -330,4 +338,80 @@ def test_wunderground_provider_fetches_observation_timeseries_for_same_day_histo
     assert len(reference.hourly_points) == 2
     assert reference.hourly_points[1].local_time.isoformat() == "2026-04-06T11:53:00-07:00"
     assert reference.hourly_points[1].temperature_f == 77
-    assert client.urls == [dated_daily_url, station_location_url, api_url]
+    assert client.urls == [dated_daily_url, api_url]
+
+
+def test_wunderground_provider_falls_back_to_hourly_history_when_station_timeseries_mismatches() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/fl/miami/KMIA"
+    dated_daily_url = f"{daily_url}/date/2026-04-08"
+    station_api_url = (
+        "https://api.weather.com/v1/location/KMIA%3A9%3AUS/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
+    )
+    history_api_url = (
+        "https://api.weather.com/v3/wx/conditions/historical/hourly/1day"
+        "?icaoCode=KMIA&units=e&language=en-US&format=json&apiKey=test-key"
+    )
+    page_html = (
+        '"SUN_API_KEY":"test-key",'
+        '"calendarDayTemperatureMax":[76],'
+        '"temperatureMax":[76],'
+        '"validTimeLocal":["2026-04-08T07:00:00-0400"]'
+    )
+    wrong_station_timeseries_payload = json.dumps(
+        {
+            "observations": [
+                {
+                    "obs_id": "KOPF",
+                    "key": "KOPF",
+                    "valid_time_gmt": 1775667180,
+                    "temp": 79,
+                    "feels_like": 82,
+                    "wx_phrase": "Partly Cloudy",
+                }
+            ]
+        }
+    )
+    history_payload = (
+        '{"validTimeLocal":["2026-04-08T11:53:00-0400","2026-04-08T12:53:00-0400"],'
+        '"temperature":[72,72],'
+        '"temperatureFeelsLike":[72,72],'
+        '"wxPhraseLong":["Heavy Rain","Light Rain"]}'
+    )
+    client = _MappedHttpClient(
+        {
+            dated_daily_url: page_html,
+            daily_url: page_html,
+            station_api_url: wrong_station_timeseries_payload,
+            history_api_url: history_payload,
+        }
+    )
+    provider = WundergroundTemperatureProvider(http_client=client)  # type: ignore[arg-type]
+    city = ResolvedCity(
+        city_key="Miami",
+        requested_name="Miami",
+        display_name="Miami, Florida, United States",
+        timezone="America/New_York",
+        latitude=25.795,
+        longitude=-80.287,
+        country_code="US",
+        country="United States",
+        admin1="Florida",
+        reference_unit="F",
+        wunderground_url=daily_url,
+        market_terms=("miami",),
+    )
+
+    reference = provider.fetch_observation_timeseries(
+        city=city,
+        target_date=date(2026, 4, 8),
+        source_url=daily_url,
+    )
+
+    assert reference.source_url == daily_url
+    assert reference.hourly_source_url == history_api_url
+    assert reference.high_f == 72
+    assert round(float(reference.high_c), 3) == 22.222
+    assert len(reference.hourly_points) == 2
+    assert reference.hourly_points[1].local_time.isoformat() == "2026-04-08T12:53:00-04:00"
+    assert client.urls == [dated_daily_url, station_api_url, dated_daily_url, history_api_url]

@@ -50,15 +50,12 @@ def _timeseries_payload(*observations: dict[str, object]) -> str:
     return json.dumps({"observations": list(observations)})
 
 
-def _station_location_url(*, station_code: str) -> str:
+def _station_timeseries_url(*, station_code: str, country_code: str) -> str:
     return (
-        "https://api.weather.com/v3/location/point"
-        f"?apiKey=test-key&language=en-US&icaoCode={station_code}&format=json"
+        f"https://api.weather.com/v1/location/{station_code}%3A9%3A{country_code}"
+        "/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
     )
-
-
-def _station_location_payload(*, latitude: float, longitude: float) -> str:
-    return json.dumps({"location": {"latitude": latitude, "longitude": longitude}})
 
 
 def _timeseries_observation(
@@ -67,14 +64,18 @@ def _timeseries_observation(
     temp: int,
     feels_like: int | None = None,
     phrase: str = "Sunny",
+    obs_id: str | None = None,
 ) -> dict[str, object]:
     local_dt = datetime.fromisoformat(local_time)
-    return {
+    observation = {
         "valid_time_gmt": int(local_dt.astimezone(UTC).timestamp()),
         "temp": temp,
         "feels_like": temp if feels_like is None else feels_like,
         "wx_phrase": phrase,
     }
+    if obs_id is not None:
+        observation["obs_id"] = obs_id
+    return observation
 
 
 def _weather_hourly_point(local_time: str, *, temp: int) -> WeatherHourlyTemperaturePoint:
@@ -357,23 +358,18 @@ def _assert_routed_wunderground_snapshot(
 def test_official_observation_service_builds_wunderground_snapshot_and_detects_pullback() -> None:
     daily_url = "https://www.wunderground.com/history/daily/cn/taipei/RCTP"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
-    station_location_url = _station_location_url(station_code="RCTP")
-    api_url = (
-        "https://api.weather.com/v1/geocode/25.0777/121.2328/observations/timeseries.json"
-        "?language=en-US&units=e&hours=23&apiKey=test-key"
-    )
+    api_url = _station_timeseries_url(station_code="RCTP", country_code="CN")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
-        _timeseries_observation("2026-04-02T16:00:00+08:00", temp=74),
-        _timeseries_observation("2026-04-02T17:00:00+08:00", temp=77),
-        _timeseries_observation("2026-04-02T18:00:00+08:00", temp=75),
+        _timeseries_observation("2026-04-02T16:00:00+08:00", temp=74, obs_id="RCTP"),
+        _timeseries_observation("2026-04-02T17:00:00+08:00", temp=77, obs_id="RCTP"),
+        _timeseries_observation("2026-04-02T18:00:00+08:00", temp=75, obs_id="RCTP"),
     )
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {
                 dated_daily_url: daily_html,
                 daily_url: daily_html,
-                station_location_url: _station_location_payload(latitude=25.0777, longitude=121.2328),
                 api_url: history_payload,
             }
         )
@@ -411,23 +407,18 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
 def test_official_observation_service_ignores_wunderground_pullbacks_before_local_1500() -> None:
     daily_url = "https://www.wunderground.com/history/daily/cn/taipei/RCTP"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
-    station_location_url = _station_location_url(station_code="RCTP")
-    api_url = (
-        "https://api.weather.com/v1/geocode/25.0777/121.2328/observations/timeseries.json"
-        "?language=en-US&units=e&hours=23&apiKey=test-key"
-    )
+    api_url = _station_timeseries_url(station_code="RCTP", country_code="CN")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
-        _timeseries_observation("2026-04-02T13:00:00+08:00", temp=74),
-        _timeseries_observation("2026-04-02T14:00:00+08:00", temp=77),
-        _timeseries_observation("2026-04-02T14:30:00+08:00", temp=75),
+        _timeseries_observation("2026-04-02T13:00:00+08:00", temp=74, obs_id="RCTP"),
+        _timeseries_observation("2026-04-02T14:00:00+08:00", temp=77, obs_id="RCTP"),
+        _timeseries_observation("2026-04-02T14:30:00+08:00", temp=75, obs_id="RCTP"),
     )
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {
                 dated_daily_url: daily_html,
                 daily_url: daily_html,
-                station_location_url: _station_location_payload(latitude=25.0777, longitude=121.2328),
                 api_url: history_payload,
             }
         )
@@ -464,22 +455,17 @@ def test_official_observation_service_ignores_wunderground_pullbacks_before_loca
 def test_official_observation_service_uses_shanghai_specific_wunderground_pullback_time() -> None:
     daily_url = "https://www.wunderground.com/history/daily/cn/shanghai/ZSPD"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
-    station_location_url = _station_location_url(station_code="ZSPD")
-    api_url = (
-        "https://api.weather.com/v1/geocode/31.15/121.803/observations/timeseries.json"
-        "?language=en-US&units=e&hours=23&apiKey=test-key"
-    )
+    api_url = _station_timeseries_url(station_code="ZSPD", country_code="CN")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
-        _timeseries_observation("2026-04-02T14:00:00+08:00", temp=64),
-        _timeseries_observation("2026-04-02T14:30:00+08:00", temp=63),
+        _timeseries_observation("2026-04-02T14:00:00+08:00", temp=64, obs_id="ZSPD"),
+        _timeseries_observation("2026-04-02T14:30:00+08:00", temp=63, obs_id="ZSPD"),
     )
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {
                 dated_daily_url: daily_html,
                 daily_url: daily_html,
-                station_location_url: _station_location_payload(latitude=31.15, longitude=121.803),
                 api_url: history_payload,
             }
         )
@@ -516,24 +502,19 @@ def test_official_observation_service_uses_shanghai_specific_wunderground_pullba
 def test_wunderground_same_day_observation_ignores_future_hourly_points() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
     dated_daily_url = f"{daily_url}/date/2026-04-03"
-    station_location_url = _station_location_url(station_code="KATL")
-    api_url = (
-        "https://api.weather.com/v1/geocode/33.6407/-84.4277/observations/timeseries.json"
-        "?language=en-US&units=e&hours=23&apiKey=test-key"
-    )
+    api_url = _station_timeseries_url(station_code="KATL", country_code="US")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
-        _timeseries_observation("2026-04-03T10:00:00-04:00", temp=71),
-        _timeseries_observation("2026-04-03T11:00:00-04:00", temp=72),
-        _timeseries_observation("2026-04-03T16:00:00-04:00", temp=83),
-        _timeseries_observation("2026-04-03T17:00:00-04:00", temp=80),
+        _timeseries_observation("2026-04-03T10:00:00-04:00", temp=71, obs_id="KATL"),
+        _timeseries_observation("2026-04-03T11:00:00-04:00", temp=72, obs_id="KATL"),
+        _timeseries_observation("2026-04-03T16:00:00-04:00", temp=83, obs_id="KATL"),
+        _timeseries_observation("2026-04-03T17:00:00-04:00", temp=80, obs_id="KATL"),
     )
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {
                 dated_daily_url: daily_html,
                 daily_url: daily_html,
-                station_location_url: _station_location_payload(latitude=33.6407, longitude=-84.4277),
                 api_url: history_payload,
             }
         )
@@ -572,22 +553,17 @@ def test_wunderground_same_day_observation_ignores_future_hourly_points() -> Non
 def test_wunderground_same_day_observation_rounds_bucket_before_breakout() -> None:
     daily_url = "https://www.wunderground.com/history/daily/es/madrid/LEMD"
     dated_daily_url = f"{daily_url}/date/2026-04-04"
-    station_location_url = _station_location_url(station_code="LEMD")
-    api_url = (
-        "https://api.weather.com/v1/geocode/40.4893/-3.5676/observations/timeseries.json"
-        "?language=en-US&units=e&hours=23&apiKey=test-key"
-    )
+    api_url = _station_timeseries_url(station_code="LEMD", country_code="ES")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
-        _timeseries_observation("2026-04-04T17:00:00+02:00", temp=74),
-        _timeseries_observation("2026-04-04T18:00:00+02:00", temp=75),
+        _timeseries_observation("2026-04-04T17:00:00+02:00", temp=74, obs_id="LEMD"),
+        _timeseries_observation("2026-04-04T18:00:00+02:00", temp=75, obs_id="LEMD"),
     )
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {
                 dated_daily_url: daily_html,
                 daily_url: daily_html,
-                station_location_url: _station_location_payload(latitude=40.4893, longitude=-3.5676),
                 api_url: history_payload,
             }
         )
@@ -626,22 +602,17 @@ def test_wunderground_same_day_observation_rounds_bucket_before_breakout() -> No
 def test_wunderground_same_day_observation_fails_when_only_future_points_exist() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
     dated_daily_url = f"{daily_url}/date/2026-04-03"
-    station_location_url = _station_location_url(station_code="KATL")
-    api_url = (
-        "https://api.weather.com/v1/geocode/33.6407/-84.4277/observations/timeseries.json"
-        "?language=en-US&units=e&hours=23&apiKey=test-key"
-    )
+    api_url = _station_timeseries_url(station_code="KATL", country_code="US")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
-        _timeseries_observation("2026-04-03T16:00:00-04:00", temp=83),
-        _timeseries_observation("2026-04-03T17:00:00-04:00", temp=80),
+        _timeseries_observation("2026-04-03T16:00:00-04:00", temp=83, obs_id="KATL"),
+        _timeseries_observation("2026-04-03T17:00:00-04:00", temp=80, obs_id="KATL"),
     )
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {
                 dated_daily_url: daily_html,
                 daily_url: daily_html,
-                station_location_url: _station_location_payload(latitude=33.6407, longitude=-84.4277),
                 api_url: history_payload,
             }
         )
@@ -676,11 +647,7 @@ def test_wunderground_same_day_observation_fails_when_only_future_points_exist()
 def test_wunderground_same_day_observation_prefers_timeseries_observations_over_forecast_arrays() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
     dated_daily_url = f"{daily_url}/date/2026-04-06"
-    station_location_url = _station_location_url(station_code="KLAX")
-    api_url = (
-        "https://api.weather.com/v1/geocode/33.96/-118.4/observations/timeseries.json"
-        "?language=en-US&units=e&hours=23&apiKey=test-key"
-    )
+    api_url = _station_timeseries_url(station_code="KLAX", country_code="US")
     daily_html = (
         '"SUN_API_KEY":"test-key",'
         '"calendarDayTemperatureMax":[88],'
@@ -688,17 +655,16 @@ def test_wunderground_same_day_observation_prefers_timeseries_observations_over_
         '"validTimeLocal":["2026-04-06T07:00:00-0700"]'
     )
     history_payload = _timeseries_payload(
-        _timeseries_observation("2026-04-05T23:53:00-07:00", temp=63, phrase="Cloudy"),
-        _timeseries_observation("2026-04-06T10:53:00-07:00", temp=75, phrase="Mostly Cloudy"),
-        _timeseries_observation("2026-04-06T11:53:00-07:00", temp=77, phrase="Mostly Cloudy"),
-        _timeseries_observation("2026-04-06T14:53:00-07:00", temp=88, phrase="Hot"),
+        _timeseries_observation("2026-04-05T23:53:00-07:00", temp=63, phrase="Cloudy", obs_id="KLAX"),
+        _timeseries_observation("2026-04-06T10:53:00-07:00", temp=75, phrase="Mostly Cloudy", obs_id="KLAX"),
+        _timeseries_observation("2026-04-06T11:53:00-07:00", temp=77, phrase="Mostly Cloudy", obs_id="KLAX"),
+        _timeseries_observation("2026-04-06T14:53:00-07:00", temp=88, phrase="Hot", obs_id="KLAX"),
     )
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {
                 dated_daily_url: daily_html,
                 daily_url: daily_html,
-                station_location_url: _station_location_payload(latitude=33.96, longitude=-118.4),
                 api_url: history_payload,
             }
         )
@@ -737,17 +703,12 @@ def test_wunderground_same_day_observation_prefers_timeseries_observations_over_
 def test_wunderground_same_day_observation_marks_empty_timeseries_as_not_yet_available() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ny/new-york-city/KLGA"
     dated_daily_url = f"{daily_url}/date/2026-04-07"
-    station_location_url = _station_location_url(station_code="KLGA")
-    api_url = (
-        "https://api.weather.com/v1/geocode/40.761/-73.864/observations/timeseries.json"
-        "?language=en-US&units=e&hours=23&apiKey=test-key"
-    )
+    api_url = _station_timeseries_url(station_code="KLGA", country_code="US")
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {
                 dated_daily_url: '"SUN_API_KEY":"test-key"',
                 daily_url: '"SUN_API_KEY":"test-key"',
-                station_location_url: _station_location_payload(latitude=40.761, longitude=-73.864),
                 api_url: _timeseries_payload(),
             }
         )
