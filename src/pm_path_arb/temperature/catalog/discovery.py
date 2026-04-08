@@ -115,39 +115,31 @@ class TemperatureMarketCatalogService:
         if self._search_source is None:
             raise ConfigurationError("search_source is required for live catalog discovery")
 
+        deduped_events: dict[str, dict[str, Any]] = {}
+
         search_results = self._scan_active_event_payloads_via_public_search(
             page_size=page_size,
             max_pages=max_pages,
         )
-        if search_results:
-            return search_results
+        for event_payload in search_results:
+            event_key = str(event_payload.get("id") or event_payload.get("slug") or "")
+            if not event_key:
+                continue
+            deduped_events[event_key] = event_payload
 
         list_events = getattr(self._search_source, "list_events", None)
         if not callable(list_events):
+            if deduped_events:
+                return list(deduped_events.values())
             raise ConfigurationError("search_source does not support global event listing")
-        deduped_events: dict[str, dict[str, Any]] = {}
-        for page_index in range(max_pages):
-            offset = page_index * page_size
-            payload = list_events(
-                active_only=True,
-                limit=page_size,
-                offset=offset,
-            )
-            if not isinstance(payload, list):
-                raise TypeError("global event listing must return a list payload")
-            if not payload:
-                break
-            for event_payload in payload:
-                if not isinstance(event_payload, dict):
-                    continue
-                if not self._looks_like_temperature_event(event_payload):
-                    continue
-                event_key = str(event_payload.get("id") or event_payload.get("slug") or "")
-                if not event_key:
-                    continue
-                deduped_events[event_key] = self._enrich_event_payload(event_payload)
-            if len(payload) < page_size:
-                break
+        for event_payload in self._scan_active_event_payloads_via_list_events(
+            page_size=page_size,
+            max_pages=max_pages,
+        ):
+            event_key = str(event_payload.get("id") or event_payload.get("slug") or "")
+            if not event_key:
+                continue
+            deduped_events[event_key] = event_payload
         return list(deduped_events.values())
 
     def _scan_active_event_payloads_via_public_search(
@@ -194,6 +186,41 @@ class TemperatureMarketCatalogService:
                     deduped_events[event_key] = self._enrich_event_payload(event_payload)
                 if len(events) < limit_per_type:
                     break
+        return list(deduped_events.values())
+
+    def _scan_active_event_payloads_via_list_events(
+        self,
+        *,
+        page_size: int,
+        max_pages: int,
+    ) -> list[dict[str, Any]]:
+        list_events = getattr(self._search_source, "list_events", None)
+        if not callable(list_events):
+            return []
+
+        deduped_events: dict[str, dict[str, Any]] = {}
+        for page_index in range(max_pages):
+            offset = page_index * page_size
+            payload = list_events(
+                active_only=True,
+                limit=page_size,
+                offset=offset,
+            )
+            if not isinstance(payload, list):
+                raise TypeError("global event listing must return a list payload")
+            if not payload:
+                break
+            for event_payload in payload:
+                if not isinstance(event_payload, dict):
+                    continue
+                if not self._looks_like_temperature_event(event_payload):
+                    continue
+                event_key = str(event_payload.get("id") or event_payload.get("slug") or "")
+                if not event_key:
+                    continue
+                deduped_events[event_key] = self._enrich_event_payload(event_payload)
+            if len(payload) < page_size:
+                break
         return list(deduped_events.values())
 
     def infer_city_name(self, event_payload: dict[str, Any]) -> str | None:

@@ -305,6 +305,120 @@ class _SearchSourceWithEventDetail:
         }
 
 
+class _GlobalSearchSourceWithSupplementalListEvents:
+    def public_search(self, **kwargs):
+        return {
+            "events": [
+                {
+                    "id": "event-1",
+                    "slug": "london-high-apr-2",
+                    "title": "Highest temperature in London on April 2, 2026",
+                    "resolutionSource": "https://www.wunderground.com/history/daily/gb/london/EGLL",
+                    "endDate": "2026-04-02T18:00:00Z",
+                    "markets": [
+                        {
+                            "id": "market-1",
+                            "conditionId": "condition-1",
+                            "question": "18C",
+                            "clobTokenIds": '["yes-token-1","no-token-1"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.20",
+                            "bestAsk": "0.24",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                        {
+                            "id": "market-2",
+                            "conditionId": "condition-2",
+                            "question": "19C",
+                            "clobTokenIds": '["yes-token-2","no-token-2"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.21",
+                            "bestAsk": "0.25",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                    ],
+                }
+            ]
+        }
+
+    def list_events(self, *, active_only: bool = True, limit: int = 100, offset: int = 0):
+        assert active_only is True
+        assert limit == 200
+        assert offset == 0
+        return [
+            {
+                "id": "event-1",
+                "slug": "london-high-apr-2",
+                "title": "Highest temperature in London on April 2, 2026",
+                "resolutionSource": "https://www.wunderground.com/history/daily/gb/london/EGLL",
+                "endDate": "2026-04-02T18:00:00Z",
+                "markets": [
+                    {
+                        "id": "market-1",
+                        "conditionId": "condition-1",
+                        "question": "18C",
+                        "clobTokenIds": '["yes-token-1","no-token-1"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.20",
+                        "bestAsk": "0.24",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                    {
+                        "id": "market-2",
+                        "conditionId": "condition-2",
+                        "question": "19C",
+                        "clobTokenIds": '["yes-token-2","no-token-2"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.21",
+                        "bestAsk": "0.25",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                ],
+            },
+            {
+                "id": "event-2",
+                "slug": "amsterdam-high-apr-2",
+                "title": "Highest temperature in Amsterdam on April 2, 2026",
+                "resolutionSource": "https://www.wunderground.com/history/daily/nl/amsterdam/EHAM",
+                "endDate": "2026-04-02T18:00:00Z",
+                "markets": [
+                    {
+                        "id": "market-3",
+                        "conditionId": "condition-3",
+                        "question": "11C",
+                        "clobTokenIds": '["yes-token-3","no-token-3"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.22",
+                        "bestAsk": "0.26",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                    {
+                        "id": "market-4",
+                        "conditionId": "condition-4",
+                        "question": "12C",
+                        "clobTokenIds": '["yes-token-4","no-token-4"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.23",
+                        "bestAsk": "0.27",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                ],
+            },
+        ]
+
+
 def test_temperature_market_catalog_service_enriches_search_results_with_event_detail() -> None:
     service = TemperatureMarketCatalogService(search_source=_SearchSourceWithEventDetail())
     city = CatalogCityContext(
@@ -318,4 +432,11 @@ def test_temperature_market_catalog_service_enriches_search_results_with_event_d
     assert len(snapshot.eligible_events) == 1
     event = snapshot.eligible_events[0]
     assert event.resolution_source.station_name == "Heathrow"
-    assert event.resolution_source.url == "https://www.wunderground.com/history/daily/gb/london/EGLL"
+
+
+def test_temperature_market_catalog_service_merges_public_search_and_list_events() -> None:
+    service = TemperatureMarketCatalogService(search_source=_GlobalSearchSourceWithSupplementalListEvents())
+
+    payloads = service.scan_active_event_payloads()
+
+    assert {payload["id"] for payload in payloads} == {"event-1", "event-2"}

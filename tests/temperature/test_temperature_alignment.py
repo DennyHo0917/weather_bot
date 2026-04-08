@@ -92,6 +92,32 @@ def test_resolution_parser_prefers_weather_gov_site_query_param() -> None:
     assert resolution_source.metadata["station_id_source"] == "url_segment"
 
 
+def test_resolution_parser_prefers_wunderground_url_station_id_over_natural_language_once() -> None:
+    parser = TemperatureResolutionContractParser()
+
+    resolution_source = parser.build_resolution_source(
+        timezone="Europe/London",
+        metric=TemperatureMetric.DAILY_HIGH,
+        text_candidates=[
+            (
+                "This market will resolve to the temperature range that contains the highest "
+                "temperature recorded at the London City Airport Station in degrees Celsius on 8 Apr '26. "
+                "The resolution source for this market will be information from Wunderground, "
+                "specifically the highest temperature recorded for all times on this day by the "
+                "Forecast for the London City Airport Station once information is finalized, "
+                "available here: https://www.wunderground.com/history/daily/gb/london/EGLC."
+            )
+        ],
+    )
+
+    assert resolution_source is not None
+    assert resolution_source.source_name == "wunderground.com"
+    assert resolution_source.station_id == "EGLC"
+    assert resolution_source.station_name == "London City Airport"
+    assert resolution_source.url == "https://www.wunderground.com/history/daily/gb/london/EGLC"
+    assert resolution_source.metadata["station_id_source"] == "url_segment"
+
+
 def test_alignment_service_uses_resolution_contract_coordinates() -> None:
     service = TemperatureForecastAlignmentService()
 

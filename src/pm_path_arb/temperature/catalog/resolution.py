@@ -30,6 +30,14 @@ _LABELED_CODE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _PAREN_CODE_PATTERN = re.compile(r"\(([A-Z0-9]{3,12})\)")
 _STATION_NAME_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
+        r"recorded\s+at\s+(?:the\s+)?([A-Za-z0-9 .'/()-]{3,80}?)\s+(?:weather\s+)?station\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"forecast\s+for\s+(?:the\s+)?([A-Za-z0-9 .'/()-]{3,80}?)\s+(?:weather\s+)?station\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"(?:according to|per|from|at|using)\s+(?:the\s+)?"
         r"([A-Za-z0-9 .'/()-]{3,80}?)\s+(?:weather\s+)?station\b",
         re.IGNORECASE,
@@ -169,19 +177,21 @@ def _extract_station_id(text: str, *, url: str | None) -> tuple[str | None, str 
         if match is not None:
             return match.group(1).upper(), source
 
+    if url is not None:
+        url_station_id = _extract_station_id_from_url(url)
+        if url_station_id is not None:
+            return url_station_id, "url_segment"
+
     match = _STATION_ID_PATTERN.search(text)
     if match is not None:
-        return match.group(1).upper(), "station_id_text"
+        candidate = match.group(1).strip()
+        if candidate and (candidate.upper() == candidate or any(char.isdigit() for char in candidate)):
+            return candidate.upper(), "station_id_text"
 
     for match in _PAREN_CODE_PATTERN.finditer(text):
         candidate = match.group(1).upper()
         if _looks_like_station_id(candidate, allow_numeric=False):
             return candidate, "parenthetical_code"
-
-    if url is not None:
-        url_station_id = _extract_station_id_from_url(url)
-        if url_station_id is not None:
-            return url_station_id, "url_segment"
 
     return None, None
 
