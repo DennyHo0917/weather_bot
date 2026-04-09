@@ -939,7 +939,7 @@ def test_temperature_risk_policy_sizes_pullback_breakout_buy_no_at_fixed_twelve(
     configured = TemperatureRiskPolicyService().evaluate_candidates(
         candidates=[envelope],
         exposure=TemperatureExposureSnapshot(),
-        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
+        risk=TemperatureRiskConfig(order_shares=Decimal("7")),
         execution=TemperatureExecutionConfig(),
         forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
         forecast_snapshot=snapshot,
@@ -959,6 +959,6 @@ def test_temperature_risk_policy_sizes_pullback_breakout_buy_no_at_fixed_twelve(
     )
 
     assert len(configured.approved) == 1
-    assert configured.approved[0].decision.proposed_size == Decimal("12.000000")
+    assert configured.approved[0].decision.proposed_size == Decimal("9.000000")
     assert len(unconfigured.approved) == 1
     assert unconfigured.approved[0].decision.proposed_size == Decimal("12.000000")

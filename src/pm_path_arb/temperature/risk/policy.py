@@ -40,7 +40,7 @@ _SAME_DAY_BAND_NO_REASON = "same_day_prediction_outside_range_no"
 _NEXT_DAY_BAND_NO_REASON = "next_day_prediction_outside_range_no"
 _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 _PULLBACK_BREAKOUT_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
-_PULLBACK_BREAKOUT_ORDER_SHARES = Decimal("12")
+_DEFAULT_PULLBACK_BREAKOUT_ORDER_SHARES = Decimal("12")
 _SAME_DAY_BREAKOUT_NO_REASONS = {
     _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON,
     _PULLBACK_BREAKOUT_NO_REASON,
@@ -105,7 +105,9 @@ def _buy_no_size_limit(
     if candidate.side != "buy_no":
         return None
     if _is_pullback_breakout_no_candidate(candidate):
-        return _PULLBACK_BREAKOUT_ORDER_SHARES
+        if configured_order_shares is None:
+            return _DEFAULT_PULLBACK_BREAKOUT_ORDER_SHARES
+        return configured_order_shares + Decimal("2")
     if configured_order_shares is None:
         return None
     if _is_ordinary_band_no_candidate(candidate):
