@@ -131,7 +131,7 @@ def test_temperature_entry_cycle_produces_create_intent() -> None:
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(),
-        risk=TemperatureRiskConfig(),
+        risk=TemperatureRiskConfig(breakout_order_shares=Decimal("10")),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
     )
@@ -153,7 +153,7 @@ def test_temperature_entry_cycle_expires_candidate_when_quote_cannot_be_safely_p
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(),
-        risk=TemperatureRiskConfig(),
+        risk=TemperatureRiskConfig(breakout_order_shares=Decimal("10")),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
         remaining_t1_cycles=2,
@@ -177,7 +177,7 @@ def test_temperature_entry_cycle_surfaces_baseline_only_alpha_outputs() -> None:
         alpha=TemperatureAlphaConfig(enabled=True),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(),
-        risk=TemperatureRiskConfig(),
+        risk=TemperatureRiskConfig(breakout_order_shares=Decimal("10")),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
     )
@@ -264,7 +264,7 @@ def test_temperature_entry_cycle_uses_corrected_distribution_when_alpha_is_activ
         alpha=TemperatureAlphaConfig(enabled=True),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(),
-        risk=TemperatureRiskConfig(),
+        risk=TemperatureRiskConfig(breakout_order_shares=Decimal("10")),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
     )
@@ -389,7 +389,7 @@ def test_temperature_entry_cycle_builds_buy_no_candidate_after_official_new_high
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(buy_no=True),
-        risk=TemperatureRiskConfig(),
+        risk=TemperatureRiskConfig(breakout_order_shares=Decimal("10")),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
     )
@@ -530,7 +530,7 @@ def test_temperature_entry_cycle_builds_buy_no_candidate_from_latest_observed_hi
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(buy_no=True),
-        risk=TemperatureRiskConfig(),
+        risk=TemperatureRiskConfig(breakout_order_shares=Decimal("10")),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
     )
@@ -671,7 +671,7 @@ def test_temperature_entry_cycle_keeps_current_wunderground_bucket_tradeable_unt
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(buy_no=True),
-        risk=TemperatureRiskConfig(),
+        risk=TemperatureRiskConfig(breakout_order_shares=Decimal("10")),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
     )
@@ -812,7 +812,7 @@ def test_temperature_entry_cycle_falls_back_to_next_tradable_lower_bucket_for_bu
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(buy_no=True),
-        risk=TemperatureRiskConfig(),
+        risk=TemperatureRiskConfig(breakout_order_shares=Decimal("10")),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
     )
@@ -1162,6 +1162,7 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
         execution=TemperatureExecutionConfig(buy_no=True),
         risk=TemperatureRiskConfig(
             order_shares=Decimal("10"),
+            breakout_order_shares=Decimal("10"),
             max_order_notional_usd=Decimal("100"),
             max_bucket_notional_usd=Decimal("500"),
             max_event_notional_usd=Decimal("500"),
@@ -1314,6 +1315,7 @@ def test_temperature_entry_cycle_breakout_only_skips_same_day_band_buy_no_candid
         execution=TemperatureExecutionConfig(buy_no=True),
         risk=TemperatureRiskConfig(
             order_shares=Decimal("10"),
+            breakout_order_shares=Decimal("10"),
             max_order_notional_usd=Decimal("100"),
             max_bucket_notional_usd=Decimal("500"),
             max_event_notional_usd=Decimal("500"),
@@ -1331,6 +1333,140 @@ def test_temperature_entry_cycle_breakout_only_skips_same_day_band_buy_no_candid
         candidate.decision_reason for candidate in result.planned_candidates
     } == {"official_new_high_invalidated_lower_exact_bucket"}
     assert [intent.token_id for intent in result.execution_intents] == ["no-token-30"]
+
+
+def test_temperature_entry_cycle_breakout_only_respects_breakout_enabled_flag() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 1, 30, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-same-day-breakout-disabled",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+        event_id="evt-same-day-breakout-disabled",
+        event_slug="evt-same-day-breakout-disabled",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{temp_c}",
+                token_id=f"yes-token-{temp_c}",
+                yes_token_id=f"yes-token-{temp_c}",
+                no_token_id=f"no-token-{temp_c}",
+                condition_id=f"condition-{temp_c}",
+                raw_label=f"{temp_c}C",
+                bucket_label=f"{temp_c}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(temp_c),
+                upper_bound_c=Decimal(temp_c),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.89"),
+                no_best_ask=Decimal("0.90"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for temp_c in (29, 30, 31, 32, 33, 34, 35, 36)
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-same-day-breakout-disabled",
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        probabilities_by_temp_c={
+            31: Decimal("0.10"),
+            32: Decimal("0.15"),
+            33: Decimal("0.25"),
+            34: Decimal("0.20"),
+            35: Decimal("0.18"),
+            36: Decimal("0.12"),
+        },
+        support_min_c=31,
+        support_max_c=36,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-same-day-breakout-disabled",
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-same-day-breakout-disabled",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("35"),
+                metadata={"contract_alignment_mode": "city_coordinates_fallback"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-same-day-breakout-disabled",
+            source_name="wunderground.com",
+            status="success",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            observed_high_c=Decimal("31"),
+            observed_high_bucket_c=31,
+            latest_observed_temp_c=Decimal("31"),
+            latest_observed_bucket_c=31,
+            prior_observed_high_bucket_c=30,
+            new_high_detected=True,
+            new_high_at=now,
+        ),
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-same-day-breakout-disabled",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            predicted_high_c=Decimal("35"),
+            predicted_high_ref=Decimal("35"),
+            reference_unit="C",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            breakout_enabled=False,
+        ),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            pullback_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=2,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        breakout_only=True,
+    )
+
+    assert result.planned_candidates == []
+    assert result.execution_intents == []
 
 
 def test_temperature_entry_cycle_breakout_only_builds_upper_no_candidates_after_shanghai_pullback_gate() -> None:
@@ -1430,6 +1566,7 @@ def test_temperature_entry_cycle_breakout_only_builds_upper_no_candidates_after_
         execution=TemperatureExecutionConfig(buy_no=True),
         risk=TemperatureRiskConfig(
             order_shares=Decimal("10"),
+            pullback_order_shares=Decimal("10"),
             max_order_notional_usd=Decimal("100"),
             max_bucket_notional_usd=Decimal("500"),
             max_event_notional_usd=Decimal("500"),
@@ -1454,6 +1591,123 @@ def test_temperature_entry_cycle_breakout_only_builds_upper_no_candidates_after_
         "no-token-20",
         "no-token-21",
     }
+
+
+def test_temperature_entry_cycle_breakout_only_respects_pullback_enabled_flag() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 7, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-same-day-pullback-disabled",
+        city_key="shanghai",
+        display_name="Shanghai",
+        timezone="Asia/Shanghai",
+        target_date=date(2026, 4, 2),
+        event_id="evt-same-day-pullback-disabled",
+        event_slug="evt-same-day-pullback-disabled",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Asia/Shanghai",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{temp_c}",
+                token_id=f"yes-token-{temp_c}",
+                yes_token_id=f"yes-token-{temp_c}",
+                no_token_id=f"no-token-{temp_c}",
+                condition_id=f"condition-{temp_c}",
+                raw_label=f"{temp_c}C",
+                bucket_label=f"{temp_c}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(temp_c),
+                upper_bound_c=Decimal(temp_c),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.89"),
+                no_best_ask=Decimal("0.90"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for temp_c in (17, 18, 19, 20, 21)
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-same-day-pullback-disabled",
+        city_key="shanghai",
+        target_date=date(2026, 4, 2),
+        probabilities_by_temp_c={17: Decimal("0.1"), 18: Decimal("0.2"), 19: Decimal("0.7")},
+        support_min_c=17,
+        support_max_c=19,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-same-day-pullback-disabled",
+        city_key="shanghai",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-same-day-pullback-disabled",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("19"),
+                metadata={"contract_alignment_mode": "station_id_aligned"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-same-day-pullback-disabled",
+            source_name="wunderground.com",
+            status="success",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            observed_high_c=Decimal("19"),
+            observed_high_bucket_c=19,
+            latest_observed_temp_c=Decimal("18"),
+            latest_observed_bucket_c=18,
+            peak_observed_at=datetime(2026, 4, 2, 5, 0, tzinfo=UTC),
+            first_pullback_seen=True,
+            first_pullback_at=datetime(2026, 4, 2, 6, 30, tzinfo=UTC),
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            pullback_enabled=False,
+        ),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=2,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        breakout_only=True,
+        breakout_signal_types=("first_pullback",),
+    )
+
+    assert result.planned_candidates == []
+    assert result.execution_intents == []
 
 
 def test_temperature_entry_cycle_breakout_only_skips_shanghai_pullback_before_city_gate() -> None:

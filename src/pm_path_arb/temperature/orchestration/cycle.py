@@ -1031,10 +1031,10 @@ class TemperatureEntryCycleService:
             if breakout_only and not breakout_signal_types
             else (breakout_signal_types or ())
         )
-        include_lower_breakout = allow_buy_no and (
+        include_lower_breakout = allow_buy_no and execution.breakout_enabled and (
             not breakout_only or "new_high" in enabled_breakout_signals
         )
-        include_pullback_breakout = allow_buy_no and breakout_only and (
+        include_pullback_breakout = allow_buy_no and execution.pullback_enabled and breakout_only and (
             "first_pullback" in enabled_breakout_signals
         )
         invalidated_no_fair_values = (

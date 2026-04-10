@@ -753,7 +753,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
         started_at: datetime,
     ) -> list[_PersistedLiveBreakoutWatchInput]:
         strategy_config = self._stack.strategy_config
-        if not strategy_config.execution.buy_no:
+        if not strategy_config.execution.buy_no or (
+            not strategy_config.execution.breakout_enabled
+            and not strategy_config.execution.pullback_enabled
+        ):
             return []
         cities_by_key = {
             city_result.city_profile.city_key: city_result.city_profile
@@ -966,6 +969,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 observation=observation,
                 city_key=watch_input.event.city_key,
                 timezone_name=watch_input.event.timezone,
+                breakout_enabled=self._stack.strategy_config.execution.breakout_enabled,
+                pullback_enabled=self._stack.strategy_config.execution.pullback_enabled,
             ).items():
                 signal_key = _breakout_signal_key(watch_input.event.market_event_id, signal_type)
                 previous_signal_at = self._breakout_processed_signal_times.get(signal_key)
@@ -1024,13 +1029,17 @@ class EnvDrivenTemperatureLiveCycleRunner:
         *,
         city_key: str,
         timezone_name: str,
+        breakout_enabled: bool = True,
+        pullback_enabled: bool = True,
     ) -> dict[str, datetime]:
         if observation is None or observation.status != "success":
             return {}
         signals: dict[str, datetime] = {}
-        if observation.new_high_at is not None:
+        if breakout_enabled and observation.new_high_at is not None:
             signals["new_high"] = observation.new_high_at
         if (
+            pullback_enabled
+            and
             observation.first_pullback_at is not None
             and observation.first_pullback_at.astimezone(ZoneInfo(timezone_name)).time()
             >= _official_pullback_breakout_start_local_time(

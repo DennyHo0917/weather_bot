@@ -105,6 +105,8 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
     max_quote_age_seconds: int = 900
     buy_yes: bool = True
     buy_no: bool = False
+    breakout_enabled: bool = True
+    pullback_enabled: bool = True
     buy_no_max_entry_price: Decimal = Decimal("0.95")
     next_day_shift_threshold_c: int = 2
     next_day_shift_threshold_f: int = 3
@@ -142,6 +144,8 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
 
 class TemperatureRiskConfig(TemperatureBaseConfig):
     order_shares: Decimal | None = None
+    breakout_order_shares: Decimal | None = None
+    pullback_order_shares: Decimal | None = None
     max_order_notional_usd: Decimal = Decimal("20")
     max_bucket_notional_usd: Decimal = Decimal("40")
     max_event_notional_usd: Decimal = Decimal("60")
@@ -154,8 +158,10 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
 
     @model_validator(mode="after")
     def validate_caps(self) -> Self:
-        if self.order_shares is not None and self.order_shares <= 0:
-            raise ConfigurationError("order_shares must be > 0 when configured")
+        for field_name in ("order_shares", "breakout_order_shares", "pullback_order_shares"):
+            value = getattr(self, field_name)
+            if value is not None and value <= 0:
+                raise ConfigurationError(f"{field_name} must be > 0 when configured")
         if self.max_order_notional_usd > self.max_bucket_notional_usd:
             raise ConfigurationError("max_order_notional_usd cannot exceed max_bucket_notional_usd")
         if self.max_bucket_notional_usd > self.max_event_notional_usd:
@@ -228,6 +234,8 @@ def load_temperature_strategy_config(
             max_quote_age_seconds=settings.polymarket_temperature_max_quote_age_seconds,
             buy_yes=settings.polymarket_temperature_buy_yes,
             buy_no=settings.polymarket_temperature_buy_no,
+            breakout_enabled=settings.polymarket_temperature_breakout_enabled,
+            pullback_enabled=settings.polymarket_temperature_pullback_enabled,
             buy_no_max_entry_price=settings.polymarket_temperature_buy_no_max_entry_price,
             next_day_shift_threshold_c=settings.polymarket_temperature_next_day_shift_threshold_c,
             next_day_shift_threshold_f=settings.polymarket_temperature_next_day_shift_threshold_f,
@@ -246,6 +254,8 @@ def load_temperature_strategy_config(
         ),
         risk=TemperatureRiskConfig(
             order_shares=settings.polymarket_temperature_order_shares,
+            breakout_order_shares=settings.polymarket_temperature_breakout_order_shares,
+            pullback_order_shares=settings.polymarket_temperature_pullback_order_shares,
             max_order_notional_usd=settings.polymarket_temperature_max_order_notional_usd,
             max_bucket_notional_usd=settings.polymarket_temperature_max_bucket_notional_usd,
             max_event_notional_usd=settings.polymarket_temperature_max_event_notional_usd,

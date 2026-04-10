@@ -140,12 +140,16 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_max_quote_age_seconds: int = 900
     polymarket_temperature_buy_yes: bool = True
     polymarket_temperature_buy_no: bool = False
+    polymarket_temperature_breakout_enabled: bool = True
+    polymarket_temperature_pullback_enabled: bool = True
     polymarket_temperature_buy_no_max_entry_price: Decimal = Decimal("0.95")
     polymarket_temperature_next_day_shift_threshold_c: int = 2
     polymarket_temperature_next_day_shift_threshold_f: int = 3
     polymarket_temperature_next_day_shift_confirmations: int = 2
     polymarket_temperature_next_day_shift_min_hours_before_target_day: int = 2
     polymarket_temperature_order_shares: Decimal | None = None
+    polymarket_temperature_breakout_order_shares: Decimal | None = None
+    polymarket_temperature_pullback_order_shares: Decimal | None = None
     polymarket_temperature_forecast_providers: str = "open_meteo,noaa_gfs,icon"
     polymarket_temperature_forecast_min_quorum: int = 3
     polymarket_temperature_forecast_soft_staleness_minutes: int = 90

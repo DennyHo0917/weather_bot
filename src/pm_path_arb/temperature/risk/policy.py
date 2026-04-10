@@ -40,7 +40,6 @@ _SAME_DAY_BAND_NO_REASON = "same_day_prediction_outside_range_no"
 _NEXT_DAY_BAND_NO_REASON = "next_day_prediction_outside_range_no"
 _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 _PULLBACK_BREAKOUT_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
-_DEFAULT_PULLBACK_BREAKOUT_ORDER_SHARES = Decimal("12")
 _SAME_DAY_BREAKOUT_NO_REASONS = {
     _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON,
     _PULLBACK_BREAKOUT_NO_REASON,
@@ -91,6 +90,10 @@ def _is_same_day_breakout_no_candidate(candidate: TradeCandidate) -> bool:
     return candidate.side == "buy_no" and candidate.decision_reason in _SAME_DAY_BREAKOUT_NO_REASONS
 
 
+def _is_new_high_breakout_no_candidate(candidate: TradeCandidate) -> bool:
+    return candidate.side == "buy_no" and candidate.decision_reason == _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON
+
+
 def _is_pullback_breakout_no_candidate(candidate: TradeCandidate) -> bool:
     return candidate.side == "buy_no" and candidate.decision_reason == _PULLBACK_BREAKOUT_NO_REASON
 
@@ -100,28 +103,23 @@ def _buy_no_size_limit(
     candidate: TradeCandidate,
     bucket: TemperatureBucketMarket,
     forecast_snapshot: ForecastSnapshot,
-    configured_order_shares: Decimal | None,
+    risk: TemperatureRiskConfig,
 ) -> Decimal | None:
+    del bucket
+    del forecast_snapshot
     if candidate.side != "buy_no":
         return None
     if _is_pullback_breakout_no_candidate(candidate):
-        if configured_order_shares is None:
-            return _DEFAULT_PULLBACK_BREAKOUT_ORDER_SHARES
-        return configured_order_shares + Decimal("2")
-    if configured_order_shares is None:
+        return risk.pullback_order_shares
+    if _is_new_high_breakout_no_candidate(candidate):
+        return risk.breakout_order_shares
+    if risk.order_shares is None:
         return None
     if _is_ordinary_band_no_candidate(candidate):
-        return configured_order_shares
+        return risk.order_shares
     if not _is_same_day_breakout_no_candidate(candidate):
-        return configured_order_shares
-    observation = forecast_snapshot.official_observation
-    observed_high_bucket_c = observation.observed_high_bucket_c if observation is not None else None
-    bucket_temperature_c = bucket.upper_bound_c
-    if observed_high_bucket_c is None or bucket_temperature_c is None:
-        return configured_order_shares
-    if Decimal(observed_high_bucket_c) > bucket_temperature_c:
-        return configured_order_shares * Decimal("2")
-    return configured_order_shares
+        return risk.order_shares
+    return risk.order_shares
 
 
 class TemperatureCandidateSelector:
@@ -372,8 +370,26 @@ class TemperatureRiskPolicyService:
             candidate=candidate,
             bucket=bucket,
             forecast_snapshot=forecast_snapshot,
-            configured_order_shares=risk.order_shares,
+            risk=risk,
         )
+        if _is_pullback_breakout_no_candidate(candidate) and buy_no_size_cap is None:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="pullback_order_shares_not_configured",
+                details="pullback breakout candidates require pullback_order_shares",
+                decided_at=now,
+            )
+        if _is_new_high_breakout_no_candidate(candidate) and buy_no_size_cap is None:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="breakout_order_shares_not_configured",
+                details="breakout candidates require breakout_order_shares",
+                decided_at=now,
+            )
         if (
             candidate.token_id in exposure.open_position_token_ids
             or candidate.token_id in exposure.open_order_token_ids

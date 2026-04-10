@@ -1031,6 +1031,44 @@ def test_env_driven_temperature_live_cycle_runner_builds_breakout_watchlist_from
     ]
 
 
+def test_env_driven_temperature_live_cycle_runner_skips_breakout_watchlist_when_disabled() -> None:
+    now = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    same_day_wu = _maintenance_watch_event(now, "london:evt-breakout").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                    breakout_enabled=False,
+                    pullback_enabled=False,
+                )
+            }
+        ),
+        automation_service=_FakeAutomationServiceWithMaintenanceWatch([same_day_wu]),
+        forecast_cycle_builder=_FakeForecastCycleBuilder(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._run_forecast_cycle(cycle_number=1, started_at=now)
+
+    assert runner._breakout_watch_inputs == []
+
+
 def test_env_driven_temperature_live_cycle_runner_runs_breakout_poll_without_top_k() -> None:
     now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
     event = _maintenance_watch_event(now, "london:evt-breakout")
@@ -1211,6 +1249,38 @@ def test_env_driven_temperature_live_cycle_runner_keeps_default_pullback_gate_fo
     )
 
     assert signals["first_pullback"] == pullback_at
+
+
+def test_env_driven_temperature_live_cycle_runner_collect_breakout_signals_respects_signal_toggles() -> None:
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    pullback_at = datetime(2026, 4, 4, 15, 30, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-toggle",
+        source_name="wunderground.com",
+        status="success",
+        target_date=date(2026, 4, 4),
+        fetched_at=datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC),
+        new_high_detected=True,
+        new_high_at=signal_at,
+        first_pullback_seen=True,
+        first_pullback_at=pullback_at,
+    )
+
+    breakout_disabled = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
+        observation=observation,
+        city_key="london",
+        timezone_name="Europe/London",
+        breakout_enabled=False,
+    )
+    pullback_disabled = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
+        observation=observation,
+        city_key="london",
+        timezone_name="Europe/London",
+        pullback_enabled=False,
+    )
+
+    assert breakout_disabled == {"first_pullback": pullback_at}
+    assert pullback_disabled == {"new_high": signal_at}
 
 
 def test_env_driven_temperature_live_cycle_runner_uses_breakout_poll_interval_inside_maintenance() -> None:
