@@ -687,7 +687,7 @@ def test_temperature_live_daemon_waits_for_next_hour_on_start(monkeypatch) -> No
     assert stop_event.waits[:1] == [65]
 
 
-def test_env_driven_temperature_live_cycle_runner_uses_hourly_interval() -> None:
+def test_env_driven_temperature_live_cycle_runner_uses_ten_minute_interval() -> None:
     automation_service = _FakeAutomationService()
     reconciliation_service = _FakeLiveReconciliationService()
     settlement_service = _FakeSettlementService()
@@ -705,7 +705,7 @@ def test_env_driven_temperature_live_cycle_runner_uses_hourly_interval() -> None
     runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
     report = runner.run_cycle(1)
 
-    assert runner.config.cycle_interval_seconds == 3600
+    assert runner.config.cycle_interval_seconds == 600
     assert report.step_count == 1
     assert report.eligible_event_count == 2
     assert report.reconciliation_healthy is True
@@ -762,7 +762,7 @@ def test_env_driven_temperature_live_cycle_runner_disables_startup_alignment_on_
     assert runner.config.align_start_to_hour is False
 
 
-def test_env_driven_temperature_live_cycle_runner_restores_same_hour_maintenance_state(
+def test_env_driven_temperature_live_cycle_runner_restores_same_cycle_window_maintenance_state(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -797,7 +797,7 @@ def test_env_driven_temperature_live_cycle_runner_restores_same_hour_maintenance
     assert list(runner._tracked_events_by_id) == [cycle_input.event.market_event_id]
 
 
-def test_env_driven_temperature_live_cycle_runner_prefers_global_scan_on_exact_hour(
+def test_env_driven_temperature_live_cycle_runner_prefers_global_scan_on_exact_cycle_boundary(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1484,7 +1484,7 @@ def test_env_driven_temperature_live_cycle_runner_disables_maintenance_entry_whe
     assert cycle_input.allow_ordinary_buy_no_entry_during_maintenance is False
 
 
-def test_env_driven_temperature_live_cycle_runner_prefers_maintenance_between_hours(monkeypatch) -> None:
+def test_env_driven_temperature_live_cycle_runner_prefers_maintenance_between_forecast_cycles(monkeypatch) -> None:
     stack = SimpleNamespace(
         strategy_config=_strategy_config(),
         automation_service=_FakeAutomationService(),
@@ -1540,7 +1540,7 @@ def test_env_driven_temperature_live_cycle_runner_prefers_maintenance_between_ho
     assert seen["cycle_number"] == 2
 
 
-def test_env_driven_temperature_live_cycle_runner_reserves_top_of_hour_for_global_scan() -> None:
+def test_env_driven_temperature_live_cycle_runner_reserves_cycle_boundary_for_global_scan() -> None:
     stack = SimpleNamespace(
         strategy_config=_strategy_config(),
         automation_service=_FakeAutomationService(),
@@ -1562,8 +1562,98 @@ def test_env_driven_temperature_live_cycle_runner_reserves_top_of_hour_for_globa
     runner._maintenance_cycle_inputs = [object()]
     runner._next_cycle_mode = "t1_maintenance"
 
-    assert runner.next_wait_seconds(datetime(2026, 4, 4, 15, 56, 55, tzinfo=UTC)) == 185
-    assert runner.planned_discovery_mode(datetime(2026, 4, 4, 16, 0, 0, tzinfo=UTC)) == "global_scan"
+    assert runner.next_wait_seconds(datetime(2026, 4, 4, 15, 9, 5, tzinfo=UTC)) == 55
+    assert runner.planned_discovery_mode(datetime(2026, 4, 4, 15, 10, 0, tzinfo=UTC)) == "global_scan"
+
+
+def test_env_driven_temperature_live_cycle_runner_runs_global_scan_immediately_after_crossing_cycle_boundary() -> None:
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._maintenance_hour_start = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC).astimezone().replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    runner._maintenance_cycle_inputs = [object()]
+    runner._next_cycle_mode = "t1_maintenance"
+
+    assert runner.planned_discovery_mode(datetime(2026, 4, 4, 15, 10, 5, tzinfo=UTC)) == "global_scan"
+    assert runner.next_wait_seconds(datetime(2026, 4, 4, 15, 10, 5, tzinfo=UTC)) == 0
+
+
+def test_env_driven_temperature_live_cycle_runner_skips_breakout_when_global_scan_is_overdue(
+    monkeypatch,
+) -> None:
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._maintenance_hour_start = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC).astimezone().replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    runner._maintenance_cycle_inputs = [object()]
+    runner._next_cycle_mode = "t1_maintenance"
+    seen = {"breakout_called": False}
+
+    expected = TemperaturePaperCycleReport(
+        cycle_number=2,
+        started_at="2026-04-04T15:09:50+00:00",
+        finished_at="2026-04-04T15:10:05+00:00",
+        step_count=1,
+        discovery_mode="t1_maintenance",
+        configured_city_filter_count=1,
+        global_top_k_buckets=10,
+        resolved_city_count=0,
+        eligible_event_count=1,
+        rejected_event_count=0,
+        warnings=[],
+    )
+
+    monkeypatch.setattr(
+        runner,
+        "_run_maintenance_cycle",
+        lambda *, cycle_number, started_at: expected,
+    )
+    monkeypatch.setattr(runner, "_breakout_poll_due", lambda started_at: True)
+    monkeypatch.setattr(
+        runner,
+        "_run_breakout_cycle",
+        lambda *, cycle_number, started_at: seen.__setitem__("breakout_called", True),
+    )
+    timestamps = iter(
+        [
+            datetime(2026, 4, 4, 15, 9, 50, tzinfo=UTC),
+            datetime(2026, 4, 4, 15, 10, 5, tzinfo=UTC),
+        ]
+    )
+    monkeypatch.setattr("pm_path_arb.app.temperature_live_daemon.utc_now", lambda: next(timestamps))
+
+    report = runner.run_cycle(2)
+
+    assert report.discovery_mode == "t1_maintenance"
+    assert seen["breakout_called"] is False
 
 
 def test_env_driven_temperature_live_cycle_runner_carries_forward_next_day_anchor_states() -> None:

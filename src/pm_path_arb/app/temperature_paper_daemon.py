@@ -39,7 +39,8 @@ from pm_path_arb.temperature.types import (
     TemperatureOrderState,
 )
 
-_HOURLY_CYCLE_INTERVAL_SECONDS = 3600
+_FORECAST_CYCLE_INTERVAL_SECONDS = 600
+_HOURLY_CYCLE_INTERVAL_SECONDS = _FORECAST_CYCLE_INTERVAL_SECONDS
 _MIN_INTENT_PRINT_PROBABILITY = Decimal("0.55")
 _MAX_EXECUTION_REASON_CHARS = 120
 
@@ -592,6 +593,20 @@ def _seconds_until_next_hour(now: datetime) -> int:
     return max(ceil((next_hour - local_now).total_seconds()), 0)
 
 
+def _local_forecast_cycle_start(timestamp: datetime) -> datetime:
+    local_timestamp = timestamp.astimezone()
+    cycle_minute = (local_timestamp.minute // 10) * 10
+    return local_timestamp.replace(minute=cycle_minute, second=0, microsecond=0)
+
+
+def _seconds_until_next_forecast_cycle(now: datetime) -> int:
+    local_now = now.astimezone()
+    next_cycle = _local_forecast_cycle_start(local_now) + timedelta(
+        seconds=_FORECAST_CYCLE_INTERVAL_SECONDS
+    )
+    return max(ceil((next_cycle - local_now).total_seconds()), 0)
+
+
 def _format_next_run_time(*, wait_seconds: int, now: datetime | None = None) -> str:
     base_time = (now or utc_now()).astimezone()
     next_run = base_time + timedelta(seconds=max(wait_seconds, 0))
@@ -763,11 +778,17 @@ class EnvDrivenTemperaturePaperCycleRunner:
 
     def next_wait_seconds(self, now: datetime | None = None) -> int:
         reference_time = now or utc_now()
+        if (
+            self._last_forecast_cycle_at is not None
+            and _local_forecast_cycle_start(reference_time)
+            > _local_forecast_cycle_start(self._last_forecast_cycle_at)
+        ):
+            return 0
         if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
-            return _seconds_until_next_hour(reference_time)
+            return _seconds_until_next_forecast_cycle(reference_time)
         return min(
             self._stack.strategy_config.execution.t1_seconds,
-            _seconds_until_next_hour(reference_time),
+            _seconds_until_next_forecast_cycle(reference_time),
         )
 
     def should_log_next_wait(self, now: datetime | None = None) -> bool:
@@ -933,7 +954,9 @@ class EnvDrivenTemperaturePaperCycleRunner:
     def _should_run_forecast_cycle(self, now: datetime) -> bool:
         if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
             return True
-        return _local_hour_start(now) > _local_hour_start(self._last_forecast_cycle_at)
+        return _local_forecast_cycle_start(now) > _local_forecast_cycle_start(
+            self._last_forecast_cycle_at
+        )
 
     def _kill_switch_active(self) -> bool:
         kill_switch_path = self._stack.strategy_config.runtime.kill_switch_file
@@ -1311,15 +1334,19 @@ class TemperaturePaperDaemonService:
                 return max(int(runner_wait(utc_now())), 0)
             except TypeError:
                 return max(int(runner_wait()), 0)
-        return _seconds_until_next_hour(utc_now())
+        return _seconds_until_next_forecast_cycle(utc_now())
 
     def _initial_start_wait_seconds(self) -> int:
         if not getattr(self._cycle_runner.config, "align_start_to_hour", False):
             return 0
         now = utc_now().astimezone()
-        if now.minute == 0 and now.second == 0 and now.microsecond == 0:
+        if (
+            now.minute % 10 == 0
+            and now.second == 0
+            and now.microsecond == 0
+        ):
             return 0
-        return _seconds_until_next_hour(now)
+        return _seconds_until_next_forecast_cycle(now)
 
     def _retry_wait_seconds_for(self, exc: Exception, consecutive_failures: int) -> int:
         base = max(self._cycle_runner.config.failure_backoff_seconds, 0)

@@ -16,10 +16,13 @@ from pm_path_arb.app.temperature_paper_daemon import (
     TemperaturePaperDaemonService as TemperatureLiveDaemonService,
 )
 from pm_path_arb.app.temperature_paper_daemon import (
+    _FORECAST_CYCLE_INTERVAL_SECONDS,
     _HOURLY_CYCLE_INTERVAL_SECONDS,
     _build_catalog_warnings,
+    _local_forecast_cycle_start,
     _build_maintenance_cycle_inputs,
     _local_hour_start,
+    _seconds_until_next_forecast_cycle,
     TemperatureExecutionSummary,
     TemperatureIntentLogRow,
     build_temperature_execution_summary,
@@ -48,7 +51,7 @@ from pm_path_arb.temperature.orchestration import (
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
 
 _USDC_SCALE = Decimal("1000000")
-_TOP_OF_HOUR_FORECAST_GUARD_SECONDS = 60
+_TOP_OF_FORECAST_CYCLE_GUARD_SECONDS = 60
 
 
 def _resume_requested() -> bool:
@@ -98,10 +101,10 @@ def _extract_positions_value(payload: object) -> Decimal | None:
     return parse_decimal(value)
 
 
-def _is_local_hour_boundary(timestamp: datetime) -> bool:
+def _is_local_forecast_cycle_boundary(timestamp: datetime) -> bool:
     local_timestamp = timestamp.astimezone()
     return (
-        local_timestamp.minute == 0
+        local_timestamp.minute % 10 == 0
         and local_timestamp.second == 0
         and local_timestamp.microsecond == 0
     )
@@ -256,7 +259,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         restored_maintenance_state = self._restore_persisted_maintenance_state(bootstrap_now)
         self._config = TemperatureLiveDaemonConfig(
             enabled=context.env_settings.polymarket_automation_enabled,
-            cycle_interval_seconds=_HOURLY_CYCLE_INTERVAL_SECONDS,
+            cycle_interval_seconds=_FORECAST_CYCLE_INTERVAL_SECONDS,
             cycle_jitter_seconds=max(context.env_settings.polymarket_automation_cycle_jitter_seconds, 0),
             failure_backoff_seconds=max(context.env_settings.polymarket_automation_failure_backoff_seconds, 0),
             failure_backoff_max_seconds=max(
@@ -316,8 +319,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
             or not persisted_state.cycle_inputs
         ):
             return False
-        maintenance_hour_start = _local_hour_start(persisted_state.last_forecast_cycle_at)
-        if _local_hour_start(now) != maintenance_hour_start or _is_local_hour_boundary(now):
+        maintenance_hour_start = _local_forecast_cycle_start(persisted_state.last_forecast_cycle_at)
+        if (
+            _local_forecast_cycle_start(now) != maintenance_hour_start
+            or _is_local_forecast_cycle_boundary(now)
+        ):
             return False
         self._last_forecast_cycle_at = persisted_state.last_forecast_cycle_at
         self._maintenance_hour_start = maintenance_hour_start
@@ -361,10 +367,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
 
     def next_wait_seconds(self, now=None) -> int:
         reference_time = now or utc_now()
-        from pm_path_arb.app.temperature_paper_daemon import _seconds_until_next_hour
-
-        seconds_until_next_hour = _seconds_until_next_hour(reference_time)
+        seconds_until_next_hour = _seconds_until_next_forecast_cycle(reference_time)
         if self._scheduled_discovery_mode(reference_time) != "t1_maintenance":
+            if (
+                self._last_forecast_cycle_at is not None
+                and _local_forecast_cycle_start(reference_time)
+                > _local_forecast_cycle_start(self._last_forecast_cycle_at)
+            ):
+                return 0
             return seconds_until_next_hour
 
         t1_seconds = self._stack.strategy_config.execution.t1_seconds
@@ -372,7 +382,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             wait_seconds = seconds_until_next_hour
         elif (
             seconds_until_next_hour - t1_seconds
-            <= _TOP_OF_HOUR_FORECAST_GUARD_SECONDS
+            <= _TOP_OF_FORECAST_CYCLE_GUARD_SECONDS
         ):
             wait_seconds = seconds_until_next_hour
         else:
@@ -400,6 +410,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
             report = self._run_forecast_cycle(cycle_number=cycle_number, started_at=started_at)
         else:
             report = self._run_maintenance_cycle(cycle_number=cycle_number, started_at=started_at)
+        if (
+            self._last_forecast_cycle_at is not None
+            and _local_forecast_cycle_start(utc_now())
+            > _local_forecast_cycle_start(self._last_forecast_cycle_at)
+        ):
+            return report
         if self._breakout_poll_due(started_at):
             self._raise_if_stopping("breakout poll")
             breakout_session_result = self._run_breakout_cycle(
@@ -510,7 +526,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         finished_at = utc_now()
         self._last_forecast_cycle_at = started_at
         self._maintenance_hour_start = (
-            _local_hour_start(started_at) if self._maintenance_cycle_inputs else None
+            _local_forecast_cycle_start(started_at) if self._maintenance_cycle_inputs else None
         )
         self._next_cycle_mode = (
             "t1_maintenance" if self._maintenance_hour_start is not None else "global_scan"
@@ -603,9 +619,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._maintenance_hour_start = None
             self._next_cycle_mode = "global_scan"
         elif self._maintenance_hour_start is None:
-            self._maintenance_hour_start = _local_hour_start(started_at)
+            self._maintenance_hour_start = _local_forecast_cycle_start(started_at)
             self._next_cycle_mode = "t1_maintenance"
-        elif _local_hour_start(finished_at) > self._maintenance_hour_start:
+        elif _local_forecast_cycle_start(finished_at) > self._maintenance_hour_start:
             self._maintenance_hour_start = None
             self._next_cycle_mode = "global_scan"
         else:
@@ -838,18 +854,18 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return self._scheduled_discovery_mode(now) == "global_scan"
 
     def _scheduled_discovery_mode(self, now) -> str:
-        if _is_local_hour_boundary(now):
+        if _is_local_forecast_cycle_boundary(now):
             return "global_scan"
         if (
             self._next_cycle_mode == "t1_maintenance"
             and self._maintenance_hour_start is not None
             and self._maintenance_cycle_inputs
-            and _local_hour_start(now) == self._maintenance_hour_start
+            and _local_forecast_cycle_start(now) == self._maintenance_hour_start
         ):
             return "t1_maintenance"
         if (
             self._maintenance_hour_start is not None
-            and _local_hour_start(now) > self._maintenance_hour_start
+            and _local_forecast_cycle_start(now) > self._maintenance_hour_start
         ):
             self._maintenance_hour_start = None
             self._next_cycle_mode = "global_scan"

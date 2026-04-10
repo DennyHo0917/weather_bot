@@ -17,6 +17,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
     _format_cycle_intent_telegram_table,
     _format_next_run_time,
     _should_print_intent,
+    _seconds_until_next_forecast_cycle,
     _seconds_until_next_hour,
     build_temperature_execution_summary,
 )
@@ -72,7 +73,7 @@ class _FakeRunner:
         return self._stop_reason
 
     def next_wait_seconds(self, now: datetime | None = None) -> int:
-        return _seconds_until_next_hour(now or datetime.now(UTC))
+        return _seconds_until_next_forecast_cycle(now or datetime.now(UTC))
 
     def should_log_next_wait(self, now: datetime | None = None) -> bool:
         del now
@@ -865,7 +866,7 @@ def test_temperature_paper_daemon_can_stop_mid_cycle_without_force_kill() -> Non
     assert result["report"].stop_reason == "signal:2"
 
 
-def test_env_driven_temperature_paper_cycle_runner_uses_hourly_interval() -> None:
+def test_env_driven_temperature_paper_cycle_runner_uses_ten_minute_interval() -> None:
     automation_service = _FakeAutomationService()
     stack = SimpleNamespace(
         strategy_config=_strategy_config(),
@@ -878,7 +879,7 @@ def test_env_driven_temperature_paper_cycle_runner_uses_hourly_interval() -> Non
     runner = EnvDrivenTemperaturePaperCycleRunner(context, stack=stack)
     report = runner.run_cycle(1)
 
-    assert runner.config.cycle_interval_seconds == 3600
+    assert runner.config.cycle_interval_seconds == 600
     assert report.step_count == 1
     assert report.eligible_event_count == 3
     assert automation_service.calls[0]["step_count"] == 1
@@ -920,7 +921,7 @@ def test_env_driven_temperature_paper_cycle_runner_uses_t1_wait_after_forecast_c
     assert runner.next_wait_seconds(now) == 180
 
 
-def test_env_driven_temperature_paper_cycle_runner_runs_maintenance_between_hours(monkeypatch) -> None:
+def test_env_driven_temperature_paper_cycle_runner_runs_maintenance_between_forecast_cycles(monkeypatch) -> None:
     stack = SimpleNamespace(
         strategy_config=_strategy_config(),
         automation_service=_FakeAutomationService(),
@@ -969,12 +970,27 @@ def test_temperature_paper_daemon_waits_until_next_hour(monkeypatch) -> None:
 
     monkeypatch.setattr("pm_path_arb.app.temperature_paper_daemon.utc_now", lambda: fixed_now)
 
-    assert _seconds_until_next_hour(fixed_now) == 2670
-    assert daemon._next_wait_seconds() == 2670
-    assert _format_next_run_time(wait_seconds=2670, now=fixed_now) == "19:00:00"
+    assert _seconds_until_next_forecast_cycle(fixed_now) == 270
+    assert daemon._next_wait_seconds() == 270
+    assert _format_next_run_time(wait_seconds=270, now=fixed_now) == "18:20:00"
 
 
 def test_temperature_paper_daemon_waits_past_subsecond_top_of_hour_boundary() -> None:
     fixed_now = datetime(2026, 4, 3, 10, 59, 59, 100000, tzinfo=UTC)
 
-    assert _seconds_until_next_hour(fixed_now) == 1
+    assert _seconds_until_next_forecast_cycle(fixed_now) == 1
+
+
+def test_env_driven_temperature_paper_cycle_runner_runs_global_scan_immediately_after_crossing_cycle_boundary() -> None:
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+    runner = EnvDrivenTemperaturePaperCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 3, 10, 0, 0, tzinfo=UTC)
+    runner._maintenance_cycle_inputs = [object()]
+
+    assert runner.next_wait_seconds(datetime(2026, 4, 3, 10, 10, 5, tzinfo=UTC)) == 0
