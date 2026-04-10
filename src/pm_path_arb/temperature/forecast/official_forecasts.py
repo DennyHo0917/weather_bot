@@ -147,26 +147,12 @@ class TemperatureOfficialForecastService:
                 built_at=built_at,
                 reason=str(exc),
             )
-        comparison_high_f = reference.hourly_high_f
-        if same_local_day:
-            observed_high_f = self._observed_high_f(official_observation)
-            if observed_high_f is not None:
-                comparison_high_f = (
-                    observed_high_f
-                    if comparison_high_f is None
-                    else max(comparison_high_f, observed_high_f)
-                )
-        if comparison_high_f is not None:
+        mismatch_reason = None
+        if reference.hourly_high_f is not None:
             mismatch_reason = _wunderground_daily_hourly_mismatch_reason(
                 daily_high_f=reference.high_f,
-                hourly_high_f=comparison_high_f,
+                hourly_high_f=reference.hourly_high_f,
             )
-            if mismatch_reason is not None:
-                return self._failed_snapshot(
-                    request=request,
-                    built_at=built_at,
-                    reason=mismatch_reason,
-                )
         return self._build_wunderground_snapshot(
             request=request,
             built_at=built_at,
@@ -177,6 +163,11 @@ class TemperatureOfficialForecastService:
             hourly_high_f=reference.hourly_high_f,
             hourly_high_c=reference.hourly_high_c,
             derivation_mode="daily_high",
+            extra_metadata=(
+                {"daily_hourly_mismatch_reason": mismatch_reason}
+                if mismatch_reason is not None
+                else None
+            ),
         )
 
     def _fetch_wunderground_hourly_fallback(

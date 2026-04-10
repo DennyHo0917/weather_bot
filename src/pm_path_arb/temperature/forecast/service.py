@@ -61,6 +61,13 @@ def _official_forecast_warning(reason: str | None) -> tuple[str, tuple[str, ...]
     return ("官方预报获取失败，跳过城市：%s %s，原因：%s", (_format_official_reason(reason),))
 
 
+def _official_forecast_mismatch_warning(reason: str | None) -> tuple[str, tuple[str, ...]]:
+    return (
+        "官方预报存在日/小时高温偏差，继续使用日高温：%s %s，原因：%s",
+        (_format_official_reason(reason),),
+    )
+
+
 class TemperatureForecastPipelineService:
     def __init__(
         self,
@@ -125,6 +132,22 @@ class TemperatureForecastPipelineService:
                 request.target_date.isoformat(),
                 *warning_extra_args,
             )
+        if (
+            official_forecast is not None
+            and official_forecast.status == "success"
+            and self._logger is not None
+        ):
+            mismatch_reason = official_forecast.metadata.get("daily_hourly_mismatch_reason")
+            if mismatch_reason:
+                warning_message, warning_extra_args = _official_forecast_mismatch_warning(
+                    mismatch_reason
+                )
+                self._logger.warning(
+                    warning_message,
+                    request.city_key,
+                    request.target_date.isoformat(),
+                    *warning_extra_args,
+                )
         if not require_primary_ensemble:
             return self._build_official_only_result(
                 request=request,

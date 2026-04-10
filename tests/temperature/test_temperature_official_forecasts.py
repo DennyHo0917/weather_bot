@@ -115,7 +115,7 @@ def test_official_forecast_service_allows_same_day_after_local_one_am() -> None:
     assert provider.calls == [("daily", "shanghai", date(2026, 4, 6))]
 
 
-def test_official_forecast_service_fails_closed_on_wunderground_daily_hourly_mismatch() -> None:
+def test_official_forecast_service_keeps_daily_high_on_wunderground_daily_hourly_mismatch() -> None:
     provider = _StubWundergroundProvider(
         reference=_StubDailyHighReference(
             high_c="19.444",
@@ -132,8 +132,13 @@ def test_official_forecast_service_fails_closed_on_wunderground_daily_hourly_mis
     )
 
     assert snapshot is not None
-    assert snapshot.status == "failed"
-    assert snapshot.metadata["reason"] == "wunderground_daily_hourly_mismatch:daily=67:hourly=76"
+    assert snapshot.status == "success"
+    assert snapshot.predicted_high_c == Decimal("19.444")
+    assert snapshot.predicted_high_ref == Decimal("67")
+    assert snapshot.metadata["derivation_mode"] == "daily_high"
+    assert snapshot.metadata["daily_hourly_mismatch_reason"] == (
+        "wunderground_daily_hourly_mismatch:daily=67:hourly=76"
+    )
     assert provider.calls == [("daily", "shanghai", date(2026, 4, 6))]
 
 

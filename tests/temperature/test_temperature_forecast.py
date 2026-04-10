@@ -525,7 +525,7 @@ class _NullOfficialForecastService:
         return None
 
 
-class _FailingOfficialForecastService:
+class _WarningOnlyOfficialForecastService:
     def __init__(self, reason: str) -> None:
         self._reason = reason
 
@@ -538,13 +538,16 @@ class _FailingOfficialForecastService:
     ) -> OfficialForecastSnapshot:
         del official_observation
         return OfficialForecastSnapshot(
-            forecast_id="forecast-failed",
+            forecast_id="forecast-success-with-warning",
             source_name="wunderground.com",
             source_url=request.resolution_source.url if request.resolution_source is not None else None,
-            status="failed",
+            status="success",
             target_date=request.target_date,
             fetched_at=built_at,
-            metadata={"reason": self._reason},
+            predicted_high_c=Decimal("19.444"),
+            predicted_high_ref=Decimal("67"),
+            reference_unit="F",
+            metadata={"daily_hourly_mismatch_reason": self._reason},
         )
 
 
@@ -635,12 +638,12 @@ def test_forecast_pipeline_logs_not_yet_available_official_observation_reason() 
     ]
 
 
-def test_forecast_pipeline_logs_chinese_official_forecast_reason() -> None:
+def test_forecast_pipeline_logs_chinese_official_forecast_mismatch_warning() -> None:
     logger = _FakeLogger()
     service = TemperatureForecastPipelineService(
         registry=ForecastProviderRegistry([]),
         observation_service=_FailingObservationService("wunderground_observation_not_yet_available"),
-        official_forecast_service=_FailingOfficialForecastService(
+        official_forecast_service=_WarningOnlyOfficialForecastService(
             "wunderground_daily_hourly_mismatch:daily=67:hourly=76"
         ),
         logger=logger,
@@ -654,7 +657,7 @@ def test_forecast_pipeline_logs_chinese_official_forecast_reason() -> None:
 
     assert logger.messages == [
         "官方观测暂不可用，跳过城市：london 2026-04-01，原因：history 返回空数据，官方数据尚未发布",
-        "官方预报获取失败，跳过城市：london 2026-04-01，原因：WU 日最高温与逐小时高温不一致（日高温=67°F，小时高温=76°F）",
+        "官方预报存在日/小时高温偏差，继续使用日高温：london 2026-04-01，原因：WU 日最高温与逐小时高温不一致（日高温=67°F，小时高温=76°F）",
     ]
 
 
