@@ -419,6 +419,48 @@ class _GlobalSearchSourceWithSupplementalListEvents:
         ]
 
 
+class _GlobalSearchSourceWithCitySupplementOnly:
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    def public_search(self, **kwargs):
+        query = kwargs["query"]
+        self.queries.append(query)
+        if query != "Austin":
+            return {"events": []}
+        return {
+            "events": [
+                {
+                    "id": "event-austin",
+                    "slug": "highest-temperature-in-austin-on-april-2-2026",
+                    "title": "Highest temperature in Austin on April 2, 2026",
+                    "resolutionSource": "https://www.wunderground.com/history/daily/us/tx/austin/KAUS",
+                    "endDate": "2026-04-02T18:00:00Z",
+                    "markets": [
+                        {
+                            "id": "market-austin-1",
+                            "conditionId": "condition-austin-1",
+                            "question": "28C",
+                            "clobTokenIds": '["yes-token-austin-1","no-token-austin-1"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.20",
+                            "bestAsk": "0.24",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        }
+                    ],
+                }
+            ]
+        }
+
+    def list_events(self, *, active_only: bool = True, limit: int = 100, offset: int = 0):
+        assert active_only is True
+        assert limit == 200
+        assert offset == 0
+        return []
+
+
 def test_temperature_market_catalog_service_enriches_search_results_with_event_detail() -> None:
     service = TemperatureMarketCatalogService(search_source=_SearchSourceWithEventDetail())
     city = CatalogCityContext(
@@ -440,3 +482,13 @@ def test_temperature_market_catalog_service_merges_public_search_and_list_events
     payloads = service.scan_active_event_payloads()
 
     assert {payload["id"] for payload in payloads} == {"event-1", "event-2"}
+
+
+def test_temperature_market_catalog_service_supplements_global_search_with_supported_city_queries() -> None:
+    search_source = _GlobalSearchSourceWithCitySupplementOnly()
+    service = TemperatureMarketCatalogService(search_source=search_source)
+
+    payloads = service.scan_active_event_payloads()
+
+    assert {payload["id"] for payload in payloads} == {"event-austin"}
+    assert "Austin" in search_source.queries

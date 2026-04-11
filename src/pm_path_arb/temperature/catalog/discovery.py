@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from datetime import date
 from typing import Any, Protocol
@@ -37,6 +38,9 @@ _GLOBAL_TEMPERATURE_SEARCH_QUERIES = (
     "temperature",
     "weather",
 )
+_CITY_PUBLIC_SEARCH_QUERY_OVERRIDES: dict[str, tuple[str, ...]] = {
+    "nyc": ("New York City", "NYC"),
+}
 
 
 class TemperatureEventSearchSource(Protocol):
@@ -127,6 +131,14 @@ class TemperatureMarketCatalogService:
                 continue
             deduped_events[event_key] = event_payload
 
+        for event_payload in self._scan_active_event_payloads_via_city_public_search(
+            page_size=page_size,
+        ):
+            event_key = str(event_payload.get("id") or event_payload.get("slug") or "")
+            if not event_key:
+                continue
+            deduped_events[event_key] = event_payload
+
         list_events = getattr(self._search_source, "list_events", None)
         if not callable(list_events):
             if deduped_events:
@@ -186,6 +198,48 @@ class TemperatureMarketCatalogService:
                     deduped_events[event_key] = self._enrich_event_payload(event_payload)
                 if len(events) < limit_per_type:
                     break
+        return list(deduped_events.values())
+
+    def _scan_active_event_payloads_via_city_public_search(
+        self,
+        *,
+        page_size: int,
+    ) -> list[dict[str, Any]]:
+        public_search = getattr(self._search_source, "public_search", None)
+        if not callable(public_search):
+            return []
+
+        deduped_events: dict[str, dict[str, Any]] = {}
+        # City-specific searches are precise enough that one page is sufficient
+        # and materially broadens discovery beyond the ranked generic queries.
+        limit_per_type = max(10, min(page_size, 25))
+        for query in _supplemental_global_temperature_city_queries():
+            payload = public_search(
+                query=query,
+                events_status="active",
+                limit_per_type=limit_per_type,
+                page=1,
+                keep_closed_markets=0,
+                search_tags=False,
+                search_profiles=False,
+                optimized=False,
+            )
+            if not isinstance(payload, dict):
+                raise TypeError("city public-search listing must return an object payload")
+            events = payload.get("events") or []
+            if not isinstance(events, list):
+                raise TypeError("city public-search payload must expose an events list")
+            for event_payload in events:
+                if not isinstance(event_payload, dict):
+                    continue
+                if not self._looks_like_temperature_event(event_payload):
+                    continue
+                event_key = str(event_payload.get("id") or event_payload.get("slug") or "")
+                if not event_key:
+                    continue
+                if event_key in deduped_events:
+                    continue
+                deduped_events[event_key] = self._enrich_event_payload(event_payload)
         return list(deduped_events.values())
 
     def _scan_active_event_payloads_via_list_events(
@@ -548,3 +602,35 @@ def _clean_city_name(value: str) -> str | None:
     cleaned = value.strip(" ,.;:-")
     cleaned = re.sub(r"\s+", " ", cleaned)
     return cleaned or None
+
+
+def _city_public_search_queries(city_key: str) -> tuple[str, ...]:
+    normalized = " ".join(str(city_key).split()).casefold()
+    if not normalized:
+        return ()
+    override = _CITY_PUBLIC_SEARCH_QUERY_OVERRIDES.get(normalized)
+    if override is not None:
+        return override
+    return (" ".join(part.capitalize() for part in normalized.split()),)
+
+
+@lru_cache(maxsize=1)
+def _supplemental_global_temperature_city_queries() -> tuple[str, ...]:
+    from pm_path_arb.temperature.forecast.observations import (
+        _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY,
+        _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY,
+    )
+
+    city_keys = set(_WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY) | set(
+        _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY
+    )
+    queries: list[str] = []
+    seen: set[str] = set()
+    for city_key in sorted(city_keys):
+        for query in _city_public_search_queries(city_key):
+            normalized_query = query.casefold()
+            if not normalized_query or normalized_query in seen:
+                continue
+            seen.add(normalized_query)
+            queries.append(query)
+    return tuple(queries)

@@ -18,6 +18,12 @@ _FEATURE_PRIORITY = {
     "PPL": 1,
 }
 _CITY_ALIASES: dict[str, dict[str, object]] = {
+    "helsinki": {
+        "query_name": "Helsingfors",
+        "market_terms": ("helsinki", "helsingfors"),
+        "country_code": "FI",
+        "timezone": "Europe/Helsinki",
+    },
     "hk": {
         "query_name": "Hong Kong",
         "market_terms": ("hong kong", "hk"),
@@ -29,6 +35,12 @@ _CITY_ALIASES: dict[str, dict[str, object]] = {
         "market_terms": ("new york", "nyc"),
         "country_code": "US",
         "timezone": "America/New_York",
+    },
+    "sao paulo": {
+        "query_name": "São Paulo",
+        "market_terms": ("sao paulo", "são paulo"),
+        "country_code": "BR",
+        "timezone": "America/Sao_Paulo",
     },
 }
 

@@ -213,3 +213,77 @@ def test_city_resolution_service_recomputes_alias_cache_entries(tmp_path: Path) 
     assert result.city is not None
     assert result.city.timezone == "America/New_York"
     assert client.calls == 1
+
+
+def test_city_resolution_service_maps_helsinki_and_sao_paulo_aliases(tmp_path: Path) -> None:
+    cache = FileCityResolutionCache(tmp_path / "city-cache.json")
+    client = _FakeHttpClient(
+        {
+            "Helsingfors": {
+                "results": [
+                    {
+                        "name": "Helsingfors",
+                        "latitude": 60.16952,
+                        "longitude": 24.93545,
+                        "country_code": "FI",
+                        "country": "Finland",
+                        "admin1": "Uusimaa",
+                        "timezone": "Europe/Helsinki",
+                        "population": 658864,
+                        "feature_code": "PPLC",
+                    },
+                    {
+                        "name": "Helsinki Airport",
+                        "latitude": 60.31722,
+                        "longitude": 24.9633,
+                        "country_code": "FI",
+                        "country": "Finland",
+                        "admin1": "Uusimaa",
+                        "timezone": "Europe/Helsinki",
+                        "population": None,
+                        "feature_code": "AIRP",
+                    },
+                ]
+            },
+            "São Paulo": {
+                "results": [
+                    {
+                        "name": "São Paulo",
+                        "latitude": -23.5475,
+                        "longitude": -46.63611,
+                        "country_code": "BR",
+                        "country": "Brazil",
+                        "admin1": "Sao Paulo",
+                        "timezone": "America/Sao_Paulo",
+                        "population": 12400232,
+                        "feature_code": "PPLA",
+                    },
+                    {
+                        "name": "São Paulo",
+                        "latitude": 39.0,
+                        "longitude": -8.0,
+                        "country_code": "PT",
+                        "country": "Portugal",
+                        "admin1": "Leiria",
+                        "timezone": "Europe/Lisbon",
+                        "population": None,
+                        "feature_code": "PPL",
+                    },
+                ]
+            },
+        }
+    )
+    service = CityResolutionService(cache=cache, http_client=client)  # type: ignore[arg-type]
+
+    helsinki = service.resolve("Helsinki")
+    sao_paulo = service.resolve("Sao Paulo")
+
+    assert helsinki.status == "resolved"
+    assert helsinki.city is not None
+    assert helsinki.city.timezone == "Europe/Helsinki"
+    assert set(helsinki.city.market_terms) == {"helsinki", "helsingfors"}
+
+    assert sao_paulo.status == "resolved"
+    assert sao_paulo.city is not None
+    assert sao_paulo.city.timezone == "America/Sao_Paulo"
+    assert set(sao_paulo.city.market_terms) == {"sao paulo", "são paulo"}
