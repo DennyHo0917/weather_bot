@@ -14,6 +14,7 @@ from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExpla
 from pm_path_arb.temperature.types import ExecutionIntentAction
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
+_BUY_NO_NEXT_DAY_BAND_ENTRY_REASON = "buy_no_next_day_band_entry"
 
 
 class TemperatureMaintenanceCycleResult(TemperatureBaseModel):
@@ -131,7 +132,7 @@ class TemperatureInventoryMaintenanceService:
             bucket = buckets_by_token.get(order.token_id)
             is_next_day_buy_no_entry = (
                 order.position_id is None
-                and order.rationale == "buy_no_next_day_band_entry"
+                and order.rationale == _BUY_NO_NEXT_DAY_BAND_ENTRY_REASON
             )
             if order.position_id is None:
                 open_entry_tokens.add(order.token_id)

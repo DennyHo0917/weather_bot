@@ -549,8 +549,8 @@ class _MaintenanceOnlyRuntime:
     def __init__(
         self,
         *,
-        candidate_decision_reason: str = "next_day_prediction_outside_range_no",
-        intent_reason: str = "buy_no_next_day_band_entry",
+        candidate_decision_reason: str = "same_day_prediction_outside_range_no",
+        intent_reason: str = "buy_no_same_day_band_entry",
     ) -> None:
         self._candidate_decision_reason = candidate_decision_reason
         self._intent_reason = intent_reason
@@ -1045,6 +1045,89 @@ def test_temperature_scheduler_executes_ordinary_buy_no_entries_during_maintenan
     )
 
     assert batch.outputs[0].execution_result is not None
+    assert batch.outputs[0].cycle_result.execution_intents[0].reason == "buy_no_same_day_band_entry"
+    assert backend.seen_actions == ["create"]
+
+
+def test_temperature_scheduler_executes_next_day_buy_no_entries_during_maintenance_when_enabled() -> None:
+    now = datetime.now(UTC)
+    backend = _RecordingExecutionBackend()
+    scheduler = TemperaturePaperScheduler(
+        runtime=_MaintenanceOnlyRuntime(
+            candidate_decision_reason="next_day_prediction_outside_range_no",
+            intent_reason="buy_no_next_day_band_entry",
+        ),
+        execution_backend=backend,
+        maintenance_service=TemperatureInventoryMaintenanceService(),
+    )
+    event = TemperatureMarketEvent(
+        market_event_id="event-maintenance-next-day",
+        city_key="chicago",
+        display_name="Chicago",
+        timezone="America/Chicago",
+        target_date=date(2026, 4, 4),
+        event_id="evt-maintenance-next-day",
+        event_slug="evt-maintenance-next-day",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KORD",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-17",
+                token_id="yes-token-17",
+                yes_token_id="yes-token-17",
+                no_token_id="no-token-17",
+                condition_id="condition-17",
+                raw_label="17C",
+                bucket_label="17C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("17"),
+                upper_bound_c=Decimal("17"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.24"),
+                no_best_bid=Decimal("0.76"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    run = TemperatureRun(
+        run_id="scheduler-maintenance-next-day-test",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+
+    batch = scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=event,
+                distribution=_distribution("dist-maintenance-next-day", "chicago", 17),
+                forecast_snapshot=_forecast_snapshot("forecast-maintenance-next-day", "chicago", "17"),
+                maintenance_only=True,
+                allow_ordinary_buy_no_entry_during_maintenance=True,
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(order_shares=Decimal("15")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        ledger=PaperExecutionLedger(),
+    )
+
+    assert batch.outputs[0].execution_result is not None
+    assert batch.outputs[0].cycle_result.execution_intents[0].reason == "buy_no_next_day_band_entry"
     assert backend.seen_actions == ["create"]
 
 

@@ -13,15 +13,14 @@ from pm_path_arb.temperature.models.pricing import BucketFairValue
 from pm_path_arb.temperature.risk.limits import RiskApprovedCandidate
 from pm_path_arb.temperature.types import ExecutionIntentAction, PositionState, TemperatureOrderState
 
-_BUY_NO_SAME_DAY_REASON = "buy_no_same_day_breakout_entry"
-_BUY_NO_NEXT_DAY_REASON = "buy_no_next_day_band_entry"
+_BUY_NO_SAME_DAY_BAND_REASON = "buy_no_same_day_band_entry"
+_BUY_NO_SAME_DAY_BREAKOUT_REASON = "buy_no_same_day_breakout_entry"
+_BUY_NO_NEXT_DAY_BAND_REASON = "buy_no_next_day_band_entry"
 _EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
 _EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
 _PASSIVE_EXIT_THRESHOLD_QUOTE = Decimal("0.99")
-_ORDINARY_BUY_NO_DECISION_REASONS = {
-    "same_day_prediction_outside_range_no",
-    "next_day_prediction_outside_range_no",
-}
+_SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS = {"same_day_prediction_outside_range_no"}
+_NEXT_DAY_ORDINARY_BUY_NO_DECISION_REASONS = {"next_day_prediction_outside_range_no"}
 _BREAKOUT_BUY_NO_DECISION_REASONS = {
     "official_new_high_invalidated_lower_exact_bucket",
     "official_first_pullback_invalidated_higher_bucket",
@@ -52,7 +51,7 @@ def _is_next_day_buy_no_order(order: TemperatureOrder) -> bool:
     return (
         order.side is Side.BUY
         and order.position_id is None
-        and order.rationale == _BUY_NO_NEXT_DAY_REASON
+        and order.rationale == _BUY_NO_NEXT_DAY_BAND_REASON
     )
 
 
@@ -154,11 +153,12 @@ class TemperatureExecutionPlanner:
                 )
             )
             size = approved.decision.proposed_size or Decimal("0")
-            intent_reason = (
-                _BUY_NO_NEXT_DAY_REASON
-                if candidate.decision_reason in _ORDINARY_BUY_NO_DECISION_REASONS
-                else _BUY_NO_SAME_DAY_REASON
-            )
+            if candidate.decision_reason in _SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS:
+                intent_reason = _BUY_NO_SAME_DAY_BAND_REASON
+            elif candidate.decision_reason in _NEXT_DAY_ORDINARY_BUY_NO_DECISION_REASONS:
+                intent_reason = _BUY_NO_NEXT_DAY_BAND_REASON
+            else:
+                intent_reason = _BUY_NO_SAME_DAY_BREAKOUT_REASON
             if entry_quote is None or entry_quote <= 0 or entry_quote >= 1:
                 return ExecutionIntent(
                     intent_id=f"{candidate.candidate_id}:hold",

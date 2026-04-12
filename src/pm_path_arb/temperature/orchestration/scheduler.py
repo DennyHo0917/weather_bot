@@ -77,6 +77,12 @@ class TemperaturePaperBatchResult(TemperatureBaseModel):
     exposure: TemperatureExposureSnapshot
 
 
+_ORDINARY_BUY_NO_ENTRY_REASONS = {
+    "buy_no_same_day_band_entry",
+    "buy_no_next_day_band_entry",
+}
+
+
 class TemperaturePaperScheduler:
     def __init__(
         self,
@@ -184,7 +190,7 @@ class TemperaturePaperScheduler:
                         not cycle_input.maintenance_only
                         or (
                             cycle_input.allow_ordinary_buy_no_entry_during_maintenance
-                            and intent.reason == "buy_no_next_day_band_entry"
+                            and intent.reason in _ORDINARY_BUY_NO_ENTRY_REASONS
                         )
                     )
                 ]

@@ -336,7 +336,7 @@ def test_build_entry_intent_uses_ordinary_reason_for_same_day_buy_no() -> None:
     assert intent.action is ExecutionIntentAction.CREATE
     assert intent.token_id == "no-token-15"
     assert intent.price == Decimal("0.32")
-    assert intent.reason == "buy_no_next_day_band_entry"
+    assert intent.reason == "buy_no_same_day_band_entry"
 
 
 def test_build_entry_intent_holds_when_event_is_locked_or_book_invalid() -> None:
