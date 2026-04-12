@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal, ROUND_FLOOR
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from pm_path_arb.temperature.config import (
@@ -126,6 +126,29 @@ def _buy_no_size_limit(
     if not _is_same_day_breakout_no_candidate(candidate):
         return risk.order_shares
     return risk.order_shares
+
+
+def _proposed_entry_size(
+    *,
+    candidate: TradeCandidate,
+    bucket: TemperatureBucketMarket,
+    token_active_size: Decimal,
+    buy_no_size_cap: Decimal | None,
+    risk: TemperatureRiskConfig,
+) -> Decimal:
+    if _is_same_day_breakout_no_candidate(candidate) and buy_no_size_cap is not None:
+        return buy_no_size_cap.quantize(Decimal("1.000000"))
+
+    if risk.order_shares is not None:
+        requested_size = risk.order_shares
+        if buy_no_size_cap is not None:
+            requested_size = min(
+                requested_size,
+                max(buy_no_size_cap - token_active_size, Decimal("0")),
+            )
+        return requested_size.quantize(Decimal("1.000000"))
+
+    return bucket.min_order_size.quantize(Decimal("1.000000"))
 
 
 class TemperatureCandidateSelector:
@@ -403,18 +426,6 @@ class TemperatureRiskPolicyService:
                 decided_at=now,
             )
         if (
-            candidate.token_id in exposure.open_position_token_ids
-            or candidate.token_id in exposure.open_order_token_ids
-        ) and (candidate.side != "buy_no" or buy_no_size_cap is None):
-            return RiskDecision(
-                candidate_id=candidate.candidate_id,
-                token_id=candidate.token_id,
-                approved=False,
-                reason="duplicate_inventory",
-                details="token already has open inventory or resting order",
-                decided_at=now,
-            )
-        if (
             buy_no_size_cap is not None
             and not _is_same_day_breakout_no_candidate(candidate)
             and token_active_size >= buy_no_size_cap
@@ -430,31 +441,6 @@ class TemperatureRiskPolicyService:
                 ),
                 decided_at=now,
             )
-        if (
-            exposure.event_bucket_count(event.market_event_id) >= risk.max_buckets_per_event
-            and not _is_ordinary_band_no_candidate(candidate)
-        ):
-            return RiskDecision(
-                candidate_id=candidate.candidate_id,
-                token_id=candidate.token_id,
-                approved=False,
-                reason="max_buckets_per_event",
-                details="event already has the maximum allowed active buckets",
-                decided_at=now,
-            )
-        if exposure.event_churn(event.market_event_id) >= execution.max_unfilled_churn_per_event:
-            return RiskDecision(
-                candidate_id=candidate.candidate_id,
-                token_id=candidate.token_id,
-                approved=False,
-                reason="event_churn_limit",
-                details=(
-                    "event churn exceeds the configured threshold "
-                    f"({execution.max_unfilled_churn_per_event})"
-                ),
-                decided_at=now,
-            )
-
         expected_price = envelope.expected_entry_price
         if expected_price <= 0 or expected_price >= 1:
             return RiskDecision(
@@ -466,62 +452,21 @@ class TemperatureRiskPolicyService:
                 decided_at=now,
             )
 
-        bucket_remaining = risk.max_bucket_notional_usd - exposure.bucket_notional(candidate.token_id)
-        event_remaining = risk.max_event_notional_usd - exposure.event_notional(event.market_event_id)
-        city_remaining = risk.max_city_day_notional_usd - exposure.city_day_notional(
-            event.city_key,
-            event.target_date,
+        size = _proposed_entry_size(
+            candidate=candidate,
+            bucket=bucket,
+            token_active_size=token_active_size,
+            buy_no_size_cap=buy_no_size_cap,
+            risk=risk,
         )
-        global_remaining = risk.max_global_notional_usd - exposure.global_notional_usd
-        allowed_notional = min(
-            risk.max_order_notional_usd,
-            bucket_remaining,
-            event_remaining,
-            city_remaining,
-            global_remaining,
-        )
-        if allowed_notional <= 0:
-            return RiskDecision(
-                candidate_id=candidate.candidate_id,
-                token_id=candidate.token_id,
-                approved=False,
-                reason="cap_exhausted",
-                details="no remaining notional capacity for candidate",
-                decided_at=now,
-            )
-
-        if _is_same_day_breakout_no_candidate(candidate) and buy_no_size_cap is not None:
-            size = buy_no_size_cap.quantize(Decimal("1.000000"))
-        elif risk.order_shares is not None:
-            requested_size = risk.order_shares
-            if buy_no_size_cap is not None:
-                requested_size = min(
-                    requested_size,
-                    max(buy_no_size_cap - token_active_size, Decimal("0")),
-                )
-            size = requested_size.quantize(Decimal("1.000000"))
-        else:
-            size = (allowed_notional / expected_price).quantize(
-                Decimal("1.000000"),
-                rounding=ROUND_FLOOR,
-            )
         reserved_notional = size * expected_price
-        if reserved_notional > allowed_notional:
-            return RiskDecision(
-                candidate_id=candidate.candidate_id,
-                token_id=candidate.token_id,
-                approved=False,
-                reason="order_shares_exceeds_capacity",
-                details="configured order_shares exceeds remaining notional capacity",
-                decided_at=now,
-            )
         if size < bucket.min_order_size or reserved_notional <= 0:
             return RiskDecision(
                 candidate_id=candidate.candidate_id,
                 token_id=candidate.token_id,
                 approved=False,
                 reason="below_min_order_size",
-                details="remaining capacity produces an order smaller than venue minimum size",
+                details="configured share size produces an order smaller than venue minimum size",
                 decided_at=now,
             )
 

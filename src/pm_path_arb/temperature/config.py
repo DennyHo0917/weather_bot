@@ -162,18 +162,6 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
             value = getattr(self, field_name)
             if value is not None and value <= 0:
                 raise ConfigurationError(f"{field_name} must be > 0 when configured")
-        if self.max_order_notional_usd > self.max_bucket_notional_usd:
-            raise ConfigurationError("max_order_notional_usd cannot exceed max_bucket_notional_usd")
-        if self.max_bucket_notional_usd > self.max_event_notional_usd:
-            raise ConfigurationError("max_bucket_notional_usd cannot exceed max_event_notional_usd")
-        if self.max_event_notional_usd > self.max_city_day_notional_usd:
-            raise ConfigurationError("max_event_notional_usd cannot exceed max_city_day_notional_usd")
-        if self.max_city_day_notional_usd > self.max_global_notional_usd:
-            raise ConfigurationError(
-                "max_city_day_notional_usd cannot exceed max_global_notional_usd"
-            )
-        if self.max_buckets_per_event < 1:
-            raise ConfigurationError("max_buckets_per_event must be >= 1")
         return self
 
 

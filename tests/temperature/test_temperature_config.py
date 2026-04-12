@@ -158,7 +158,7 @@ def test_load_temperature_strategy_config_validates_quorum_against_primary_provi
         load_temperature_strategy_config(env_settings=settings)
 
 
-def test_load_temperature_strategy_config_validates_risk_cap_order() -> None:
+def test_load_temperature_strategy_config_accepts_retired_risk_caps() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="Shanghai",
         polymarket_temperature_max_order_notional_usd=Decimal("50"),
@@ -166,8 +166,10 @@ def test_load_temperature_strategy_config_validates_risk_cap_order() -> None:
         polymarket_temperature_buy_yes=True,
     )
 
-    with pytest.raises(ConfigurationError):
-        load_temperature_strategy_config(env_settings=settings)
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.risk.max_order_notional_usd == Decimal("50")
+    assert config.risk.max_bucket_notional_usd == Decimal("40")
 
 
 def test_load_temperature_strategy_config_rejects_non_positive_global_top_k() -> None:

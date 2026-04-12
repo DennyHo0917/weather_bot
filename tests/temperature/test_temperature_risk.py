@@ -160,7 +160,7 @@ def test_temperature_candidate_selector_prefers_highest_ev_and_adjacent_neighbor
     assert [candidate.candidate.token_id for candidate in candidates] == ["token-2", "token-3"]
 
 
-def test_temperature_risk_policy_approves_candidate_with_remaining_capacity() -> None:
+def test_temperature_risk_policy_uses_venue_minimum_when_order_shares_are_unset() -> None:
     event = _event()
     bucket = event.buckets[1]
     fair_value = _fair_value("token-2", "0.40", "0.08", "0.27")
@@ -198,7 +198,7 @@ def test_temperature_risk_policy_approves_candidate_with_remaining_capacity() ->
     )
 
     assert len(result.approved) == 1
-    assert result.approved[0].decision.proposed_size == Decimal("74.074074")
+    assert result.approved[0].decision.proposed_size == Decimal("1.000000")
 
 
 def test_temperature_exposure_builder_does_not_double_count_sell_exit_orders() -> None:
@@ -285,7 +285,7 @@ def test_temperature_risk_policy_uses_configured_order_shares() -> None:
     assert result.approved[0].decision.reserved_notional_usd == Decimal("6.750000")
 
 
-def test_temperature_risk_policy_rejects_when_configured_order_shares_exceed_capacity() -> None:
+def test_temperature_risk_policy_approves_configured_order_shares_without_notional_caps() -> None:
     event = _event()
     bucket = event.buckets[1]
     fair_value = _fair_value("token-2", "0.40", "0.08", "0.27")
@@ -322,8 +322,9 @@ def test_temperature_risk_policy_rejects_when_configured_order_shares_exceed_cap
         now=datetime.now(UTC),
     )
 
-    assert len(result.rejected) == 1
-    assert result.rejected[0].reason == "order_shares_exceeds_capacity"
+    assert len(result.approved) == 1
+    assert result.approved[0].decision.proposed_size == Decimal("100.000000")
+    assert result.approved[0].decision.reserved_notional_usd == Decimal("27.000000")
 
 
 def test_temperature_risk_policy_rejects_on_disagreement_and_kill_switch() -> None:
@@ -459,7 +460,7 @@ def test_temperature_risk_policy_approves_station_contract_when_provider_is_stat
     assert result.rejected == []
 
 
-def test_temperature_risk_policy_rejects_when_capacity_or_duplicates_are_exhausted() -> None:
+def test_temperature_risk_policy_only_rejects_locked_events_after_retiring_entry_caps() -> None:
     event = _event(state=TemperatureMarketState.LOCKED)
     bucket = event.buckets[0]
     envelope = CandidateEnvelope(
@@ -512,7 +513,7 @@ def test_temperature_risk_policy_rejects_when_capacity_or_duplicates_are_exhaust
     )
 
     assert locked_result.rejected[0].reason == "event_locked"
-    assert cap_result.rejected[0].reason == "cap_exhausted"
+    assert len(cap_result.approved) == 1
 
 
 def test_temperature_risk_policy_rejects_same_day_without_official_observation() -> None:
@@ -697,7 +698,7 @@ def test_temperature_risk_policy_rejects_same_day_breakout_buy_no_without_offici
     assert result.rejected[0].reason == "official_observation_unavailable"
 
 
-def test_temperature_risk_policy_rejects_on_event_churn_limit() -> None:
+def test_temperature_risk_policy_ignores_event_churn_limit() -> None:
     event = _event()
     bucket = event.buckets[0]
     envelope = CandidateEnvelope(
@@ -732,8 +733,86 @@ def test_temperature_risk_policy_rejects_on_event_churn_limit() -> None:
         now=datetime.now(UTC),
     )
 
-    assert result.approved == []
-    assert result.rejected[0].reason == "event_churn_limit"
+    assert len(result.approved) == 1
+
+
+def test_temperature_risk_policy_ignores_bucket_count_cap_for_entries() -> None:
+    event = _event()
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-bucket-cap",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=Decimal("0.35"),
+            market_price=Decimal("0.25"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "0.35", "0.06", "0.25"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.25"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(active_bucket_count_by_event={event.market_event_id: 8}),
+        risk=TemperatureRiskConfig(max_buckets_per_event=1, order_shares=Decimal("4")),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert len(result.approved) == 1
+
+
+def test_temperature_risk_policy_ignores_duplicate_inventory_for_entries() -> None:
+    event = _event()
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-duplicate-ok",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=Decimal("0.35"),
+            market_price=Decimal("0.25"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "0.35", "0.06", "0.25"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.25"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(
+            open_position_token_ids={bucket.token_id},
+            open_position_sizes_by_token={bucket.token_id: Decimal("2")},
+        ),
+        risk=TemperatureRiskConfig(order_shares=Decimal("5")),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert len(result.approved) == 1
 
 
 def test_temperature_risk_policy_allows_next_day_band_buy_no_beyond_bucket_count_cap() -> None:
