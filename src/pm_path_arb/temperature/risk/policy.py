@@ -108,6 +108,7 @@ def _buy_no_top_of_book_below_floor(
 ) -> bool:
     return (
         candidate.side == "buy_no"
+        and entry_source_from_candidate(candidate) is TemperatureEntrySource.ORDINARY
         and (bucket.best_ask is None or bucket.best_ask < execution.buy_no_min_entry_price)
     )
 

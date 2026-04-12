@@ -293,7 +293,7 @@ def test_build_entry_intent_crosses_no_ask_for_buy_no_breakout() -> None:
 
     intent = planner.build_entry_intent(
         approved=approved,
-        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.30")),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.60")),
         now=datetime.now(UTC),
     )
 
@@ -526,7 +526,7 @@ def test_review_resting_entry_still_replaces_breakout_buy_no() -> None:
         order=order,
         bucket=_bucket(best_bid="0.20", best_ask="0.30"),
         fair_value=_fair_value(entry_target="0.28"),
-        execution=TemperatureExecutionConfig(buy_no_min_entry_price=Decimal("0.30")),
+        execution=TemperatureExecutionConfig(buy_no_min_entry_price=Decimal("0.60")),
         now=now,
     )
 

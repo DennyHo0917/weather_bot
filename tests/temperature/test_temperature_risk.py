@@ -697,6 +697,67 @@ def test_temperature_risk_policy_rejects_buy_no_below_configured_floor() -> None
     assert result.rejected[0].reason == "buy_no_entry_price_below_floor"
 
 
+def test_temperature_risk_policy_allows_breakout_buy_no_below_ordinary_floor() -> None:
+    event = _event().model_copy(update={"target_date": date(2026, 4, 2)})
+    bucket = event.buckets[0].model_copy(update={"token_id": "no-token-breakout-below-floor"})
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-breakout-buy-no-floor-exempt",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=Decimal("0.22"),
+            edge=Decimal("0.78"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="official_new_high_invalidated_lower_exact_bucket",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value(bucket.token_id, "1", "0.06", "0.22"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.22"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            breakout_order_shares=Decimal("15"),
+        ),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.60")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot_with_provider_alignment("station_name_aligned").model_copy(
+            update={
+                "official_observation": OfficialObservationSnapshot(
+                    observation_id="obs-breakout-floor-exempt",
+                    source_name="wunderground.com",
+                    status="success",
+                    target_date=event.target_date,
+                    fetched_at=datetime(2026, 4, 2, 13, tzinfo=UTC),
+                    observed_high_c=Decimal("21"),
+                    observed_high_bucket_c=21,
+                    latest_observed_temp_c=Decimal("21"),
+                    latest_observed_bucket_c=21,
+                    new_high_detected=True,
+                    new_high_at=datetime(2026, 4, 2, 13, tzinfo=UTC),
+                )
+            }
+        ),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 2, 13, tzinfo=UTC),
+    )
+
+    assert len(result.approved) == 1
+    assert result.rejected == []
+
+
 def test_temperature_risk_policy_rejects_same_day_breakout_buy_no_without_official_observation() -> None:
     event = _event().model_copy(update={"target_date": date(2026, 4, 2)})
     bucket = event.buckets[0]

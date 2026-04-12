@@ -5,14 +5,19 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.config import TemperatureExecutionConfig
-from pm_path_arb.temperature.entry_sources import entry_source_from_order
+from pm_path_arb.temperature.entry_sources import entry_source_from_candidate, entry_source_from_order
 from pm_path_arb.temperature.models.decisions import ExecutionIntent
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket
 from pm_path_arb.temperature.models.orders import TemperatureOrder
 from pm_path_arb.temperature.models.positions import PositionThesis
 from pm_path_arb.temperature.models.pricing import BucketFairValue
 from pm_path_arb.temperature.risk.limits import RiskApprovedCandidate
-from pm_path_arb.temperature.types import ExecutionIntentAction, PositionState, TemperatureOrderState
+from pm_path_arb.temperature.types import (
+    ExecutionIntentAction,
+    PositionState,
+    TemperatureEntrySource,
+    TemperatureOrderState,
+)
 
 _BUY_NO_SAME_DAY_BAND_REASON = "buy_no_same_day_band_entry"
 _BUY_NO_SAME_DAY_NEW_HIGH_BREAKOUT_REASON = "buy_no_same_day_new_high_breakout_entry"
@@ -65,8 +70,12 @@ def _buy_no_book_below_floor(
     *,
     bucket: TemperatureBucketMarket,
     execution: TemperatureExecutionConfig,
+    entry_source: TemperatureEntrySource | None,
 ) -> bool:
-    return bucket.best_ask is None or bucket.best_ask < execution.buy_no_min_entry_price
+    return (
+        entry_source is TemperatureEntrySource.ORDINARY
+        and (bucket.best_ask is None or bucket.best_ask < execution.buy_no_min_entry_price)
+    )
 
 
 def _meets_passive_exit_inventory_threshold(
@@ -156,7 +165,11 @@ class TemperatureExecutionPlanner:
             )
 
         if candidate.side == "buy_no":
-            if _buy_no_book_below_floor(bucket=bucket, execution=execution):
+            if _buy_no_book_below_floor(
+                bucket=bucket,
+                execution=execution,
+                entry_source=entry_source_from_candidate(candidate),
+            ):
                 return ExecutionIntent(
                     intent_id=f"{candidate.candidate_id}:hold",
                     action=ExecutionIntentAction.HOLD,
@@ -396,7 +409,11 @@ class TemperatureExecutionPlanner:
                 reason="invalid_book",
                 created_at=now,
             )
-        if _is_buy_no_entry_order(order) and _buy_no_book_below_floor(bucket=bucket, execution=execution):
+        if _is_buy_no_entry_order(order) and _buy_no_book_below_floor(
+            bucket=bucket,
+            execution=execution,
+            entry_source=entry_source_from_order(order),
+        ):
             return ExecutionIntent(
                 intent_id=f"{order.order_id}:cancel",
                 action=ExecutionIntentAction.CANCEL,
