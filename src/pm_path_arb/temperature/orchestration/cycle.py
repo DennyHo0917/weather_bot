@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
 from pm_path_arb.state_machines.temperature_sm import CandidateStateMachine
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
+from pm_path_arb.temperature.market_semantics import (
+    bucket_invalidated_by_observed_high,
+    bucket_is_strictly_above_observed_high,
+)
 from pm_path_arb.temperature.alpha import (
     AlphaAuditRecord,
     AlphaComputationResult,
@@ -44,7 +48,6 @@ from pm_path_arb.temperature.types import (
     CandidateState,
     ProviderStatus,
     TemperatureAlphaStatus,
-    TemperatureBucketShape,
 )
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
@@ -381,28 +384,7 @@ def _bucket_intersects_band(
     upper_bound: int,
     unit: str,
 ) -> bool:
-    if unit.upper() == "F":
-        bucket_lower = (
-            int(bucket.lower_bound_ref.to_integral_value(rounding=ROUND_CEILING))
-            if bucket.lower_bound_ref is not None
-            else None
-        )
-        bucket_upper = (
-            int(bucket.upper_bound_ref.to_integral_value(rounding=ROUND_FLOOR))
-            if bucket.upper_bound_ref is not None
-            else None
-        )
-    else:
-        bucket_lower = (
-            int(bucket.lower_bound_c.to_integral_value(rounding=ROUND_CEILING))
-            if bucket.lower_bound_c is not None
-            else None
-        )
-        bucket_upper = (
-            int(bucket.upper_bound_c.to_integral_value(rounding=ROUND_FLOOR))
-            if bucket.upper_bound_c is not None
-            else None
-        )
+    bucket_lower, bucket_upper = bucket.integer_bounds(unit=unit)
     if bucket_lower is None and bucket_upper is None:
         return True
     if bucket_lower is not None and bucket_upper is not None and bucket_lower > bucket_upper:
@@ -433,45 +415,37 @@ def _build_buy_no_candidate(
     observation = forecast_snapshot.official_observation
     if observation is None or observation.status != "success":
         return None
-    observed_high_bucket_c = observation.observed_high_bucket_c
-    if observed_high_bucket_c is None:
-        return None
+    market_unit = _market_reference_unit(event)
 
     selected_bucket_index: int | None = None
-    selected_exact_bucket: TemperatureBucketMarket | None = None
+    selected_bucket: TemperatureBucketMarket | None = None
     selected_no_bucket: TemperatureBucketMarket | None = None
     selected_no_fair_value: BucketFairValue | None = None
-    for bucket_index, exact_bucket in sorted(
+    for bucket_index, candidate_bucket in sorted(
         enumerate(event.buckets),
         key=lambda item: (
-            item[1].lower_bound_c is None,
-            -(item[1].lower_bound_c or Decimal("-1000000")),
+            item[1].integer_bounds(unit=market_unit)[1] is None,
+            -(item[1].integer_bounds(unit=market_unit)[1] or -1_000_000),
             item[0],
         ),
     ):
-        if (
-            exact_bucket.bucket_shape is not TemperatureBucketShape.EXACT
-            or exact_bucket.lower_bound_c is None
-            or exact_bucket.upper_bound_c is None
-            or exact_bucket.lower_bound_c != exact_bucket.upper_bound_c
-            or int(exact_bucket.lower_bound_c) >= observed_high_bucket_c
-        ):
+        if not bucket_invalidated_by_observed_high(candidate_bucket, observation):
             continue
-        no_bucket = exact_bucket.as_no_bucket()
+        no_bucket = candidate_bucket.as_no_bucket()
         if no_bucket is None:
             continue
         no_fair_value = no_fair_values_by_token.get(no_bucket.token_id)
         if no_fair_value is None:
             continue
         selected_bucket_index = bucket_index
-        selected_exact_bucket = exact_bucket
+        selected_bucket = candidate_bucket
         selected_no_bucket = no_bucket
         selected_no_fair_value = no_fair_value
         break
 
     if (
         selected_bucket_index is None
-        or selected_exact_bucket is None
+        or selected_bucket is None
         or selected_no_bucket is None
         or selected_no_fair_value is None
     ):
@@ -552,18 +526,6 @@ def _pullback_breakout_window_open(
     )
 
 
-def _bucket_is_strictly_above_observed_high(
-    *,
-    bucket: TemperatureBucketMarket,
-    observed_high_bucket_c: int,
-) -> bool:
-    if bucket.bucket_shape is TemperatureBucketShape.OPEN_LOW:
-        return False
-    if bucket.lower_bound_c is None:
-        return False
-    return int(bucket.lower_bound_c) > observed_high_bucket_c
-
-
 def _build_pullback_high_no_candidates(
     *,
     event: TemperatureMarketEvent,
@@ -575,9 +537,6 @@ def _build_pullback_high_no_candidates(
     observation = forecast_snapshot.official_observation
     if observation is None or observation.status != "success":
         return [], [], []
-    observed_high_bucket_c = observation.observed_high_bucket_c
-    if observed_high_bucket_c is None:
-        return [], [], []
     if not _pullback_breakout_window_open(
         forecast_snapshot=forecast_snapshot,
         timezone_name=event.timezone,
@@ -588,10 +547,7 @@ def _build_pullback_high_no_candidates(
     envelopes: list[CandidateEnvelope] = []
     scores: list[ScoredTemperatureOpportunity] = []
     for bucket_index, bucket in enumerate(event.buckets):
-        if not _bucket_is_strictly_above_observed_high(
-            bucket=bucket,
-            observed_high_bucket_c=observed_high_bucket_c,
-        ):
+        if not bucket_is_strictly_above_observed_high(bucket, observation):
             continue
         no_bucket = bucket.as_no_bucket()
         if no_bucket is None or not _buy_no_top_of_book_is_within_entry_bounds(
@@ -877,19 +833,10 @@ def _build_invalidated_no_fair_values(
     observation = forecast_snapshot.official_observation
     if observation is None or observation.status != "success":
         return []
-    observed_high_bucket_c = observation.observed_high_bucket_c
-    if observed_high_bucket_c is None:
-        return []
 
     fair_values: list[BucketFairValue] = []
     for bucket in event.buckets:
-        if (
-            bucket.bucket_shape is not TemperatureBucketShape.EXACT
-            or bucket.lower_bound_c is None
-            or bucket.upper_bound_c is None
-            or bucket.lower_bound_c != bucket.upper_bound_c
-            or int(bucket.lower_bound_c) >= observed_high_bucket_c
-        ):
+        if not bucket_invalidated_by_observed_high(bucket, observation):
             continue
         no_bucket = bucket.as_no_bucket()
         if no_bucket is None or not _buy_no_top_of_book_is_within_entry_bounds(

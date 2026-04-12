@@ -384,3 +384,128 @@ def test_alpha_scoring_service_uses_only_official_pullback_for_observed_bucket_b
     assert observed_bucket_score.observation_pullback_sources == 1
     assert observed_bucket_score.observation_score_multiplier == Decimal("1.40")
     assert non_observed_bucket_score.observation_score_multiplier == Decimal("1")
+
+
+def test_alpha_scoring_service_matches_observed_fahrenheit_dual_bucket() -> None:
+    now = datetime(2026, 4, 1, 14, 0, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-sf-alpha",
+        city_key="San Francisco",
+        display_name="San Francisco",
+        timezone="America/Los_Angeles",
+        target_date=date(2026, 4, 1),
+        event_id="evt-sf-alpha",
+        event_slug="sf-high-apr-1",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Los_Angeles",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-56-57",
+                token_id="token-56-57",
+                condition_id="cond-56-57",
+                raw_label="56F to 57F",
+                bucket_label="13C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("56"),
+                upper_bound_ref=Decimal("57"),
+                lower_bound_c=Decimal("13"),
+                upper_bound_c=Decimal("13"),
+                best_bid=Decimal("0.38"),
+                best_ask=Decimal("0.40"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-58-59",
+                token_id="token-58-59",
+                condition_id="cond-58-59",
+                raw_label="58F to 59F",
+                bucket_label="14C to 15C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("58"),
+                upper_bound_ref=Decimal("59"),
+                lower_bound_c=Decimal("14"),
+                upper_bound_c=Decimal("15"),
+                best_bid=Decimal("0.38"),
+                best_ask=Decimal("0.44"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    snapshot = _snapshot(now).model_copy(
+        update={
+            "official_observation": OfficialObservationSnapshot(
+                observation_id="obs-f-dual-bucket",
+                source_name="wunderground.com",
+                target_date=date(2026, 4, 1),
+                fetched_at=now,
+                reference_unit="F",
+                observed_high_c=Decimal("13.889"),
+                observed_high_ref=Decimal("57"),
+                observed_high_bucket_c=14,
+                observation_finalized=True,
+            )
+        }
+    )
+    result = TemperatureAlphaService().build(
+        event=event,
+        forecast_snapshot=snapshot,
+        baseline_distribution=_distribution(now),
+        alpha_config=TemperatureAlphaConfig(enabled=False),
+        generated_at=now,
+    )
+    fair_values = [
+        BucketFairValue(
+            pricing_id="pricing-56-57",
+            token_id="token-56-57",
+            bucket_probability=Decimal("0.40"),
+            fair_value=Decimal("0.40"),
+            entry_price_target=Decimal("0.35"),
+            exit_price_target=Decimal("0.45"),
+            ev_net_entry=Decimal("0.06"),
+            ev_net_exit=Decimal("0.01"),
+            explanation=PricingExplanation(
+                provider_ids=["open_meteo"],
+                fee_cost=Decimal("0.01"),
+                fill_penalty=Decimal("0.01"),
+                stale_penalty=Decimal("0.00"),
+            ),
+        ),
+        BucketFairValue(
+            pricing_id="pricing-58-59",
+            token_id="token-58-59",
+            bucket_probability=Decimal("0.40"),
+            fair_value=Decimal("0.40"),
+            entry_price_target=Decimal("0.35"),
+            exit_price_target=Decimal("0.45"),
+            ev_net_entry=Decimal("0.06"),
+            ev_net_exit=Decimal("0.01"),
+            explanation=PricingExplanation(
+                provider_ids=["open_meteo"],
+                fee_cost=Decimal("0.01"),
+                fill_penalty=Decimal("0.01"),
+                stale_penalty=Decimal("0.00"),
+            ),
+        ),
+    ]
+
+    scored = TemperatureAlphaScoringService().score_event(
+        event=event,
+        fair_values=fair_values,
+        estimate=result.estimate,
+        forecast_snapshot=snapshot,
+        created_at=now,
+    )
+
+    observed_bucket_score = next(score for score in scored if score.token_id == "token-56-57")
+    non_observed_bucket_score = next(score for score in scored if score.token_id == "token-58-59")
+
+    assert observed_bucket_score.observation_score_multiplier == Decimal("1.20")
+    assert non_observed_bucket_score.observation_score_multiplier == Decimal("1")

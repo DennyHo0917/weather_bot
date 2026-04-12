@@ -96,10 +96,14 @@ class TemperatureBucketLabelParser:
         if bounded is not None:
             if bounded.re in {_BOUNDED_SHARED_UNIT, _BOUNDED_SHARED_UNIT_INLINE}:
                 shared_unit = bounded.group(3)
+                low_ref = Decimal(bounded.group(1))
+                high_ref = Decimal(bounded.group(2))
                 low_c = _to_celsius(Decimal(bounded.group(1)), shared_unit)
                 high_unit = bounded.group(3)
                 high_c = _to_celsius(Decimal(bounded.group(2)), high_unit)
             else:
+                low_ref = Decimal(bounded.group(1))
+                high_ref = Decimal(bounded.group(3))
                 low_c = _to_celsius(Decimal(bounded.group(1)), bounded.group(2))
                 high_unit = bounded.group(4) or bounded.group(2)
                 high_c = _to_celsius(Decimal(bounded.group(3)), high_unit)
@@ -107,14 +111,17 @@ class TemperatureBucketLabelParser:
             high = max(low_c, high_c)
             low_int = int(_floor_decimal(low))
             high_int = int(_floor_decimal(high))
+            ref_low_int = int(_ceil_decimal(min(low_ref, high_ref)))
+            ref_high_int = int(_floor_decimal(max(low_ref, high_ref)))
+            reference_span = max(0, ref_high_int - ref_low_int) + 1 if ref_low_int <= ref_high_int else 0
             bucket_shape = (
                 TemperatureBucketShape.EXACT
-                if low_int == high_int
+                if low_int == high_int and reference_span <= 1
                 else TemperatureBucketShape.BOUNDED
             )
             normalized_label = (
                 f"{low_int}C"
-                if bucket_shape is TemperatureBucketShape.EXACT
+                if low_int == high_int
                 else f"{low_int}C to {high_int}C"
             )
             return ParsedBucketLabel(
@@ -122,12 +129,8 @@ class TemperatureBucketLabelParser:
                 normalized_label=normalized_label,
                 bucket_shape=bucket_shape,
                 reference_unit=high_unit.upper(),
-                lower_bound_ref=Decimal(bounded.group(1)),
-                upper_bound_ref=(
-                    Decimal(bounded.group(2))
-                    if bounded.re in {_BOUNDED_SHARED_UNIT, _BOUNDED_SHARED_UNIT_INLINE}
-                    else Decimal(bounded.group(3))
-                ),
+                lower_bound_ref=low_ref,
+                upper_bound_ref=high_ref,
                 lower_bound_c=Decimal(low_int),
                 upper_bound_c=Decimal(high_int),
                 discrete_values_c=tuple(range(low_int, high_int + 1)),

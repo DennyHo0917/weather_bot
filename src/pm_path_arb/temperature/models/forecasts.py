@@ -31,9 +31,12 @@ class OfficialObservationSnapshot(TemperatureBaseModel):
     status: str = "success"
     target_date: date
     fetched_at: datetime
+    reference_unit: str = "C"
     observed_high_c: Decimal | None = None
+    observed_high_ref: Decimal | None = None
     observed_high_bucket_c: int | None = None
     latest_observed_temp_c: Decimal | None = None
+    latest_observed_temp_ref: Decimal | None = None
     latest_observed_bucket_c: int | None = None
     peak_observed_at: datetime | None = None
     first_pullback_seen: bool = False

@@ -95,6 +95,28 @@ def test_temperature_market_event_accepts_normalized_bucket_and_resolution_sourc
     assert event.buckets[0].bucket_shape is TemperatureBucketShape.BOUNDED
 
 
+def test_temperature_bucket_market_accepts_fahrenheit_bounded_bucket_with_collapsed_celsius_bounds() -> None:
+    bucket = TemperatureBucketMarket(
+        bucket_market_id="bucket-72-73",
+        token_id="token-72-73",
+        condition_id="condition-72-73",
+        raw_label="72F to 73F",
+        bucket_label="22C",
+        bucket_shape=TemperatureBucketShape.BOUNDED,
+        reference_unit="F",
+        lower_bound_ref=Decimal("72"),
+        upper_bound_ref=Decimal("73"),
+        lower_bound_c=Decimal("22"),
+        upper_bound_c=Decimal("22"),
+        tick_size=Decimal("0.01"),
+        min_order_size=Decimal("1"),
+    )
+
+    assert bucket.bucket_shape is TemperatureBucketShape.BOUNDED
+    assert bucket.integer_bounds(unit="F") == (72, 73)
+    assert bucket.integer_bounds(unit="C") == (22, 22)
+
+
 def test_pricing_explanation_uses_phase_one_formula_version() -> None:
     explanation = PricingExplanation(
         provider_ids=["open_meteo", "noaa_gfs", "icon"],

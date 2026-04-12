@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from typing import Self
 
 from pydantic import Field, model_validator
@@ -42,8 +42,8 @@ class TemperatureBucketMarket(TemperatureBaseModel):
         elif self.bucket_shape is TemperatureBucketShape.BOUNDED:
             if self.lower_bound_c is None or self.upper_bound_c is None:
                 raise ValueError("bounded buckets require both bounds")
-            if self.lower_bound_c >= self.upper_bound_c:
-                raise ValueError("bounded buckets require lower_bound_c < upper_bound_c")
+            if self.lower_bound_c > self.upper_bound_c:
+                raise ValueError("bounded buckets require lower_bound_c <= upper_bound_c")
         elif self.bucket_shape is TemperatureBucketShape.OPEN_LOW:
             if self.lower_bound_c is not None or self.upper_bound_c is None:
                 raise ValueError("open_low buckets require only upper_bound_c")
@@ -51,6 +51,31 @@ class TemperatureBucketMarket(TemperatureBaseModel):
             if self.lower_bound_c is None or self.upper_bound_c is not None:
                 raise ValueError("open_high buckets require only lower_bound_c")
         return self
+
+    def integer_bounds(self, *, unit: str | None = None) -> tuple[int | None, int | None]:
+        target_unit = (unit or self.reference_unit or "C").strip().upper()
+        lower = self.lower_bound_ref if target_unit == "F" else self.lower_bound_c
+        upper = self.upper_bound_ref if target_unit == "F" else self.upper_bound_c
+        return (
+            int(lower.to_integral_value(rounding=ROUND_CEILING)) if lower is not None else None,
+            int(upper.to_integral_value(rounding=ROUND_FLOOR)) if upper is not None else None,
+        )
+
+    def contains_integer_value(self, value: int, *, unit: str | None = None) -> bool:
+        lower, upper = self.integer_bounds(unit=unit)
+        if lower is not None and value < lower:
+            return False
+        if upper is not None and value > upper:
+            return False
+        return lower is not None or upper is not None
+
+    def strictly_below_integer_value(self, value: int, *, unit: str | None = None) -> bool:
+        _lower, upper = self.integer_bounds(unit=unit)
+        return upper is not None and upper < value
+
+    def strictly_above_integer_value(self, value: int, *, unit: str | None = None) -> bool:
+        lower, _upper = self.integer_bounds(unit=unit)
+        return lower is not None and lower > value
 
     @property
     def primary_yes_token_id(self) -> str:

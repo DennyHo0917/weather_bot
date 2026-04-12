@@ -3100,3 +3100,302 @@ def test_temperature_entry_cycle_skips_open_low_bucket_that_intersects_fahrenhei
     assert "no-token-58-59" not in planned_token_ids
     assert "no-token-60-61" not in planned_token_ids
     assert "no-token-62-63" in planned_token_ids
+
+
+def _fahrenheit_to_c(value_f: str) -> Decimal:
+    return ((Decimal(value_f) - Decimal("32")) * Decimal("5") / Decimal("9")).quantize(
+        Decimal("0.001")
+    )
+
+
+def _sf_dual_bucket_event() -> TemperatureMarketEvent:
+    return TemperatureMarketEvent(
+        market_event_id="event-sf-dual-bucket",
+        city_key="San Francisco",
+        display_name="San Francisco",
+        timezone="America/Los_Angeles",
+        target_date=date(2026, 4, 1),
+        event_id="evt-sf-dual-bucket",
+        event_slug="evt-sf-dual-bucket",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Los_Angeles",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KSFO",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-54-55",
+                token_id="yes-token-54-55",
+                yes_token_id="yes-token-54-55",
+                no_token_id="no-token-54-55",
+                condition_id="condition-54-55",
+                raw_label="Will the highest temperature in San Francisco be between 54-55°F on April 1?",
+                bucket_label="12C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("54"),
+                upper_bound_ref=Decimal("55"),
+                lower_bound_c=Decimal("12"),
+                upper_bound_c=Decimal("12"),
+                best_bid=Decimal("0.05"),
+                best_ask=Decimal("0.06"),
+                no_best_bid=Decimal("0.92"),
+                no_best_ask=Decimal("0.93"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-56-57",
+                token_id="yes-token-56-57",
+                yes_token_id="yes-token-56-57",
+                no_token_id="no-token-56-57",
+                condition_id="condition-56-57",
+                raw_label="Will the highest temperature in San Francisco be between 56-57°F on April 1?",
+                bucket_label="13C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("56"),
+                upper_bound_ref=Decimal("57"),
+                lower_bound_c=Decimal("13"),
+                upper_bound_c=Decimal("13"),
+                best_bid=Decimal("0.10"),
+                best_ask=Decimal("0.11"),
+                no_best_bid=Decimal("0.88"),
+                no_best_ask=Decimal("0.89"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-58-59",
+                token_id="yes-token-58-59",
+                yes_token_id="yes-token-58-59",
+                no_token_id="no-token-58-59",
+                condition_id="condition-58-59",
+                raw_label="Will the highest temperature in San Francisco be between 58-59°F on April 1?",
+                bucket_label="14C to 15C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("58"),
+                upper_bound_ref=Decimal("59"),
+                lower_bound_c=Decimal("14"),
+                upper_bound_c=Decimal("15"),
+                best_bid=Decimal("0.12"),
+                best_ask=Decimal("0.14"),
+                no_best_bid=Decimal("0.86"),
+                no_best_ask=Decimal("0.88"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-60-plus",
+                token_id="yes-token-60-plus",
+                yes_token_id="yes-token-60-plus",
+                no_token_id="no-token-60-plus",
+                condition_id="condition-60-plus",
+                raw_label="Will the highest temperature in San Francisco be 60°F or higher on April 1?",
+                bucket_label="15C or higher",
+                bucket_shape=TemperatureBucketShape.OPEN_HIGH,
+                reference_unit="F",
+                lower_bound_ref=Decimal("60"),
+                upper_bound_ref=None,
+                lower_bound_c=Decimal("15"),
+                upper_bound_c=None,
+                best_bid=Decimal("0.16"),
+                best_ask=Decimal("0.18"),
+                no_best_bid=Decimal("0.82"),
+                no_best_ask=Decimal("0.84"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+
+
+def _sf_dual_bucket_distribution(now: datetime) -> TemperatureDistribution:
+    return TemperatureDistribution(
+        distribution_id="dist-sf-dual-bucket",
+        city_key="San Francisco",
+        target_date=date(2026, 4, 1),
+        probabilities_by_temp_c={
+            12: Decimal("0.1"),
+            13: Decimal("0.4"),
+            14: Decimal("0.3"),
+            15: Decimal("0.2"),
+        },
+        support_min_c=12,
+        support_max_c=15,
+        generated_at=now,
+    )
+
+
+def _sf_dual_bucket_snapshot(
+    now: datetime,
+    *,
+    observed_high_ref: str,
+    latest_ref: str,
+    first_pullback_seen: bool = False,
+    first_pullback_at: datetime | None = None,
+) -> ForecastSnapshot:
+    observed_high_c = _fahrenheit_to_c(observed_high_ref)
+    latest_observed_c = _fahrenheit_to_c(latest_ref)
+    return ForecastSnapshot(
+        forecast_snapshot_id="forecast-sf-dual-bucket",
+        city_key="San Francisco",
+        target_date=date(2026, 4, 1),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-sf-dual-bucket",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("15"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-sf-dual-bucket",
+            source_name="wunderground.com",
+            status="success",
+            target_date=date(2026, 4, 1),
+            fetched_at=now,
+            reference_unit="F",
+            observed_high_c=observed_high_c,
+            observed_high_ref=Decimal(observed_high_ref),
+            observed_high_bucket_c=14,
+            latest_observed_temp_c=latest_observed_c,
+            latest_observed_temp_ref=Decimal(latest_ref),
+            latest_observed_bucket_c=13 if Decimal(latest_ref) < Decimal(observed_high_ref) else 14,
+            first_pullback_seen=first_pullback_seen,
+            first_pullback_at=first_pullback_at,
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+
+def test_temperature_entry_cycle_does_not_invalidate_fahrenheit_dual_bucket_at_upper_bound() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 1, 22, 10, tzinfo=UTC)
+
+    result = service.evaluate_event(
+        event=_sf_dual_bucket_event(),
+        distribution=_sf_dual_bucket_distribution(now),
+        forecast_snapshot=_sf_dual_bucket_snapshot(
+            now,
+            observed_high_ref="57",
+            latest_ref="57",
+        ),
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        breakout_only=True,
+        breakout_signal_types=("new_high",),
+    )
+
+    planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
+    assert "no-token-54-55" in planned_token_ids
+    assert "no-token-56-57" not in planned_token_ids
+
+
+def test_temperature_entry_cycle_invalidates_fahrenheit_dual_bucket_after_true_breakout() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 1, 23, 10, tzinfo=UTC)
+
+    result = service.evaluate_event(
+        event=_sf_dual_bucket_event(),
+        distribution=_sf_dual_bucket_distribution(now),
+        forecast_snapshot=_sf_dual_bucket_snapshot(
+            now,
+            observed_high_ref="58",
+            latest_ref="58",
+        ),
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        breakout_only=True,
+        breakout_signal_types=("new_high",),
+    )
+
+    breakout_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "official_new_high_invalidated_lower_exact_bucket"
+    }
+    assert "no-token-56-57" in breakout_tokens
+
+
+def test_temperature_entry_cycle_pullback_breakout_uses_fahrenheit_upper_bounds() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 1, 22, 10, tzinfo=UTC)
+
+    result = service.evaluate_event(
+        event=_sf_dual_bucket_event(),
+        distribution=_sf_dual_bucket_distribution(now),
+        forecast_snapshot=_sf_dual_bucket_snapshot(
+            now,
+            observed_high_ref="57",
+            latest_ref="56",
+            first_pullback_seen=True,
+            first_pullback_at=datetime(2026, 4, 1, 22, 0, tzinfo=UTC),
+        ),
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True, pullback_enabled=True),
+        risk=TemperatureRiskConfig(
+            breakout_order_shares=Decimal("10"),
+            pullback_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        breakout_only=True,
+        breakout_signal_types=("first_pullback",),
+    )
+
+    pullback_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "official_first_pullback_invalidated_higher_bucket"
+    }
+    assert "no-token-58-59" in pullback_tokens

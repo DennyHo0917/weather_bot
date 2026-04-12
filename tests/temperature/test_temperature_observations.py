@@ -598,8 +598,11 @@ def test_wunderground_same_day_observation_rounds_bucket_before_breakout() -> No
 
     assert snapshot is not None
     assert snapshot.status == "success"
+    assert snapshot.reference_unit == "F"
     assert snapshot.observed_high_c == Decimal("23.889")
+    assert snapshot.observed_high_ref == Decimal("75.000")
     assert snapshot.observed_high_bucket_c == 24
+    assert snapshot.latest_observed_temp_ref == Decimal("75.000")
     assert snapshot.latest_observed_bucket_c == 24
     assert snapshot.prior_observed_high_bucket_c == 23
     assert snapshot.new_high_detected is True

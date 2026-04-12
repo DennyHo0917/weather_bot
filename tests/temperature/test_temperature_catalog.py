@@ -45,7 +45,7 @@ def test_temperature_bucket_label_parser_supports_full_market_questions() -> Non
     assert open_low.upper_bound_c == Decimal("8")
     assert open_high.bucket_shape is TemperatureBucketShape.OPEN_HIGH
     assert open_high.lower_bound_c == Decimal("18")
-    assert bounded_f.bucket_shape is TemperatureBucketShape.EXACT
+    assert bounded_f.bucket_shape is TemperatureBucketShape.BOUNDED
     assert bounded_f.reference_unit == "F"
     assert bounded_f.lower_bound_ref == Decimal("72")
     assert bounded_f.upper_bound_ref == Decimal("73")

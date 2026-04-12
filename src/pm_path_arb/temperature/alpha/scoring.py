@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from pm_path_arb.temperature.market_semantics import bucket_contains_observed_high
 from pm_path_arb.temperature.alpha.models import (
     CorrectedTemperatureEstimate,
     ScoredTemperatureOpportunity,
@@ -99,25 +100,6 @@ def _execution_score(spread: Decimal | None) -> Decimal:
     return max(Decimal("0.05"), Decimal("1") - spread)
 
 
-def _observed_bucket(forecast_snapshot: ForecastSnapshot) -> int | None:
-    observation = forecast_snapshot.official_observation
-    if observation is None or observation.status != "success":
-        return None
-    return observation.observed_high_bucket_c
-
-
-def _bucket_contains_observed(bucket: TemperatureBucketMarket | None, observed_bucket: int | None) -> bool:
-    if bucket is None or observed_bucket is None:
-        return False
-    lower = bucket.lower_bound_c
-    upper = bucket.upper_bound_c
-    if lower is not None and observed_bucket < int(lower):
-        return False
-    if upper is not None and observed_bucket > int(upper):
-        return False
-    return True
-
-
 def _observation_score_multiplier(
     *,
     bucket: TemperatureBucketMarket | None,
@@ -126,8 +108,7 @@ def _observation_score_multiplier(
     observation = forecast_snapshot.official_observation
     if observation is None or observation.status != "success":
         return Decimal("1")
-    observed_bucket = observation.observed_high_bucket_c
-    if not _bucket_contains_observed(bucket, observed_bucket):
+    if not bucket_contains_observed_high(bucket, observation):
         return Decimal("1")
     if observation.first_pullback_seen:
         return Decimal("1.40")

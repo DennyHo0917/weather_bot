@@ -5,7 +5,7 @@ import io
 import math
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time
-from decimal import Decimal, ROUND_FLOOR
+from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -121,6 +121,11 @@ _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY = {
     "taipei": "observation_timeseries",
     "wuhan": "hourly_history",
 }
+
+
+def _celsius_to_fahrenheit(value_c: Decimal) -> Decimal:
+    value_f = (value_c * Decimal("9")) / Decimal("5") + Decimal("32")
+    return value_f.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
 
 
 def _normalize_city_key_for_mapping(city_key: str) -> str:
@@ -371,9 +376,18 @@ class TemperatureOfficialObservationService:
             status="success",
             target_date=request.target_date,
             fetched_at=built_at,
+            reference_unit=str(reference.source_unit or "F").upper(),
             observed_high_c=observed_high_c,
+            observed_high_ref=(
+                _celsius_to_fahrenheit(observed_high_c) if observed_high_c is not None else None
+            ),
             observed_high_bucket_c=observed_high_bucket_c,
             latest_observed_temp_c=latest_observed_temp_c,
+            latest_observed_temp_ref=(
+                _celsius_to_fahrenheit(latest_observed_temp_c)
+                if latest_observed_temp_c is not None
+                else None
+            ),
             latest_observed_bucket_c=latest_observed_bucket_c,
             peak_observed_at=None if peak_point is None else peak_point.ts_utc,
             first_pullback_seen=pullback_point is not None,
@@ -465,9 +479,12 @@ class TemperatureOfficialObservationService:
             status="success",
             target_date=request.target_date,
             fetched_at=built_at,
+            reference_unit="C",
             observed_high_c=observed_high_c,
+            observed_high_ref=observed_high_c,
             observed_high_bucket_c=observed_high_bucket_c,
             latest_observed_temp_c=latest_observed_temp_c,
+            latest_observed_temp_ref=latest_observed_temp_c,
             latest_observed_bucket_c=latest_observed_bucket_c,
             peak_observed_at=None if peak_point is None else peak_point.ts_utc,
             first_pullback_seen=pullback_point is not None,
