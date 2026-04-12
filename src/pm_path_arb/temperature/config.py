@@ -107,6 +107,7 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
     buy_no: bool = False
     breakout_enabled: bool = True
     pullback_enabled: bool = True
+    buy_no_min_entry_price: Decimal = Decimal("0.01")
     buy_no_max_entry_price: Decimal = Decimal("0.95")
     next_day_shift_threshold_c: int = 2
     next_day_shift_threshold_f: int = 3
@@ -129,8 +130,14 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
             raise ConfigurationError("max_quote_age_seconds must be greater than t1_seconds")
         if self.min_quote_lifetime_seconds > self.t1_seconds:
             raise ConfigurationError("min_quote_lifetime_seconds must be <= t1_seconds")
+        if not Decimal("0") < self.buy_no_min_entry_price < Decimal("1"):
+            raise ConfigurationError("buy_no_min_entry_price must be between 0 and 1")
         if not Decimal("0") < self.buy_no_max_entry_price < Decimal("1"):
             raise ConfigurationError("buy_no_max_entry_price must be between 0 and 1")
+        if self.buy_no_min_entry_price > self.buy_no_max_entry_price:
+            raise ConfigurationError(
+                "buy_no_min_entry_price must be less than or equal to buy_no_max_entry_price"
+            )
         if self.next_day_shift_threshold_c < 1:
             raise ConfigurationError("next_day_shift_threshold_c must be >= 1")
         if self.next_day_shift_threshold_f < 1:
@@ -224,6 +231,7 @@ def load_temperature_strategy_config(
             buy_no=settings.polymarket_temperature_buy_no,
             breakout_enabled=settings.polymarket_temperature_breakout_enabled,
             pullback_enabled=settings.polymarket_temperature_pullback_enabled,
+            buy_no_min_entry_price=settings.polymarket_temperature_buy_no_min_entry_price,
             buy_no_max_entry_price=settings.polymarket_temperature_buy_no_max_entry_price,
             next_day_shift_threshold_c=settings.polymarket_temperature_next_day_shift_threshold_c,
             next_day_shift_threshold_f=settings.polymarket_temperature_next_day_shift_threshold_f,

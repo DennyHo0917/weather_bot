@@ -75,6 +75,20 @@ def _entry_intent(token_id: str) -> ExecutionIntent:
     )
 
 
+def _buy_no_entry_intent(token_id: str, *, reason: str, size: str) -> ExecutionIntent:
+    return ExecutionIntent(
+        intent_id=f"{reason}:{token_id}:create",
+        action=ExecutionIntentAction.CREATE,
+        token_id=token_id,
+        side=Side.BUY,
+        candidate_id=f"cand-{reason}-{token_id}",
+        price=Decimal("0.24"),
+        size=Decimal(size),
+        reason=reason,
+        created_at=datetime.now(UTC),
+    )
+
+
 def _exit_intent(token_id: str) -> ExecutionIntent:
     return ExecutionIntent(
         intent_id=f"pos:{token_id}:exit",
@@ -154,6 +168,36 @@ def test_temperature_paper_execution_simulator_fills_entry_and_exit_at_top_of_bo
 
     assert exit_result.intent_results[0].filled is True
     assert exit_result.ledger.positions == {}
+
+
+def test_temperature_paper_execution_simulator_tracks_ordinary_and_breakout_position_components() -> None:
+    simulator = TemperaturePaperExecutionSimulator(fill_model=PaperFillModel.TOP_OF_BOOK)
+    now = datetime.now(UTC)
+
+    result = simulator.simulate(
+        intents=[
+            _buy_no_entry_intent(
+                "token-1",
+                reason="buy_no_same_day_band_entry",
+                size="20",
+            ),
+            _buy_no_entry_intent(
+                "token-1",
+                reason="buy_no_same_day_new_high_breakout_entry",
+                size="30",
+            ),
+        ],
+        buckets_by_token={"token-1": _bucket("token-1", best_bid="0.20", best_ask="0.24")},
+        fair_values_by_token={"token-1": _fair_value("token-1")},
+        distribution_id="dist-components",
+        now=now,
+    )
+
+    position = result.ledger.positions["token-1"]
+    assert position.open_size == Decimal("50")
+    assert position.ordinary_open_size == Decimal("20")
+    assert position.breakout_open_size == Decimal("30")
+    assert position.pullback_open_size == Decimal("0")
 
 
 def test_temperature_paper_execution_simulator_keeps_orders_resting_inside_spread() -> None:

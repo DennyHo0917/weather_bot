@@ -6,12 +6,13 @@ from decimal import Decimal
 from pydantic import Field
 
 from pm_path_arb.common.types import Side
+from pm_path_arb.temperature.entry_sources import entry_source_from_order
 from pm_path_arb.temperature.models.audit import ObservedPortfolioState, OrderJournalRecord
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.markets import TemperatureMarketEvent, build_tradable_bucket_map
 from pm_path_arb.temperature.models.orders import TemperatureOrder
 from pm_path_arb.temperature.models.positions import PositionThesis
-from pm_path_arb.temperature.types import PositionState, TemperatureOrderState
+from pm_path_arb.temperature.types import PositionState, TemperatureEntrySource, TemperatureOrderState
 
 
 class TemperatureExposureSnapshot(TemperatureBaseModel):
@@ -20,6 +21,12 @@ class TemperatureExposureSnapshot(TemperatureBaseModel):
     city_day_notionals: dict[str, Decimal] = Field(default_factory=dict)
     open_order_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
     open_position_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
+    ordinary_open_entry_order_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
+    breakout_open_entry_order_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
+    pullback_open_entry_order_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
+    ordinary_open_position_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
+    breakout_open_position_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
+    pullback_open_position_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
     global_notional_usd: Decimal = Decimal("0")
     open_order_reserved_collateral_usd: Decimal = Decimal("0")
     realized_pnl_usd: Decimal = Decimal("0")
@@ -29,6 +36,7 @@ class TemperatureExposureSnapshot(TemperatureBaseModel):
     active_bucket_count_by_event: dict[str, int] = Field(default_factory=dict)
     open_position_token_ids: set[str] = Field(default_factory=set)
     open_order_token_ids: set[str] = Field(default_factory=set)
+    open_exit_order_token_ids: set[str] = Field(default_factory=set)
 
     @staticmethod
     def city_day_key(city_key: str, target_date: date) -> str:
@@ -51,6 +59,36 @@ class TemperatureExposureSnapshot(TemperatureBaseModel):
 
     def active_size(self, token_id: str) -> Decimal:
         return self.open_order_size(token_id) + self.open_position_size(token_id)
+
+    def ordinary_open_entry_order_size(self, token_id: str) -> Decimal:
+        return self.ordinary_open_entry_order_sizes_by_token.get(token_id, Decimal("0"))
+
+    def breakout_open_entry_order_size(self, token_id: str) -> Decimal:
+        return self.breakout_open_entry_order_sizes_by_token.get(token_id, Decimal("0"))
+
+    def pullback_open_entry_order_size(self, token_id: str) -> Decimal:
+        return self.pullback_open_entry_order_sizes_by_token.get(token_id, Decimal("0"))
+
+    def ordinary_open_position_size(self, token_id: str) -> Decimal:
+        return self.ordinary_open_position_sizes_by_token.get(token_id, Decimal("0"))
+
+    def breakout_open_position_size(self, token_id: str) -> Decimal:
+        return self.breakout_open_position_sizes_by_token.get(token_id, Decimal("0"))
+
+    def pullback_open_position_size(self, token_id: str) -> Decimal:
+        return self.pullback_open_position_sizes_by_token.get(token_id, Decimal("0"))
+
+    def ordinary_active_entry_size(self, token_id: str) -> Decimal:
+        return self.ordinary_open_entry_order_size(token_id) + self.ordinary_open_position_size(token_id)
+
+    def breakout_active_entry_size(self, token_id: str) -> Decimal:
+        return self.breakout_open_entry_order_size(token_id) + self.breakout_open_position_size(token_id)
+
+    def pullback_active_entry_size(self, token_id: str) -> Decimal:
+        return self.pullback_open_entry_order_size(token_id) + self.pullback_open_position_size(token_id)
+
+    def has_pending_exit_order(self, token_id: str) -> bool:
+        return token_id in self.open_exit_order_token_ids
 
     def event_bucket_count(self, market_event_id: str) -> int:
         return self.active_bucket_count_by_event.get(market_event_id, 0)
@@ -75,6 +113,12 @@ class TemperatureExposureBuilder:
             snapshot.open_order_sizes_by_token[open_order.token_id] = (
                 snapshot.open_order_size(open_order.token_id) + open_order.open_size
             )
+            if open_order.side is Side.SELL:
+                snapshot.open_exit_order_token_ids.add(open_order.token_id)
+            else:
+                snapshot.ordinary_open_entry_order_sizes_by_token[open_order.token_id] = (
+                    snapshot.ordinary_open_entry_order_size(open_order.token_id) + open_order.open_size
+                )
 
         for token_id, observed_size in observed.position_sizes_by_token.items():
             if observed_size <= 0:
@@ -82,6 +126,9 @@ class TemperatureExposureBuilder:
             snapshot.open_position_token_ids.add(token_id)
             snapshot.open_position_sizes_by_token[token_id] = (
                 snapshot.open_position_size(token_id) + observed_size
+            )
+            snapshot.ordinary_open_position_sizes_by_token[token_id] = (
+                snapshot.ordinary_open_position_size(token_id) + observed_size
             )
 
         return snapshot
@@ -215,6 +262,7 @@ class TemperatureExposureBuilder:
                 event=event,
                 token_id=order.token_id,
                 size=order.open_size,
+                is_exit_order=True,
             )
             return
         self._accumulate_notional(
@@ -225,6 +273,7 @@ class TemperatureExposureBuilder:
             notional=order.price * order.open_size,
             count_as_open_order=True,
             size=order.open_size,
+            entry_source=entry_source_from_order(order),
         )
 
     def _accumulate_order_record(
@@ -242,8 +291,23 @@ class TemperatureExposureBuilder:
                 event=event,
                 token_id=record.token_id,
                 size=record.open_size,
+                is_exit_order=True,
             )
             return
+        synthetic_order = TemperatureOrder(
+            order_id=record.order_id,
+            token_id=record.token_id,
+            side=record.side,
+            status=TemperatureOrderState.RESTING,
+            candidate_id=record.candidate_id or (None if record.position_id is not None else f"record:{record.order_id}"),
+            position_id=record.position_id,
+            rationale=record.rationale,
+            price=record.price,
+            original_size=record.original_size,
+            open_size=record.open_size,
+            created_at=record.created_at,
+            updated_at=record.created_at,
+        )
         self._accumulate_notional(
             snapshot,
             active_tokens_by_event,
@@ -252,6 +316,7 @@ class TemperatureExposureBuilder:
             notional=record.price * record.open_size,
             count_as_open_order=True,
             size=record.open_size,
+            entry_source=entry_source_from_order(synthetic_order),
         )
 
     def _accumulate_position(
@@ -271,6 +336,12 @@ class TemperatureExposureBuilder:
             notional=mark_price * position.open_size,
             count_as_open_position=True,
             size=position.open_size,
+            ordinary_position_size=position.source_open_size(
+                TemperatureEntrySource.ORDINARY,
+                include_unclassified_in_ordinary=True,
+            ),
+            breakout_position_size=position.source_open_size(TemperatureEntrySource.BREAKOUT),
+            pullback_position_size=position.source_open_size(TemperatureEntrySource.PULLBACK),
         )
 
     @staticmethod
@@ -284,6 +355,10 @@ class TemperatureExposureBuilder:
         size: Decimal = Decimal("0"),
         count_as_open_order: bool = False,
         count_as_open_position: bool = False,
+        entry_source: TemperatureEntrySource | None = None,
+        ordinary_position_size: Decimal = Decimal("0"),
+        breakout_position_size: Decimal = Decimal("0"),
+        pullback_position_size: Decimal = Decimal("0"),
     ) -> None:
         city_day_key = snapshot.city_day_key(event.city_key, event.target_date)
         snapshot.bucket_notionals[token_id] = snapshot.bucket_notional(token_id) + notional
@@ -296,9 +371,31 @@ class TemperatureExposureBuilder:
             snapshot.open_order_reserved_collateral_usd += notional
             snapshot.open_order_token_ids.add(token_id)
             snapshot.open_order_sizes_by_token[token_id] = snapshot.open_order_size(token_id) + size
+            effective_entry_source = entry_source or TemperatureEntrySource.ORDINARY
+            if effective_entry_source is TemperatureEntrySource.ORDINARY:
+                snapshot.ordinary_open_entry_order_sizes_by_token[token_id] = (
+                    snapshot.ordinary_open_entry_order_size(token_id) + size
+                )
+            elif effective_entry_source is TemperatureEntrySource.BREAKOUT:
+                snapshot.breakout_open_entry_order_sizes_by_token[token_id] = (
+                    snapshot.breakout_open_entry_order_size(token_id) + size
+                )
+            elif effective_entry_source is TemperatureEntrySource.PULLBACK:
+                snapshot.pullback_open_entry_order_sizes_by_token[token_id] = (
+                    snapshot.pullback_open_entry_order_size(token_id) + size
+                )
         if count_as_open_position:
             snapshot.open_position_token_ids.add(token_id)
             snapshot.open_position_sizes_by_token[token_id] = snapshot.open_position_size(token_id) + size
+            snapshot.ordinary_open_position_sizes_by_token[token_id] = (
+                snapshot.ordinary_open_position_size(token_id) + ordinary_position_size
+            )
+            snapshot.breakout_open_position_sizes_by_token[token_id] = (
+                snapshot.breakout_open_position_size(token_id) + breakout_position_size
+            )
+            snapshot.pullback_open_position_sizes_by_token[token_id] = (
+                snapshot.pullback_open_position_size(token_id) + pullback_position_size
+            )
 
     @staticmethod
     def _register_open_order(
@@ -308,10 +405,13 @@ class TemperatureExposureBuilder:
         event: TemperatureMarketEvent,
         token_id: str,
         size: Decimal,
+        is_exit_order: bool = False,
     ) -> None:
         active_tokens_by_event.setdefault(event.market_event_id, set()).add(token_id)
         snapshot.open_order_token_ids.add(token_id)
         snapshot.open_order_sizes_by_token[token_id] = snapshot.open_order_size(token_id) + size
+        if is_exit_order:
+            snapshot.open_exit_order_token_ids.add(token_id)
 
 
 _TERMINAL_ORDER_STATES = {

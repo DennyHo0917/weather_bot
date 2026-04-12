@@ -293,7 +293,7 @@ def test_build_entry_intent_crosses_no_ask_for_buy_no_breakout() -> None:
 
     intent = planner.build_entry_intent(
         approved=approved,
-        execution=TemperatureExecutionConfig(buy_no=True),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.30")),
         now=datetime.now(UTC),
     )
 
@@ -302,7 +302,7 @@ def test_build_entry_intent_crosses_no_ask_for_buy_no_breakout() -> None:
     assert intent.price == Decimal("0.33")
     assert intent.side is Side.BUY
     assert intent.maker_only is False
-    assert intent.reason == "buy_no_same_day_breakout_entry"
+    assert intent.reason == "buy_no_same_day_new_high_breakout_entry"
 
 
 def test_build_entry_intent_uses_distinct_reason_for_next_day_buy_no() -> None:
@@ -311,7 +311,7 @@ def test_build_entry_intent_uses_distinct_reason_for_next_day_buy_no() -> None:
 
     intent = planner.build_entry_intent(
         approved=approved,
-        execution=TemperatureExecutionConfig(buy_no=True),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.30")),
         now=datetime.now(UTC),
     )
 
@@ -329,7 +329,7 @@ def test_build_entry_intent_uses_ordinary_reason_for_same_day_buy_no() -> None:
 
     intent = planner.build_entry_intent(
         approved=approved,
-        execution=TemperatureExecutionConfig(buy_no=True),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.30")),
         now=datetime.now(UTC),
     )
 
@@ -337,6 +337,20 @@ def test_build_entry_intent_uses_ordinary_reason_for_same_day_buy_no() -> None:
     assert intent.token_id == "no-token-15"
     assert intent.price == Decimal("0.32")
     assert intent.reason == "buy_no_same_day_band_entry"
+
+
+def test_build_entry_intent_holds_buy_no_below_entry_floor() -> None:
+    planner = TemperatureExecutionPlanner()
+    approved = _approved_same_day_buy_no_candidate()
+
+    intent = planner.build_entry_intent(
+        approved=approved,
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.60")),
+        now=datetime.now(UTC),
+    )
+
+    assert intent.action is ExecutionIntentAction.HOLD
+    assert intent.reason == "buy_no_entry_price_below_floor"
 
 
 def test_build_entry_intent_holds_when_event_is_locked_or_book_invalid() -> None:
@@ -435,7 +449,11 @@ def test_review_resting_entry_replaces_stale_next_day_buy_no_at_current_ask() ->
         order=order,
         bucket=_bucket(best_bid="0.20", best_ask="0.30"),
         fair_value=_fair_value(entry_target="0.28"),
-        execution=TemperatureExecutionConfig(buy_no=True, buy_no_max_entry_price=Decimal("0.95")),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            buy_no_min_entry_price=Decimal("0.30"),
+            buy_no_max_entry_price=Decimal("0.95"),
+        ),
         now=now,
     )
 
@@ -468,6 +486,32 @@ def test_review_resting_entry_cancels_stale_next_day_buy_no_above_entry_cap() ->
     assert intent.reason == "buy_no_entry_price_exceeded"
 
 
+def test_review_resting_entry_cancels_buy_no_below_entry_floor() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+    order = _resting_order(
+        created_at=now - timedelta(seconds=901),
+        price="0.62",
+        repricing_count=0,
+        rationale="buy_no_next_day_band_entry",
+    )
+
+    intent = planner.review_resting_entry(
+        order=order,
+        bucket=_bucket(best_bid="0.20", best_ask="0.30"),
+        fair_value=_fair_value(entry_target="0.28"),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            buy_no_min_entry_price=Decimal("0.60"),
+            buy_no_max_entry_price=Decimal("0.95"),
+        ),
+        now=now,
+    )
+
+    assert intent.action is ExecutionIntentAction.CANCEL
+    assert intent.reason == "buy_no_entry_price_below_floor"
+
+
 def test_review_resting_entry_still_replaces_breakout_buy_no() -> None:
     planner = TemperatureExecutionPlanner()
     now = datetime.now(UTC)
@@ -482,7 +526,7 @@ def test_review_resting_entry_still_replaces_breakout_buy_no() -> None:
         order=order,
         bucket=_bucket(best_bid="0.20", best_ask="0.30"),
         fair_value=_fair_value(entry_target="0.28"),
-        execution=TemperatureExecutionConfig(),
+        execution=TemperatureExecutionConfig(buy_no_min_entry_price=Decimal("0.30")),
         now=now,
     )
 

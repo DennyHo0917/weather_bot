@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from pydantic import Field
 
+from pm_path_arb.temperature.entry_sources import is_ordinary_entry_reason
 from pm_path_arb.temperature.config import (
     TemperatureAlphaConfig,
     TemperatureExecutionConfig,
@@ -42,6 +43,7 @@ from pm_path_arb.temperature.risk import (
     TemperatureExposureSnapshot,
     TemperatureKillSwitchState,
 )
+from pm_path_arb.temperature.types import ExecutionIntentAction
 
 
 class TemperaturePaperCycleInput(TemperatureBaseModel):
@@ -75,12 +77,6 @@ class TemperaturePaperBatchResult(TemperatureBaseModel):
     outputs: list[TemperaturePaperCycleOutput] = Field(default_factory=list)
     ledger: PaperExecutionLedger = Field(default_factory=PaperExecutionLedger)
     exposure: TemperatureExposureSnapshot
-
-
-_ORDINARY_BUY_NO_ENTRY_REASONS = {
-    "buy_no_same_day_band_entry",
-    "buy_no_next_day_band_entry",
-}
 
 
 class TemperaturePaperScheduler:
@@ -181,16 +177,29 @@ class TemperaturePaperScheduler:
                 approved.envelope.candidate.candidate_id: approved.envelope.candidate.side
                 for approved in cycle_result.risk_batch.approved
             }
+            maintenance_position_activity_tokens = {
+                intent.token_id
+                for intent in maintenance_result.execution_intents
+                if intent.position_id is not None
+                and (
+                    intent.order_id is not None
+                    or intent.action is ExecutionIntentAction.EXIT
+                )
+            }
             executable_entry_intents = (
                 [
                     intent
                     for intent in cycle_result.execution_intents
                     if approved_side_by_candidate_id.get(intent.candidate_id or "") == "buy_no"
                     and (
+                        not is_ordinary_entry_reason(intent.reason)
+                        or intent.token_id not in maintenance_position_activity_tokens
+                    )
+                    and (
                         not cycle_input.maintenance_only
                         or (
                             cycle_input.allow_ordinary_buy_no_entry_during_maintenance
-                            and intent.reason in _ORDINARY_BUY_NO_ENTRY_REASONS
+                            and is_ordinary_entry_reason(intent.reason)
                         )
                     )
                 ]

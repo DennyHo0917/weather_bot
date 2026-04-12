@@ -31,6 +31,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.execution.t1_seconds == 180
     assert config.execution.buy_yes is True
     assert config.execution.buy_no is False
+    assert config.execution.buy_no_min_entry_price == Decimal("0.60")
     assert config.execution.next_day_shift_threshold_c == 2
     assert config.execution.next_day_shift_threshold_f == 3
     assert config.execution.next_day_shift_confirmations == 2
@@ -132,6 +133,30 @@ def test_load_temperature_strategy_config_reads_next_day_shift_controls() -> Non
     assert config.execution.next_day_shift_threshold_f == 4
     assert config.execution.next_day_shift_confirmations == 3
     assert config.execution.next_day_shift_min_hours_before_target_day == 1
+
+
+def test_load_temperature_strategy_config_reads_buy_no_min_entry_price() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_buy_no_min_entry_price=Decimal("0.72"),
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.execution.buy_no_min_entry_price == Decimal("0.72")
+
+
+def test_load_temperature_strategy_config_rejects_buy_no_floor_above_ceiling() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_buy_no_min_entry_price=Decimal("0.96"),
+        polymarket_temperature_buy_no_max_entry_price=Decimal("0.95"),
+    )
+
+    with pytest.raises(ConfigurationError):
+        load_temperature_strategy_config(env_settings=settings)
 
 
 def test_load_temperature_strategy_config_validates_quorum() -> None:

@@ -58,6 +58,20 @@ _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_
 _SAME_DAY_PULLBACK_UPPER_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
 
 
+def _buy_no_top_of_book_is_within_entry_bounds(
+    *,
+    no_bucket: TemperatureBucketMarket,
+    execution: TemperatureExecutionConfig,
+) -> bool:
+    if no_bucket.best_ask is None:
+        return False
+    return (
+        no_bucket.best_ask > 0
+        and no_bucket.best_ask >= execution.buy_no_min_entry_price
+        and no_bucket.best_ask <= execution.buy_no_max_entry_price
+    )
+
+
 def _rank_scores(
     scores: list[ScoredTemperatureOpportunity],
 ) -> list[ScoredTemperatureOpportunity]:
@@ -580,7 +594,10 @@ def _build_pullback_high_no_candidates(
         ):
             continue
         no_bucket = bucket.as_no_bucket()
-        if no_bucket is None or no_bucket.best_ask is None:
+        if no_bucket is None or not _buy_no_top_of_book_is_within_entry_bounds(
+            no_bucket=no_bucket,
+            execution=execution,
+        ):
             continue
         breakout_entry_price = no_bucket.best_ask + no_bucket.tick_size
         profit_room = _BUY_NO_EXIT_PRICE - breakout_entry_price
@@ -706,9 +723,10 @@ def _build_predicted_no_band_candidates(
         ):
             continue
         no_bucket = bucket.as_no_bucket()
-        if no_bucket is None or no_bucket.best_ask is None:
-            continue
-        if no_bucket.best_ask <= 0 or no_bucket.best_ask > execution.buy_no_max_entry_price:
+        if no_bucket is None or not _buy_no_top_of_book_is_within_entry_bounds(
+            no_bucket=no_bucket,
+            execution=execution,
+        ):
             continue
 
         profit_room = _BUY_NO_EXIT_PRICE - no_bucket.best_ask
@@ -874,7 +892,10 @@ def _build_invalidated_no_fair_values(
         ):
             continue
         no_bucket = bucket.as_no_bucket()
-        if no_bucket is None or no_bucket.best_ask is None:
+        if no_bucket is None or not _buy_no_top_of_book_is_within_entry_bounds(
+            no_bucket=no_bucket,
+            execution=execution,
+        ):
             continue
         breakout_entry_price = no_bucket.best_ask + no_bucket.tick_size
         profit_room = _BUY_NO_EXIT_PRICE - breakout_entry_price

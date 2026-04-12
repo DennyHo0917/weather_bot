@@ -249,7 +249,10 @@ class TemperatureLiveExecutionExecutor:
         if previous_order is not None:
             planned = OrderLifecycleUpdate(
                 order=planned.order.model_copy(
-                    update={"repricing_count": previous_order.repricing_count + 1}
+                    update={
+                        "repricing_count": previous_order.repricing_count + 1,
+                        "entry_source": previous_order.entry_source or planned.order.entry_source,
+                    }
                 ),
                 transitions=planned.transitions,
             )

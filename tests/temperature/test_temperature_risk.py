@@ -241,6 +241,8 @@ def test_temperature_exposure_builder_does_not_double_count_sell_exit_orders() -
     assert exposure.global_notional_usd == Decimal("9.30")
     assert exposure.open_order_reserved_collateral_usd == Decimal("0")
     assert exposure.open_order_size("token-2") == Decimal("15")
+    assert exposure.has_pending_exit_order("token-2") is True
+    assert exposure.ordinary_open_position_size("token-2") == Decimal("15")
 
 
 def test_temperature_risk_policy_uses_configured_order_shares() -> None:
@@ -642,7 +644,7 @@ def test_temperature_risk_policy_accepts_same_day_ordinary_buy_no_without_offici
         candidates=[envelope],
         exposure=TemperatureExposureSnapshot(),
         risk=TemperatureRiskConfig(order_shares=Decimal("10")),
-        execution=TemperatureExecutionConfig(buy_no=True),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.20")),
         forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
         forecast_snapshot=_snapshot_with_provider_alignment("station_name_aligned"),
         kill_switch=TemperatureKillSwitchState(),
@@ -651,6 +653,48 @@ def test_temperature_risk_policy_accepts_same_day_ordinary_buy_no_without_offici
 
     assert len(result.approved) == 1
     assert result.rejected == []
+
+
+def test_temperature_risk_policy_rejects_buy_no_below_configured_floor() -> None:
+    event = _event().model_copy(update={"target_date": date(2026, 4, 2)})
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-same-day-buy-no-floor",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=Decimal("0.22"),
+            edge=Decimal("0.78"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="same_day_prediction_outside_range_no",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "1", "0.06", "0.22"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.22"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.60")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot_with_provider_alignment("station_name_aligned"),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 2, 12, tzinfo=UTC),
+    )
+
+    assert result.approved == []
+    assert result.rejected[0].reason == "buy_no_entry_price_below_floor"
 
 
 def test_temperature_risk_policy_rejects_same_day_breakout_buy_no_without_official_observation() -> None:
@@ -920,6 +964,7 @@ def test_temperature_risk_policy_rejects_next_day_buy_no_after_reaching_order_sh
         exposure=TemperatureExposureSnapshot(
             open_position_token_ids={"no-token-next-day"},
             open_position_sizes_by_token={"no-token-next-day": Decimal("10")},
+            ordinary_open_position_sizes_by_token={"no-token-next-day": Decimal("10")},
         ),
         risk=TemperatureRiskConfig(order_shares=Decimal("10")),
         execution=TemperatureExecutionConfig(),
@@ -931,6 +976,132 @@ def test_temperature_risk_policy_rejects_next_day_buy_no_after_reaching_order_sh
 
     assert result.approved == []
     assert result.rejected[0].reason == "buy_no_size_limit_reached"
+
+
+def test_temperature_risk_policy_sizes_ordinary_buy_no_against_ordinary_inventory_only() -> None:
+    event = _event()
+    bucket = event.buckets[0].model_copy(update={"token_id": "no-token-ordinary"})
+    fair_value = BucketFairValue(
+        pricing_id="pricing-no-token-ordinary",
+        token_id="no-token-ordinary",
+        bucket_probability=Decimal("1"),
+        fair_value=Decimal("1"),
+        entry_price_target=Decimal("0.80"),
+        exit_price_target=Decimal("0.99"),
+        ev_net_entry=Decimal("0.19"),
+        ev_net_exit=Decimal("1"),
+        explanation=PricingExplanation(
+            provider_ids=[],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0"),
+            stale_penalty=Decimal("0"),
+            entry_price_assumption=Decimal("0.80"),
+            exit_price_assumption=Decimal("0.99"),
+        ),
+    )
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-ordinary-top-up",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id="no-token-ordinary",
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=Decimal("0.80"),
+            edge=Decimal("0.20"),
+            ev_net=Decimal("0.19"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="same_day_prediction_outside_range_no",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.80"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(
+            open_position_token_ids={"no-token-ordinary"},
+            open_position_sizes_by_token={"no-token-ordinary": Decimal("60")},
+            ordinary_open_position_sizes_by_token={"no-token-ordinary": Decimal("20")},
+            breakout_open_position_sizes_by_token={"no-token-ordinary": Decimal("40")},
+        ),
+        risk=TemperatureRiskConfig(order_shares=Decimal("50")),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert len(result.approved) == 1
+    assert result.approved[0].decision.proposed_size == Decimal("30.000000")
+
+
+def test_temperature_risk_policy_blocks_ordinary_buy_no_while_exit_is_pending() -> None:
+    event = _event()
+    bucket = event.buckets[0].model_copy(update={"token_id": "no-token-exit-pending"})
+    fair_value = BucketFairValue(
+        pricing_id="pricing-no-token-exit-pending",
+        token_id="no-token-exit-pending",
+        bucket_probability=Decimal("1"),
+        fair_value=Decimal("1"),
+        entry_price_target=Decimal("0.80"),
+        exit_price_target=Decimal("0.99"),
+        ev_net_entry=Decimal("0.19"),
+        ev_net_exit=Decimal("1"),
+        explanation=PricingExplanation(
+            provider_ids=[],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0"),
+            stale_penalty=Decimal("0"),
+            entry_price_assumption=Decimal("0.80"),
+            exit_price_assumption=Decimal("0.99"),
+        ),
+    )
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-ordinary-exit-pending",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id="no-token-exit-pending",
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=Decimal("0.80"),
+            edge=Decimal("0.20"),
+            ev_net=Decimal("0.19"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="same_day_prediction_outside_range_no",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.80"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(
+            open_position_token_ids={"no-token-exit-pending"},
+            open_position_sizes_by_token={"no-token-exit-pending": Decimal("20")},
+            ordinary_open_position_sizes_by_token={"no-token-exit-pending": Decimal("20")},
+            open_exit_order_token_ids={"no-token-exit-pending"},
+        ),
+        risk=TemperatureRiskConfig(order_shares=Decimal("50")),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert result.approved == []
+    assert result.rejected[0].reason == "buy_no_exit_pending"
 
 
 def test_temperature_risk_policy_sizes_same_day_breakout_buy_no_at_configured_breakout_size() -> None:
@@ -1020,6 +1191,7 @@ def test_temperature_risk_policy_sizes_same_day_breakout_buy_no_at_configured_br
         exposure=TemperatureExposureSnapshot(
             open_position_token_ids={"no-token-breakout"},
             open_position_sizes_by_token={"no-token-breakout": Decimal("10")},
+            ordinary_open_position_sizes_by_token={"no-token-breakout": Decimal("10")},
         ),
         risk=TemperatureRiskConfig(
             order_shares=Decimal("10"),
@@ -1045,6 +1217,7 @@ def test_temperature_risk_policy_sizes_same_day_breakout_buy_no_at_configured_br
         exposure=TemperatureExposureSnapshot(
             open_position_token_ids={"no-token-breakout"},
             open_position_sizes_by_token={"no-token-breakout": Decimal("20")},
+            breakout_open_position_sizes_by_token={"no-token-breakout": Decimal("20")},
         ),
         risk=TemperatureRiskConfig(
             order_shares=Decimal("10"),
@@ -1063,7 +1236,7 @@ def test_temperature_risk_policy_sizes_same_day_breakout_buy_no_at_configured_br
     )
 
     assert len(larger_inventory.approved) == 1
-    assert larger_inventory.approved[0].decision.proposed_size == Decimal("23.000000")
+    assert larger_inventory.approved[0].decision.proposed_size == Decimal("3.000000")
 
 
 def test_temperature_risk_policy_rejects_same_day_breakout_buy_no_without_breakout_size() -> None:

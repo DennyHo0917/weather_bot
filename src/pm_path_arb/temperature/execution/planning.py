@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.config import TemperatureExecutionConfig
+from pm_path_arb.temperature.entry_sources import entry_source_from_order
 from pm_path_arb.temperature.models.decisions import ExecutionIntent
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket
 from pm_path_arb.temperature.models.orders import TemperatureOrder
@@ -14,7 +15,8 @@ from pm_path_arb.temperature.risk.limits import RiskApprovedCandidate
 from pm_path_arb.temperature.types import ExecutionIntentAction, PositionState, TemperatureOrderState
 
 _BUY_NO_SAME_DAY_BAND_REASON = "buy_no_same_day_band_entry"
-_BUY_NO_SAME_DAY_BREAKOUT_REASON = "buy_no_same_day_breakout_entry"
+_BUY_NO_SAME_DAY_NEW_HIGH_BREAKOUT_REASON = "buy_no_same_day_new_high_breakout_entry"
+_BUY_NO_SAME_DAY_PULLBACK_BREAKOUT_REASON = "buy_no_same_day_pullback_breakout_entry"
 _BUY_NO_NEXT_DAY_BAND_REASON = "buy_no_next_day_band_entry"
 _EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
 _EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
@@ -53,6 +55,18 @@ def _is_next_day_buy_no_order(order: TemperatureOrder) -> bool:
         and order.position_id is None
         and order.rationale == _BUY_NO_NEXT_DAY_BAND_REASON
     )
+
+
+def _is_buy_no_entry_order(order: TemperatureOrder) -> bool:
+    return order.side is Side.BUY and order.position_id is None and entry_source_from_order(order) is not None
+
+
+def _buy_no_book_below_floor(
+    *,
+    bucket: TemperatureBucketMarket,
+    execution: TemperatureExecutionConfig,
+) -> bool:
+    return bucket.best_ask is None or bucket.best_ask < execution.buy_no_min_entry_price
 
 
 def _meets_passive_exit_inventory_threshold(
@@ -142,6 +156,15 @@ class TemperatureExecutionPlanner:
             )
 
         if candidate.side == "buy_no":
+            if _buy_no_book_below_floor(bucket=bucket, execution=execution):
+                return ExecutionIntent(
+                    intent_id=f"{candidate.candidate_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=candidate.token_id,
+                    candidate_id=candidate.candidate_id,
+                    reason="buy_no_entry_price_below_floor",
+                    created_at=now,
+                )
             is_breakout_buy_no = candidate.decision_reason in _BREAKOUT_BUY_NO_DECISION_REASONS
             entry_quote = (
                 None
@@ -157,8 +180,10 @@ class TemperatureExecutionPlanner:
                 intent_reason = _BUY_NO_SAME_DAY_BAND_REASON
             elif candidate.decision_reason in _NEXT_DAY_ORDINARY_BUY_NO_DECISION_REASONS:
                 intent_reason = _BUY_NO_NEXT_DAY_BAND_REASON
+            elif candidate.decision_reason == "official_first_pullback_invalidated_higher_bucket":
+                intent_reason = _BUY_NO_SAME_DAY_PULLBACK_BREAKOUT_REASON
             else:
-                intent_reason = _BUY_NO_SAME_DAY_BREAKOUT_REASON
+                intent_reason = _BUY_NO_SAME_DAY_NEW_HIGH_BREAKOUT_REASON
             if entry_quote is None or entry_quote <= 0 or entry_quote >= 1:
                 return ExecutionIntent(
                     intent_id=f"{candidate.candidate_id}:hold",
@@ -371,6 +396,17 @@ class TemperatureExecutionPlanner:
                 reason="invalid_book",
                 created_at=now,
             )
+        if _is_buy_no_entry_order(order) and _buy_no_book_below_floor(bucket=bucket, execution=execution):
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:cancel",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="buy_no_entry_price_below_floor",
+                created_at=now,
+            )
 
         order_age = now - order.created_at
         if _is_next_day_buy_no_order(order):
@@ -407,6 +443,17 @@ class TemperatureExecutionPlanner:
                     candidate_id=order.candidate_id,
                     position_id=order.position_id,
                     reason="non_tradable_no_entry_price",
+                    created_at=now,
+                )
+            if refresh_quote < execution.buy_no_min_entry_price:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    candidate_id=order.candidate_id,
+                    position_id=order.position_id,
+                    reason="buy_no_entry_price_below_floor",
                     created_at=now,
                 )
             if refresh_quote > execution.buy_no_max_entry_price:

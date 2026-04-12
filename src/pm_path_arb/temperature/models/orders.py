@@ -8,7 +8,7 @@ from pydantic import model_validator
 
 from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
-from pm_path_arb.temperature.types import TemperatureOrderState
+from pm_path_arb.temperature.types import TemperatureEntrySource, TemperatureOrderState
 
 
 class TemperatureOrder(TemperatureBaseModel):
@@ -21,6 +21,7 @@ class TemperatureOrder(TemperatureBaseModel):
     position_id: str | None = None
     pricing_id: str | None = None
     rationale: str | None = None
+    entry_source: TemperatureEntrySource | None = None
     price: Decimal
     original_size: Decimal
     open_size: Decimal

@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from pydantic import Field
 
+from pm_path_arb.temperature.entry_sources import entry_source_from_intent_reason
 from pm_path_arb.common.errors import IllegalStateTransitionError
 from pm_path_arb.state_machines.temperature_sm import PositionStateMachine, TemperatureOrderStateMachine
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
@@ -13,7 +14,55 @@ from pm_path_arb.temperature.models.decisions import ExecutionIntent
 from pm_path_arb.temperature.models.orders import TemperatureOrder
 from pm_path_arb.temperature.models.positions import PositionThesis
 from pm_path_arb.temperature.models.pricing import BucketFairValue
-from pm_path_arb.temperature.types import ExecutionIntentAction, PositionState, TemperatureOrderState
+from pm_path_arb.temperature.types import (
+    ExecutionIntentAction,
+    PositionState,
+    TemperatureEntrySource,
+    TemperatureOrderState,
+)
+
+
+def _position_component_field(source: TemperatureEntrySource) -> str:
+    if source is TemperatureEntrySource.ORDINARY:
+        return "ordinary_open_size"
+    if source is TemperatureEntrySource.BREAKOUT:
+        return "breakout_open_size"
+    if source is TemperatureEntrySource.PULLBACK:
+        return "pullback_open_size"
+    raise ValueError(f"unsupported entry source {source}")
+
+
+def _apply_entry_source_fill(
+    position: PositionThesis,
+    *,
+    source: TemperatureEntrySource | None,
+    fill_size: Decimal,
+) -> dict[str, Decimal]:
+    if source is None:
+        return {}
+    field_name = _position_component_field(source)
+    return {
+        field_name: getattr(position, field_name) + fill_size,
+    }
+
+
+def _scale_position_sources(
+    position: PositionThesis,
+    *,
+    new_open_size: Decimal,
+) -> dict[str, Decimal]:
+    if position.open_size <= 0 or new_open_size <= 0:
+        return {
+            "ordinary_open_size": Decimal("0"),
+            "breakout_open_size": Decimal("0"),
+            "pullback_open_size": Decimal("0"),
+        }
+    ratio = new_open_size / position.open_size
+    return {
+        "ordinary_open_size": position.ordinary_open_size * ratio,
+        "breakout_open_size": position.breakout_open_size * ratio,
+        "pullback_open_size": position.pullback_open_size * ratio,
+    }
 
 
 class OrderLifecycleUpdate(TemperatureBaseModel):
@@ -58,6 +107,7 @@ class TemperatureOrderLifecycleService:
             position_id=intent.position_id,
             pricing_id=pricing_id,
             rationale=intent.reason,
+            entry_source=entry_source_from_intent_reason(intent.reason),
             price=intent.price,
             original_size=intent.size,
             open_size=intent.size,
@@ -208,6 +258,24 @@ class TemperaturePositionLifecycleService:
                 entry_price=fill_price,
                 current_price=fill_price,
                 open_size=fill_size,
+                **_apply_entry_source_fill(
+                    PositionThesis(
+                        position_id=f"pos:{order.token_id}",
+                        token_id=order.token_id,
+                        status=PositionState.NONE,
+                        entry_fair_value=fair_value.fair_value,
+                        latest_fair_value=fair_value.fair_value,
+                        entry_distribution_id=distribution_id,
+                        latest_distribution_id=distribution_id,
+                        entry_price=fill_price,
+                        current_price=fill_price,
+                        open_size=fill_size,
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                    source=order.entry_source,
+                    fill_size=fill_size,
+                ),
                 created_at=now,
                 updated_at=now,
             )
@@ -238,6 +306,7 @@ class TemperaturePositionLifecycleService:
                 "latest_distribution_id": distribution_id,
                 "current_price": fill_price,
                 "open_size": new_open_size,
+                **_apply_entry_source_fill(position, source=order.entry_source, fill_size=fill_size),
                 "updated_at": now,
             }
         )
@@ -284,6 +353,7 @@ class TemperaturePositionLifecycleService:
                 "latest_distribution_id": distribution_id,
                 "current_price": fill_price,
                 "open_size": remaining_size,
+                **_scale_position_sources(working, new_open_size=remaining_size),
                 "updated_at": now,
             }
         )

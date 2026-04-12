@@ -163,7 +163,12 @@ class TemperaturePaperExecutionSimulator:
         )
         if existing is not None:
             planned = OrderLifecycleUpdate(
-                order=planned.order.model_copy(update={"repricing_count": existing.repricing_count + 1}),
+                order=planned.order.model_copy(
+                    update={
+                        "repricing_count": existing.repricing_count + 1,
+                        "entry_source": existing.entry_source or planned.order.entry_source,
+                    }
+                ),
                 transitions=planned.transitions,
             )
         submitting = self._order_lifecycle.begin_submission(planned.order)

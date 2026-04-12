@@ -142,6 +142,7 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_buy_no: bool = False
     polymarket_temperature_breakout_enabled: bool = True
     polymarket_temperature_pullback_enabled: bool = True
+    polymarket_temperature_buy_no_min_entry_price: Decimal = Decimal("0.60")
     polymarket_temperature_buy_no_max_entry_price: Decimal = Decimal("0.95")
     polymarket_temperature_next_day_shift_threshold_c: int = 2
     polymarket_temperature_next_day_shift_threshold_f: int = 3

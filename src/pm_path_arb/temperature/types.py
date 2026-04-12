@@ -98,6 +98,12 @@ class TemperatureOrderState(str, Enum):
     ERROR_PENDING_RECONCILE = "error_pending_reconcile"
 
 
+class TemperatureEntrySource(str, Enum):
+    ORDINARY = "ordinary"
+    BREAKOUT = "breakout"
+    PULLBACK = "pullback"
+
+
 class PositionState(str, Enum):
     NONE = "none"
     OPENING = "opening"

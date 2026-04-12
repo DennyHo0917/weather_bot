@@ -2523,6 +2523,114 @@ def test_temperature_entry_cycle_respects_configured_buy_no_max_entry_price() ->
     assert result.planned_candidates == []
 
 
+def test_temperature_entry_cycle_respects_configured_buy_no_min_entry_price() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-next-day-no-floor",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 3),
+        event_id="evt-next-day-no-floor",
+        event_slug="evt-next-day-no-floor",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="EGLC",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-12-floor",
+                token_id="yes-token-12-floor",
+                yes_token_id="yes-token-12-floor",
+                no_token_id="no-token-12-floor",
+                condition_id="condition-12-floor",
+                raw_label="12C",
+                bucket_label="12C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("12"),
+                upper_bound_c=Decimal("12"),
+                best_bid=Decimal("0.40"),
+                best_ask=Decimal("0.41"),
+                no_best_bid=Decimal("0.58"),
+                no_best_ask=Decimal("0.59"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-next-day-no-floor",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        probabilities_by_temp_c={16: Decimal("1.0")},
+        support_min_c=16,
+        support_max_c=16,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-next-day-no-floor",
+        city_key="london",
+        target_date=date(2026, 4, 3),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-next-day-no-floor",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("16"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-next-day-no-floor",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
+            target_date=date(2026, 4, 3),
+            fetched_at=now,
+            predicted_high_c=Decimal("16"),
+            predicted_high_ref=Decimal("16"),
+            reference_unit="C",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            buy_no_min_entry_price=Decimal("0.60"),
+            buy_no_max_entry_price=Decimal("0.94"),
+        ),
+        risk=TemperatureRiskConfig(
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert result.planned_candidates == []
+
+
 def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates_for_fahrenheit_market() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
