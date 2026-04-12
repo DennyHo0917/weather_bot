@@ -36,6 +36,48 @@ def _new_york_city() -> TemperatureCityProfile:
     )
 
 
+def _cape_town_city() -> TemperatureCityProfile:
+    return TemperatureCityProfile(
+        city_key="cape town",
+        requested_name="Cape Town",
+        display_name="Cape Town",
+        timezone="Africa/Johannesburg",
+        latitude=-33.9258,
+        longitude=18.4232,
+        country_code="ZA",
+        country="South Africa",
+        admin1="Western Cape",
+    )
+
+
+def _lagos_city() -> TemperatureCityProfile:
+    return TemperatureCityProfile(
+        city_key="lagos",
+        requested_name="Lagos",
+        display_name="Lagos",
+        timezone="Africa/Lagos",
+        latitude=6.4541,
+        longitude=3.3947,
+        country_code="NG",
+        country="Nigeria",
+        admin1="Lagos",
+    )
+
+
+def _jeddah_city() -> TemperatureCityProfile:
+    return TemperatureCityProfile(
+        city_key="jeddah",
+        requested_name="Jeddah",
+        display_name="Jeddah",
+        timezone="Asia/Riyadh",
+        latitude=21.4901,
+        longitude=39.1862,
+        country_code="SA",
+        country="Saudi Arabia",
+        admin1="Mecca Region",
+    )
+
+
 def test_resolution_parser_extracts_coordinates_from_source_url() -> None:
     parser = TemperatureResolutionContractParser()
 
@@ -245,6 +287,69 @@ def test_alignment_service_uses_station_registry_for_station_name() -> None:
     assert resolution.longitude == -73.969
     assert resolution.contract_alignment_mode == "station_name_aligned"
     assert resolution.metadata["alignment_source"] == "station_registry_name"
+
+
+def test_alignment_service_uses_station_registry_for_cape_town_station_code() -> None:
+    service = TemperatureForecastAlignmentService(
+        geocoder=_FailingGeocoder(),
+    )
+
+    resolution = service.resolve(
+        city=_cape_town_city(),
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Africa/Johannesburg",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="FACT",
+        ),
+    )
+
+    assert resolution.latitude == -33.9648
+    assert resolution.longitude == 18.6017
+    assert resolution.contract_alignment_mode == "station_id_aligned"
+    assert resolution.metadata["alignment_source"] == "station_registry_id"
+
+
+def test_alignment_service_uses_station_registry_for_lagos_station_name() -> None:
+    service = TemperatureForecastAlignmentService(
+        geocoder=_FailingGeocoder(),
+    )
+
+    resolution = service.resolve(
+        city=_lagos_city(),
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Africa/Lagos",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_name="Murtala Muhammed International Airport",
+        ),
+    )
+
+    assert resolution.latitude == 6.5774
+    assert resolution.longitude == 3.3212
+    assert resolution.contract_alignment_mode == "station_name_aligned"
+    assert resolution.metadata["alignment_source"] == "station_registry_name"
+
+
+def test_alignment_service_uses_station_registry_for_jeddah_airport_code() -> None:
+    service = TemperatureForecastAlignmentService(
+        geocoder=_FailingGeocoder(),
+    )
+
+    resolution = service.resolve(
+        city=_jeddah_city(),
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Asia/Riyadh",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="JED",
+        ),
+    )
+
+    assert resolution.latitude == 21.6702
+    assert resolution.longitude == 39.1525
+    assert resolution.contract_alignment_mode == "station_id_aligned"
+    assert resolution.metadata["alignment_source"] == "station_registry_id"
 
 
 def test_alignment_service_falls_back_when_station_name_cannot_be_matched() -> None:

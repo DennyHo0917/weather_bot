@@ -8,6 +8,7 @@ from pm_path_arb.temperature.catalog import (
     TemperatureMarketCatalogService,
     TemperatureMarketEligibilityService,
 )
+from pm_path_arb.temperature.catalog.discovery import _supplemental_global_temperature_city_queries
 from pm_path_arb.temperature.models.common import ResolutionSource
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.types import TemperatureBucketShape, TemperatureMarketState, TemperatureMetric
@@ -492,3 +493,9 @@ def test_temperature_market_catalog_service_supplements_global_search_with_suppo
 
     assert {payload["id"] for payload in payloads} == {"event-austin"}
     assert "Austin" in search_source.queries
+
+
+def test_supplemental_global_temperature_city_queries_include_new_cities() -> None:
+    queries = set(_supplemental_global_temperature_city_queries())
+
+    assert {"Cape Town", "Lagos", "Jeddah"} <= queries

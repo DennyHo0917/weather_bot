@@ -156,6 +156,9 @@ def test_wunderground_same_day_observation_mode_matches_discovered_city_key_spel
         "helsinki": "observation_timeseries",
         "sao paulo": "hourly_history",
         "jakarta": "observation_timeseries",
+        "Cape Town": "hourly_history",
+        "Lagos": "hourly_history",
+        "Jeddah": "hourly_history",
     }
 
     for city_key, expected_mode in expected_by_city_key.items():
@@ -177,6 +180,7 @@ def test_wunderground_same_day_observation_mode_map_uses_normalized_keys() -> No
         "beijing",
         "buenos aires",
         "busan",
+        "cape town",
         "chengdu",
         "chicago",
         "chongqing",
@@ -185,7 +189,9 @@ def test_wunderground_same_day_observation_mode_map_uses_normalized_keys() -> No
         "helsinki",
         "houston",
         "jakarta",
+        "jeddah",
         "kuala lumpur",
+        "lagos",
         "los angeles",
         "london",
         "lucknow",
