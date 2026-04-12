@@ -610,6 +610,93 @@ def test_temperature_risk_policy_accepts_same_day_with_official_observation() ->
     assert len(result.approved) == 1
 
 
+def test_temperature_risk_policy_accepts_same_day_ordinary_buy_no_without_official_observation() -> None:
+    event = _event().model_copy(update={"target_date": date(2026, 4, 2)})
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-same-day-buy-no",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=Decimal("0.22"),
+            edge=Decimal("0.78"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="same_day_prediction_outside_range_no",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "1", "0.06", "0.22"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.22"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot_with_provider_alignment("station_name_aligned"),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 2, 12, tzinfo=UTC),
+    )
+
+    assert len(result.approved) == 1
+    assert result.rejected == []
+
+
+def test_temperature_risk_policy_rejects_same_day_breakout_buy_no_without_official_observation() -> None:
+    event = _event().model_copy(update={"target_date": date(2026, 4, 2)})
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-same-day-breakout-no-obs",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=Decimal("0.90"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.09"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="official_new_high_invalidated_lower_exact_bucket",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "1", "0.09", "0.90"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.90"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            breakout_order_shares=Decimal("15"),
+        ),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot_with_provider_alignment("station_name_aligned"),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 2, 12, tzinfo=UTC),
+    )
+
+    assert result.approved == []
+    assert result.rejected[0].reason == "official_observation_unavailable"
+
+
 def test_temperature_risk_policy_rejects_on_event_churn_limit() -> None:
     event = _event()
     bucket = event.buckets[0]

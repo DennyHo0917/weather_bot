@@ -98,6 +98,12 @@ def _is_pullback_breakout_no_candidate(candidate: TradeCandidate) -> bool:
     return candidate.side == "buy_no" and candidate.decision_reason == _PULLBACK_BREAKOUT_NO_REASON
 
 
+def _requires_same_day_official_observation(candidate: TradeCandidate) -> bool:
+    if candidate.side != "buy_no":
+        return True
+    return _is_same_day_breakout_no_candidate(candidate)
+
+
 def _buy_no_size_limit(
     *,
     candidate: TradeCandidate,
@@ -290,21 +296,27 @@ class TemperatureRiskPolicyService:
         if remaining_candidates and _is_same_local_day(event=remaining_candidates[0].event, now=now):
             observation = forecast_snapshot.official_observation
             if observation is None or observation.status != "success":
+                observation_optional: list[CandidateEnvelope] = []
                 for envelope in remaining_candidates:
-                    batch.rejected.append(
-                        RiskDecision(
-                            candidate_id=envelope.candidate.candidate_id,
-                            token_id=envelope.candidate.token_id,
-                            approved=False,
-                            reason="official_observation_unavailable",
-                            details=(
-                                "same-day temperature markets require a successful official "
-                                "resolution-source observation snapshot"
-                            ),
-                            decided_at=now,
+                    if _requires_same_day_official_observation(envelope.candidate):
+                        batch.rejected.append(
+                            RiskDecision(
+                                candidate_id=envelope.candidate.candidate_id,
+                                token_id=envelope.candidate.token_id,
+                                approved=False,
+                                reason="official_observation_unavailable",
+                                details=(
+                                    "candidate depends on a successful official "
+                                    "resolution-source observation snapshot"
+                                ),
+                                decided_at=now,
+                            )
                         )
-                )
-                return batch
+                        continue
+                    observation_optional.append(envelope)
+                remaining_candidates = observation_optional
+                if not remaining_candidates:
+                    return batch
 
         for envelope in remaining_candidates:
             decision = self._evaluate_one(
