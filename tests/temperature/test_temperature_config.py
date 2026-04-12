@@ -12,9 +12,24 @@ from pm_path_arb.temperature.types import TemperatureRuntimeMode
 def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="Shanghai, London, Shanghai",
+        polymarket_temperature_global_top_k_buckets=20,
+        polymarket_temperature_max_days_ahead=0,
+        polymarket_temperature_local_start_time="07:00",
+        polymarket_temperature_forecast_providers="open_meteo,noaa_gfs,icon",
+        polymarket_temperature_forecast_min_quorum=3,
+        polymarket_temperature_alpha_enabled=False,
+        polymarket_temperature_alpha_min_feature_coverage=Decimal("0.80"),
+        polymarket_temperature_entry_ev_threshold=Decimal("0.04"),
+        polymarket_temperature_t1_seconds=180,
         polymarket_temperature_mode="paper",
         polymarket_temperature_buy_yes=True,
         polymarket_temperature_buy_no=False,
+        polymarket_temperature_buy_no_min_entry_price=Decimal("0.60"),
+        polymarket_temperature_next_day_shift_threshold_c=2,
+        polymarket_temperature_next_day_shift_threshold_f=3,
+        polymarket_temperature_next_day_shift_confirmations=2,
+        polymarket_temperature_next_day_shift_min_hours_before_target_day=2,
+        polymarket_temperature_max_global_notional_usd=Decimal("120"),
     )
 
     config = load_temperature_strategy_config(env_settings=settings)
