@@ -52,6 +52,36 @@ def test_temperature_live_portfolio_observer_filters_and_aggregates_positions() 
     assert observed.position_sizes_by_token == {"token-1": Decimal("3")}
 
 
+def test_temperature_live_portfolio_observer_derives_remaining_open_size_from_matched_amount() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    observer = TemperatureLivePortfolioObserver()
+    snapshot = LivePortfolioSnapshot(
+        funder_address="0xabc",
+        api_credentials_loaded=True,
+        current_positions=[],
+        closed_positions=[],
+        recent_activity=[],
+        open_orders=[
+            {
+                "id": "exchange-1",
+                "asset_id": "token-1",
+                "original_size": "50",
+                "size_matched": "12.5",
+                "price": "0.94",
+                "side": "BUY",
+            }
+        ],
+        generated_at=now,
+    )
+
+    observed = observer.observe(
+        snapshot=snapshot,
+        tracked_token_ids={"token-1"},
+    )
+
+    assert observed.open_orders[0].open_size == Decimal("37.5")
+
+
 def test_temperature_live_reconciliation_restores_ambiguous_order_from_observed_open_order(
     tmp_path,
 ) -> None:
@@ -276,6 +306,67 @@ def test_temperature_live_reconciliation_backfills_resting_order_partial_fill_fr
     assert fill_records[0].order_id == "exchange-1"
     assert fill_records[0].size == Decimal("10")
     assert fill_records[0].remaining_order_size == Decimal("5")
+
+
+def test_temperature_live_reconciliation_backfills_partial_fill_from_matched_open_order_fields(
+    tmp_path,
+) -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    journal_store = FileExecutionJournalStore(tmp_path / "execution")
+    service = TemperatureLivePortfolioReconciliationService(
+        portfolio_service=_FakePortfolioService(
+            LivePortfolioSnapshot(
+                funder_address="0xabc",
+                api_credentials_loaded=True,
+                current_positions=[LivePositionSnapshot(asset="token-1", size=Decimal("12.5"))],
+                closed_positions=[],
+                recent_activity=[],
+                open_orders=[
+                    {
+                        "id": "exchange-1",
+                        "asset_id": "token-1",
+                        "side": "BUY",
+                        "price": "0.94",
+                        "original_size": "50",
+                        "size_matched": "12.5",
+                    }
+                ],
+                generated_at=now,
+            )
+        ),
+        execution_journal_store=journal_store,
+    )
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "exchange-1": TemperatureOrder(
+                order_id="exchange-1",
+                token_id="token-1",
+                side=Side.BUY,
+                status=TemperatureOrderState.RESTING,
+                candidate_id="cand-1",
+                price=Decimal("0.94"),
+                original_size=Decimal("50"),
+                open_size=Decimal("50"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+
+    result = service.reconcile(
+        ledger=ledger,
+        now=now,
+    )
+
+    restored_order = result.ledger.open_orders["exchange-1"]
+    assert restored_order.status is TemperatureOrderState.RESTING
+    assert restored_order.open_size == Decimal("37.5")
+    assert result.ledger.positions["token-1"].open_size == Decimal("12.5")
+
+    fill_records = journal_store.load_fill_records()
+    assert fill_records[0].order_id == "exchange-1"
+    assert fill_records[0].size == Decimal("12.5")
+    assert fill_records[0].remaining_order_size == Decimal("37.5")
 
 
 def test_temperature_live_reconciliation_backfills_resting_order_fill_from_observed_position(

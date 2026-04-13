@@ -44,6 +44,14 @@ def _decimal_or_none(value: Any) -> Decimal | None:
         return None
 
 
+def _first_decimal_or_none(*values: Any) -> Decimal | None:
+    for value in values:
+        parsed = _decimal_or_none(value)
+        if parsed is not None:
+            return parsed
+    return None
+
+
 def _parse_side_or_none(value: Any) -> Side | None:
     text = _string_or_none(value)
     if text is None:
@@ -81,14 +89,29 @@ class TemperatureLivePortfolioObserver:
                 open_order_ids.append(order_id)
             if order_id is None or token_id is None:
                 continue
-            open_size = (
-                _decimal_or_none(order.get("size_open"))
-                or _decimal_or_none(order.get("open_size"))
-                or _decimal_or_none(order.get("remaining_size"))
-                or _decimal_or_none(order.get("remainingSize"))
-                or _decimal_or_none(order.get("size"))
-                or _decimal_or_none(order.get("original_size"))
+            open_size = _first_decimal_or_none(
+                order.get("size_open"),
+                order.get("open_size"),
+                order.get("remaining_size"),
+                order.get("remainingSize"),
             )
+            if open_size is None:
+                original_size = _first_decimal_or_none(
+                    order.get("original_size"),
+                    order.get("size"),
+                )
+                matched_size = _first_decimal_or_none(
+                    order.get("size_matched"),
+                    order.get("sizeMatched"),
+                    order.get("matched_size"),
+                    order.get("matchedSize"),
+                    order.get("filled_size"),
+                    order.get("filledSize"),
+                )
+                if original_size is not None and matched_size is not None:
+                    open_size = max(original_size - matched_size, Decimal("0"))
+                else:
+                    open_size = original_size
             if open_size is None or open_size <= 0:
                 continue
             open_orders.append(
