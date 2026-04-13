@@ -153,21 +153,35 @@ class TemperatureOfficialForecastService:
                 daily_high_f=reference.high_f,
                 hourly_high_f=reference.hourly_high_f,
             )
+        predicted_high_c = reference.high_c
+        predicted_high_f = reference.high_f
+        derivation_mode = "daily_high"
+        extra_metadata: dict[str, str | None] | None = None
+        observed_high_c = self._observed_high_c(official_observation)
+        observed_high_f = self._observed_high_f(official_observation)
+        if same_local_day and observed_high_c is not None and observed_high_f is not None:
+            if observed_high_c > predicted_high_c or observed_high_f > predicted_high_f:
+                predicted_high_c = max(predicted_high_c, observed_high_c)
+                predicted_high_f = max(predicted_high_f, observed_high_f)
+                derivation_mode = "daily_high_plus_observed"
+                extra_metadata = {
+                    "observed_high_c": str(observed_high_c),
+                    "observed_high_f": str(observed_high_f),
+                }
+        if mismatch_reason is not None:
+            extra_metadata = dict(extra_metadata or {})
+            extra_metadata["daily_hourly_mismatch_reason"] = mismatch_reason
         return self._build_wunderground_snapshot(
             request=request,
             built_at=built_at,
-            predicted_high_c=reference.high_c,
-            predicted_high_f=reference.high_f,
+            predicted_high_c=predicted_high_c,
+            predicted_high_f=predicted_high_f,
             source_url=reference.source_url,
             hourly_source_url=reference.hourly_source_url,
             hourly_high_f=reference.hourly_high_f,
             hourly_high_c=reference.hourly_high_c,
-            derivation_mode="daily_high",
-            extra_metadata=(
-                {"daily_hourly_mismatch_reason": mismatch_reason}
-                if mismatch_reason is not None
-                else None
-            ),
+            derivation_mode=derivation_mode,
+            extra_metadata=extra_metadata,
         )
 
     def _fetch_wunderground_hourly_fallback(

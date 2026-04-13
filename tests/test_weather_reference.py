@@ -341,6 +341,221 @@ def test_wunderground_provider_fetches_observation_timeseries_for_same_day_histo
     assert client.urls == [dated_daily_url, api_url]
 
 
+def test_wunderground_provider_fetches_historical_observations_for_same_day_history() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/kr/incheon/RKSI"
+    dated_daily_url = f"{daily_url}/date/2026-04-13"
+    api_url = (
+        "https://api.weather.com/v1/location/RKSI%3A9%3AKR/observations/historical.json"
+        "?apiKey=test-key&units=e&startDate=20260413&endDate=20260413"
+    )
+    page_html = '"SUN_API_KEY":"test-key"'
+    historical_payload = json.dumps(
+        {
+            "observations": [
+                {
+                    "obs_id": "RKSI",
+                    "key": "RKSI",
+                    "valid_time_gmt": 1776042000,
+                    "temp": 63,
+                    "feels_like": 63,
+                    "wx_phrase": "Fair",
+                },
+                {
+                    "obs_id": "RKSI",
+                    "key": "RKSI",
+                    "valid_time_gmt": 1776043800,
+                    "temp": 64,
+                    "feels_like": 64,
+                    "wx_phrase": "Fair",
+                },
+                {
+                    "obs_id": "RKSI",
+                    "key": "RKSI",
+                    "valid_time_gmt": 1776047400,
+                    "temp": 68,
+                    "feels_like": 68,
+                    "wx_phrase": "Fair",
+                },
+            ]
+        }
+    )
+    client = _MappedHttpClient(
+        {
+            dated_daily_url: page_html,
+            daily_url: page_html,
+            api_url: historical_payload,
+        }
+    )
+    provider = WundergroundTemperatureProvider(http_client=client)  # type: ignore[arg-type]
+    city = ResolvedCity(
+        city_key="Seoul",
+        requested_name="Seoul",
+        display_name="Seoul, South Korea",
+        timezone="Asia/Seoul",
+        latitude=37.5665,
+        longitude=126.9780,
+        country_code="KR",
+        country="South Korea",
+        admin1="Seoul",
+        reference_unit="F",
+        wunderground_url=daily_url,
+        market_terms=("seoul",),
+    )
+
+    reference = provider.fetch_historical_observations(
+        city=city,
+        target_date=date(2026, 4, 13),
+        source_url=daily_url,
+    )
+
+    assert reference.source_url == daily_url
+    assert reference.hourly_source_url == api_url
+    assert reference.high_f == 68
+    assert round(float(reference.high_c), 3) == 20.0
+    assert len(reference.hourly_points) == 3
+    assert reference.hourly_points[0].local_time.isoformat() == "2026-04-13T10:00:00+09:00"
+    assert reference.hourly_points[2].temperature_f == 68
+    assert client.urls == [dated_daily_url, api_url]
+
+
+def test_wunderground_provider_accepts_historical_override_station_code() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/cn/shenzhen/ZGSZ"
+    dated_daily_url = f"{daily_url}/date/2026-04-13"
+    api_url = (
+        "https://api.weather.com/v1/location/ZGSZ%3A9%3ACN/observations/historical.json"
+        "?apiKey=test-key&units=e&startDate=20260413&endDate=20260413"
+    )
+    page_html = '"SUN_API_KEY":"test-key"'
+    historical_payload = json.dumps(
+        {
+            "observations": [
+                {
+                    "obs_id": "45035",
+                    "key": "45035",
+                    "valid_time_gmt": 1776009600,
+                    "temp": 77,
+                    "feels_like": 77,
+                    "wx_phrase": "Fair",
+                },
+                {
+                    "obs_id": "45035",
+                    "key": "45035",
+                    "valid_time_gmt": 1776013200,
+                    "temp": 79,
+                    "feels_like": 79,
+                    "wx_phrase": "Fair",
+                },
+            ]
+        }
+    )
+    client = _MappedHttpClient(
+        {
+            dated_daily_url: page_html,
+            daily_url: page_html,
+            api_url: historical_payload,
+        }
+    )
+    provider = WundergroundTemperatureProvider(http_client=client)  # type: ignore[arg-type]
+    city = ResolvedCity(
+        city_key="Shenzhen",
+        requested_name="Shenzhen",
+        display_name="Shenzhen, China",
+        timezone="Asia/Shanghai",
+        latitude=22.5431,
+        longitude=114.0579,
+        country_code="CN",
+        country="China",
+        admin1="Guangdong",
+        reference_unit="F",
+        wunderground_url=daily_url,
+        market_terms=("shenzhen",),
+    )
+
+    reference = provider.fetch_historical_observations(
+        city=city,
+        target_date=date(2026, 4, 13),
+        source_url=daily_url,
+    )
+
+    assert reference.source_url == daily_url
+    assert reference.hourly_source_url == api_url
+    assert reference.high_f == 79
+    assert round(float(reference.high_c), 3) == 26.111
+    assert len(reference.hourly_points) == 2
+    assert reference.hourly_points[0].local_time.isoformat() == "2026-04-13T00:00:00+08:00"
+    assert reference.hourly_points[1].temperature_f == 79
+    assert client.urls == [dated_daily_url, api_url]
+
+
+def test_wunderground_provider_accepts_historical_override_country_code() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/cn/taipei/RCTP"
+    dated_daily_url = f"{daily_url}/date/2026-04-13"
+    api_url = (
+        "https://api.weather.com/v1/location/RCTP%3A9%3ATW/observations/historical.json"
+        "?apiKey=test-key&units=e&startDate=20260413&endDate=20260413"
+    )
+    page_html = '"SUN_API_KEY":"test-key"'
+    historical_payload = json.dumps(
+        {
+            "observations": [
+                {
+                    "obs_id": "RCTP",
+                    "key": "RCTP",
+                    "valid_time_gmt": 1776038400,
+                    "temp": 68,
+                    "feels_like": 68,
+                    "wx_phrase": "Fair",
+                },
+                {
+                    "obs_id": "RCTP",
+                    "key": "RCTP",
+                    "valid_time_gmt": 1776042000,
+                    "temp": 69,
+                    "feels_like": 69,
+                    "wx_phrase": "Fair",
+                },
+            ]
+        }
+    )
+    client = _MappedHttpClient(
+        {
+            dated_daily_url: page_html,
+            daily_url: page_html,
+            api_url: historical_payload,
+        }
+    )
+    provider = WundergroundTemperatureProvider(http_client=client)  # type: ignore[arg-type]
+    city = ResolvedCity(
+        city_key="Taipei",
+        requested_name="Taipei",
+        display_name="Taipei, Taiwan",
+        timezone="Asia/Taipei",
+        latitude=25.033,
+        longitude=121.5654,
+        country_code=None,
+        country=None,
+        admin1=None,
+        reference_unit="F",
+        wunderground_url=daily_url,
+        market_terms=("taipei",),
+    )
+
+    reference = provider.fetch_historical_observations(
+        city=city,
+        target_date=date(2026, 4, 13),
+        source_url=daily_url,
+    )
+
+    assert reference.source_url == daily_url
+    assert reference.hourly_source_url == api_url
+    assert reference.high_f == 69
+    assert round(float(reference.high_c), 3) == 20.556
+    assert len(reference.hourly_points) == 2
+    assert reference.hourly_points[0].local_time.isoformat() == "2026-04-13T08:00:00+08:00"
+    assert reference.hourly_points[1].temperature_f == 69
+    assert client.urls == [dated_daily_url, api_url]
+
+
 def test_wunderground_provider_falls_back_to_hourly_history_when_station_timeseries_mismatches() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/fl/miami/KMIA"
     dated_daily_url = f"{daily_url}/date/2026-04-08"

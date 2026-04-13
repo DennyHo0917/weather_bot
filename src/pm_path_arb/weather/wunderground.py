@@ -37,6 +37,17 @@ def _normalize_station_code(value: object | None) -> str | None:
     return normalized or None
 
 
+_HISTORICAL_STATION_CODE_OVERRIDES = {
+    # WU historical.json returns internal station id instead of ICAO code.
+    "ZGSZ": "45035",
+}
+
+_HISTORICAL_COUNTRY_CODE_OVERRIDES = {
+    # WU URLs sometimes carry a misleading country segment; use the ICAO mapping instead.
+    "RCTP": "TW",
+}
+
+
 def _looks_like_hourly_valid_times(values: list[object]) -> bool:
     hours = {
         str(value)[11:16]
@@ -506,7 +517,10 @@ class WundergroundTemperatureProvider:
             )
 
         station_code = _extract_station_code(resolved_source_url)
-        country_code = str(city.country_code or _extract_country_code(resolved_source_url) or "").strip().upper()
+        resolved_country_code = city.country_code or _extract_country_code(resolved_source_url)
+        country_code = str(resolved_country_code or "").strip().upper()
+        if station_code in _HISTORICAL_COUNTRY_CODE_OVERRIDES:
+            country_code = _HISTORICAL_COUNTRY_CODE_OVERRIDES[station_code]
         station_timeseries_exc: ExternalApiUnavailableError | None = None
         if country_code:
             api_url = self._station_observation_timeseries_api_url(
@@ -564,6 +578,72 @@ class WundergroundTemperatureProvider:
             if station_timeseries_exc is not None:
                 raise station_timeseries_exc
             raise
+
+    def fetch_historical_observations(
+        self,
+        *,
+        city: ResolvedCity,
+        target_date: date,
+        source_url: str | None = None,
+    ) -> TemperatureReference:
+        resolved_source_url = source_url or city.wunderground_url
+        api_key: str | None = None
+        for candidate_url in self._history_source_candidates(
+            source_url=resolved_source_url,
+            city=city,
+            target_date=target_date,
+        ):
+            try:
+                page_text = self._fetch_page_text(candidate_url)
+            except Exception:
+                continue
+            try:
+                api_key = _extract_wunderground_api_key(page_text)
+            except ExternalApiUnavailableError:
+                continue
+            break
+        if api_key is None:
+            raise ExternalApiUnavailableError(
+                "Wunderground history page is missing historical observation credentials"
+            )
+
+        station_code = _extract_station_code(resolved_source_url)
+        expected_station_code = _HISTORICAL_STATION_CODE_OVERRIDES.get(station_code, station_code)
+        country_code = str(city.country_code or _extract_country_code(resolved_source_url) or "").strip().upper()
+        if station_code in _HISTORICAL_COUNTRY_CODE_OVERRIDES:
+            country_code = _HISTORICAL_COUNTRY_CODE_OVERRIDES[station_code]
+        if not country_code:
+            raise ExternalApiUnavailableError(
+                "Wunderground history page is missing country code for historical observations"
+            )
+
+        api_url = self._station_observation_historical_api_url(
+            station_code=station_code,
+            country_code=country_code,
+            target_date=target_date,
+            api_key=api_key,
+        )
+        historical_text = self._fetch_page_text(api_url)
+        hourly_points = _extract_observation_timeseries_points(
+            historical_text,
+            target_date=target_date,
+            timezone_name=city.timezone,
+            expected_station_code=expected_station_code,
+        )
+        hourly_high_f = max(point.temperature_f for point in hourly_points)
+        hourly_high_c = _fahrenheit_to_celsius(hourly_high_f)
+        return TemperatureReference(
+            target_date=target_date,
+            source_url=resolved_source_url,
+            source_unit="F",
+            high_f=hourly_high_f,
+            high_c=hourly_high_c,
+            hourly_source_url=api_url,
+            hourly_high_f=hourly_high_f,
+            hourly_high_c=hourly_high_c,
+            hourly_points=hourly_points,
+            fetched_at=utc_now(),
+        )
 
     def _fetch_page_text(self, url: str) -> str:
         response = self._client.get(url)
@@ -672,4 +752,20 @@ class WundergroundTemperatureProvider:
             "https://api.weather.com/v1/location/"
             f"{quote(location_id)}/observations/timeseries.json"
             f"?language=en-US&units=e&hours=23&apiKey={quote(api_key)}"
+        )
+
+    @staticmethod
+    def _station_observation_historical_api_url(
+        *,
+        station_code: str,
+        country_code: str,
+        target_date: date,
+        api_key: str,
+    ) -> str:
+        location_id = f"{station_code.upper()}:9:{country_code.upper()}"
+        target_date_str = target_date.strftime("%Y%m%d")
+        return (
+            "https://api.weather.com/v1/location/"
+            f"{quote(location_id)}/observations/historical.json"
+            f"?apiKey={quote(api_key)}&units=e&startDate={quote(target_date_str)}&endDate={quote(target_date_str)}"
         )

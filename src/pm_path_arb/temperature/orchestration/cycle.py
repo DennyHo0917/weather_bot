@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
@@ -11,6 +11,7 @@ from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.market_semantics import (
     bucket_invalidated_by_observed_high,
     bucket_is_strictly_above_observed_high,
+    observed_high_bucket_for_unit,
 )
 from pm_path_arb.temperature.alpha import (
     AlphaAuditRecord,
@@ -107,6 +108,28 @@ def _to_fahrenheit(value_c: Decimal) -> Decimal:
 
 def _to_celsius(value_f: Decimal) -> Decimal:
     return (value_f - Decimal("32")) * Decimal("5") / Decimal("9")
+
+
+def _temperature_point_bucket(point, *, unit: str) -> int:
+    target_unit = unit.upper()
+    source_unit = str(getattr(point, "reference_unit", "C") or "C").upper()
+    source_value = getattr(point, "temp_ref", None)
+    if source_value is not None and source_unit == target_unit:
+        value = Decimal(str(source_value))
+        if target_unit == "F":
+            return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        lower_bucket = value.to_integral_value(rounding=ROUND_FLOOR)
+        if value - lower_bucket >= Decimal("0.7"):
+            return int(lower_bucket + 1)
+        return int(lower_bucket)
+
+    value_c = point.temp_c
+    if target_unit == "F":
+        return int(_to_fahrenheit(value_c).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    lower_bucket = value_c.to_integral_value(rounding=ROUND_FLOOR)
+    if value_c - lower_bucket >= Decimal("0.7"):
+        return int(lower_bucket + 1)
+    return int(lower_bucket)
 
 
 def _convert_predicted_bucket(
@@ -280,6 +303,70 @@ def _official_predicted_high_bucket(
             rounding=ROUND_HALF_UP,
         )
     )
+
+
+def _effective_same_day_no_anchor_bucket(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+) -> int | None:
+    market_unit = _market_reference_unit(event)
+    predicted_bucket = _official_predicted_high_bucket(
+        forecast_snapshot,
+        unit=market_unit,
+    )
+    observation = forecast_snapshot.official_observation
+    observed_bucket = None
+    if observation is not None and observation.status == "success":
+        observed_bucket = observed_high_bucket_for_unit(
+            observation,
+            unit=market_unit,
+        )
+    if predicted_bucket is None:
+        return observed_bucket
+    if observed_bucket is None:
+        return predicted_bucket
+    return max(predicted_bucket, observed_bucket)
+
+
+def _same_day_protected_no_anchor_buckets(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+) -> tuple[int, ...]:
+    market_unit = _market_reference_unit(event)
+    predicted_bucket = _official_predicted_high_bucket(
+        forecast_snapshot,
+        unit=market_unit,
+    )
+    observation = forecast_snapshot.official_observation
+    if predicted_bucket is None:
+        return _unique_predicted_buckets(
+            observed_high_bucket_for_unit(
+                observation,
+                unit=market_unit,
+            )
+        )
+    if observation is None or observation.status != "success":
+        return _unique_predicted_buckets(predicted_bucket)
+    if not observation.hourly_points:
+        return _unique_predicted_buckets(
+            _effective_same_day_no_anchor_bucket(
+                event=event,
+                forecast_snapshot=forecast_snapshot,
+            )
+        )
+
+    protected_buckets: list[int] = [predicted_bucket]
+    running_high_bucket: int | None = None
+    for point in sorted(observation.hourly_points, key=lambda item: item.ts_utc):
+        point_bucket = _temperature_point_bucket(point, unit=market_unit)
+        if running_high_bucket is not None and point_bucket <= running_high_bucket:
+            continue
+        running_high_bucket = point_bucket
+        if point_bucket > predicted_bucket:
+            protected_buckets.append(point_bucket)
+    return _unique_predicted_buckets(*protected_buckets)
 
 
 class _NextDayNoAnchorEvaluation(TemperatureBaseModel):
@@ -835,17 +922,15 @@ def _build_same_day_no_band_candidates(
         return [], [], []
     if not _same_day_buy_no_forecast_window_open(event=event, now=now):
         return [], [], []
-
-    predicted_bucket = _official_predicted_high_bucket(
-        forecast_snapshot,
-        unit=_market_reference_unit(event),
-    )
     return _build_predicted_no_band_candidates(
         event=event,
         forecast_snapshot=forecast_snapshot,
         forecast_snapshot_id=forecast_snapshot_id,
         created_at=created_at,
-        protected_predicted_buckets=_unique_predicted_buckets(predicted_bucket),
+        protected_predicted_buckets=_same_day_protected_no_anchor_buckets(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+        ),
         decision_reason=_SAME_DAY_NO_BAND_REASON,
         pricing_suffix="same_day_no_band",
         candidate_suffix="same-day-no",

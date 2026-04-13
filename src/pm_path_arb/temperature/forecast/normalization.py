@@ -43,6 +43,8 @@ def build_hourly_points(
             HourlyTemperaturePoint(
                 ts_utc=local_dt.astimezone(UTC),
                 temp_c=Decimal(str(raw_temp)),
+                temp_ref=Decimal(str(raw_temp)),
+                reference_unit="C",
             )
         )
     return points

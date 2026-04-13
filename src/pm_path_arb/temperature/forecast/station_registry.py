@@ -55,13 +55,13 @@ _STATION_REGISTRY: tuple[StationRegistryRecord, ...] = (
         aliases=("heathrow", "heathrow airport", "london heathrow", "london heathrow airport"),
     ),
     _record(
-        "Central Park",
-        latitude=40.7794,
-        longitude=-73.9690,
+        "LaGuardia Airport",
+        latitude=40.7769,
+        longitude=-73.8740,
         city_names=("new york", "new york city", "nyc"),
         country_codes=("US",),
-        station_ids=("KNYC", "94728", "USW00094728"),
-        aliases=("central park", "central park weather station", "belvedere castle"),
+        station_ids=("LGA", "KLGA"),
+        aliases=("laguardia", "laguardia airport", "new york laguardia", "new york laguardia airport"),
     ),
     _record(
         "Toronto Pearson Airport",

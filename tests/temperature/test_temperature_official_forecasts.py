@@ -142,6 +142,33 @@ def test_official_forecast_service_keeps_daily_high_on_wunderground_daily_hourly
     assert provider.calls == [("daily", "shanghai", date(2026, 4, 6))]
 
 
+def test_official_forecast_service_raises_same_day_daily_high_to_observed_high() -> None:
+    provider = _StubWundergroundProvider(
+        reference=_StubDailyHighReference(
+            high_c="31.667",
+            high_f="89",
+            hourly_high_f="88",
+            hourly_high_c="31.111",
+        )
+    )
+    service = TemperatureOfficialForecastService(wunderground_provider=provider)
+
+    snapshot = service.fetch(
+        request=_request(target_date=date(2026, 4, 6)),
+        built_at=datetime(2026, 4, 6, 3, 0, tzinfo=UTC),
+        official_observation=_official_observation(observed_high_c="33.889"),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.predicted_high_c == Decimal("33.889")
+    assert snapshot.predicted_high_ref == Decimal("93.000")
+    assert snapshot.metadata["derivation_mode"] == "daily_high_plus_observed"
+    assert snapshot.metadata["observed_high_c"] == "33.889"
+    assert snapshot.metadata["observed_high_f"] == "93.000"
+    assert provider.calls == [("daily", "shanghai", date(2026, 4, 6))]
+
+
 def test_official_forecast_service_falls_back_to_hourly_when_wunderground_daily_high_is_missing() -> None:
     provider = _StubWundergroundProvider(
         daily_error="Wunderground forecast did not include daily high for 2026-04-06",

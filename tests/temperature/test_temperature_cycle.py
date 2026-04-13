@@ -11,6 +11,7 @@ from pm_path_arb.temperature.config import (
 from pm_path_arb.temperature.forecast import TemperatureEnsembleService
 from pm_path_arb.temperature.models import (
     ForecastSnapshot,
+    HourlyTemperaturePoint,
     OfficialForecastSnapshot,
     OfficialObservationSnapshot,
     ProviderForecast,
@@ -1203,6 +1204,576 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
         "same_day_prediction_outside_range_no",
         "official_new_high_invalidated_lower_exact_bucket",
     }
+
+
+def test_temperature_entry_cycle_same_day_buy_no_anchors_to_higher_observed_high() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 1, 30, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-same-day-no-observed-anchor",
+        city_key="lagos",
+        display_name="Lagos",
+        timezone="Africa/Lagos",
+        target_date=date(2026, 4, 2),
+        event_id="evt-same-day-no-observed-anchor",
+        event_slug="evt-same-day-no-observed-anchor",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Africa/Lagos",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{temp_c}",
+                token_id=f"yes-token-{temp_c}",
+                yes_token_id=f"yes-token-{temp_c}",
+                no_token_id=f"no-token-{temp_c}",
+                condition_id=f"condition-{temp_c}",
+                raw_label=f"{temp_c}C",
+                bucket_label=f"{temp_c}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(temp_c),
+                upper_bound_c=Decimal(temp_c),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.89"),
+                no_best_ask=Decimal("0.90"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for temp_c in (29, 30, 31, 32, 33, 34, 35, 36, 37)
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-same-day-no-observed-anchor",
+        city_key="lagos",
+        target_date=date(2026, 4, 2),
+        probabilities_by_temp_c={
+            30: Decimal("0.15"),
+            31: Decimal("0.35"),
+            32: Decimal("0.30"),
+            33: Decimal("0.20"),
+        },
+        support_min_c=30,
+        support_max_c=33,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-same-day-no-observed-anchor",
+        city_key="lagos",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-same-day-no-observed-anchor",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("31"),
+                metadata={"contract_alignment_mode": "city_coordinates_fallback"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-same-day-no-observed-anchor",
+            source_name="wunderground.com",
+            status="success",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            reference_unit="C",
+            observed_high_c=Decimal("34"),
+            observed_high_ref=Decimal("34"),
+            observed_high_bucket_c=34,
+            latest_observed_temp_c=Decimal("34"),
+            latest_observed_temp_ref=Decimal("34"),
+            latest_observed_bucket_c=34,
+        ),
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-same-day-no-observed-anchor",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/ng/lagos/DNMM",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            predicted_high_c=Decimal("31"),
+            predicted_high_ref=Decimal("31"),
+            reference_unit="C",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=2,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+
+    assert {"no-token-29", "no-token-30", "no-token-31", "no-token-37"} <= same_day_no_tokens
+    assert not {"no-token-32", "no-token-33", "no-token-34", "no-token-35", "no-token-36"} & same_day_no_tokens
+
+
+def test_temperature_entry_cycle_same_day_buy_no_keeps_predicted_band_after_observed_reanchor() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 1, 30, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-same-day-no-cumulative-band",
+        city_key="lagos",
+        display_name="Lagos",
+        timezone="Africa/Lagos",
+        target_date=date(2026, 4, 2),
+        event_id="evt-same-day-no-cumulative-band",
+        event_slug="evt-same-day-no-cumulative-band",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Africa/Lagos",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{temp_c}",
+                token_id=f"yes-token-{temp_c}",
+                yes_token_id=f"yes-token-{temp_c}",
+                no_token_id=f"no-token-{temp_c}",
+                condition_id=f"condition-{temp_c}",
+                raw_label=f"{temp_c}C",
+                bucket_label=f"{temp_c}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(temp_c),
+                upper_bound_c=Decimal(temp_c),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.89"),
+                no_best_ask=Decimal("0.90"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for temp_c in range(28, 39)
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-same-day-no-cumulative-band",
+        city_key="lagos",
+        target_date=date(2026, 4, 2),
+        probabilities_by_temp_c={
+            30: Decimal("0.15"),
+            31: Decimal("0.35"),
+            32: Decimal("0.30"),
+            33: Decimal("0.20"),
+        },
+        support_min_c=30,
+        support_max_c=33,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-same-day-no-cumulative-band",
+        city_key="lagos",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-same-day-no-cumulative-band",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("31"),
+                metadata={"contract_alignment_mode": "city_coordinates_fallback"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-same-day-no-cumulative-band",
+            source_name="wunderground.com",
+            status="success",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            reference_unit="C",
+            observed_high_c=Decimal("34"),
+            observed_high_ref=Decimal("34"),
+            observed_high_bucket_c=34,
+            latest_observed_temp_c=Decimal("34"),
+            latest_observed_temp_ref=Decimal("34"),
+            latest_observed_bucket_c=34,
+            hourly_points=[
+                HourlyTemperaturePoint(
+                    ts_utc=datetime(2026, 4, 2, 0, 15, tzinfo=UTC),
+                    temp_c=Decimal("31"),
+                ),
+                HourlyTemperaturePoint(
+                    ts_utc=datetime(2026, 4, 2, 0, 45, tzinfo=UTC),
+                    temp_c=Decimal("34"),
+                ),
+            ],
+        ),
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-same-day-no-cumulative-band",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/ng/lagos/DNMM",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            predicted_high_c=Decimal("31"),
+            predicted_high_ref=Decimal("31"),
+            reference_unit="C",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+
+    assert {"no-token-28", "no-token-37", "no-token-38"} <= same_day_no_tokens
+    assert not {
+        "no-token-29",
+        "no-token-30",
+        "no-token-31",
+        "no-token-32",
+        "no-token-33",
+        "no-token-34",
+        "no-token-35",
+        "no-token-36",
+    } & same_day_no_tokens
+
+
+def test_temperature_entry_cycle_same_day_buy_no_uses_raw_fahrenheit_points_for_f_markets() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 20, 0, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-same-day-no-f-raw-hourly",
+        city_key="san-francisco",
+        display_name="San Francisco",
+        timezone="America/Los_Angeles",
+        target_date=date(2026, 4, 2),
+        event_id="evt-same-day-no-f-raw-hourly",
+        event_slug="evt-same-day-no-f-raw-hourly",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Los_Angeles",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KSFO",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-52-53",
+                token_id="yes-token-52-53",
+                yes_token_id="yes-token-52-53",
+                no_token_id="no-token-52-53",
+                condition_id="condition-52-53",
+                raw_label="52-53F",
+                bucket_label="11C to 12C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("52"),
+                upper_bound_ref=Decimal("53"),
+                lower_bound_c=Decimal("11"),
+                upper_bound_c=Decimal("12"),
+                best_bid=Decimal("0.05"),
+                best_ask=Decimal("0.06"),
+                no_best_bid=Decimal("0.92"),
+                no_best_ask=Decimal("0.93"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-54-55",
+                token_id="yes-token-54-55",
+                yes_token_id="yes-token-54-55",
+                no_token_id="no-token-54-55",
+                condition_id="condition-54-55",
+                raw_label="54-55F",
+                bucket_label="13C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("54"),
+                upper_bound_ref=Decimal("55"),
+                lower_bound_c=Decimal("13"),
+                upper_bound_c=Decimal("13"),
+                best_bid=Decimal("0.06"),
+                best_ask=Decimal("0.07"),
+                no_best_bid=Decimal("0.91"),
+                no_best_ask=Decimal("0.92"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-56-57",
+                token_id="yes-token-56-57",
+                yes_token_id="yes-token-56-57",
+                no_token_id="no-token-56-57",
+                condition_id="condition-56-57",
+                raw_label="56-57F",
+                bucket_label="14C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("56"),
+                upper_bound_ref=Decimal("57"),
+                lower_bound_c=Decimal("14"),
+                upper_bound_c=Decimal("14"),
+                best_bid=Decimal("0.07"),
+                best_ask=Decimal("0.08"),
+                no_best_bid=Decimal("0.90"),
+                no_best_ask=Decimal("0.91"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-58-59",
+                token_id="yes-token-58-59",
+                yes_token_id="yes-token-58-59",
+                no_token_id="no-token-58-59",
+                condition_id="condition-58-59",
+                raw_label="58-59F",
+                bucket_label="15C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("58"),
+                upper_bound_ref=Decimal("59"),
+                lower_bound_c=Decimal("15"),
+                upper_bound_c=Decimal("15"),
+                best_bid=Decimal("0.08"),
+                best_ask=Decimal("0.09"),
+                no_best_bid=Decimal("0.89"),
+                no_best_ask=Decimal("0.90"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-60-61",
+                token_id="yes-token-60-61",
+                yes_token_id="yes-token-60-61",
+                no_token_id="no-token-60-61",
+                condition_id="condition-60-61",
+                raw_label="60-61F",
+                bucket_label="16C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("60"),
+                upper_bound_ref=Decimal("61"),
+                lower_bound_c=Decimal("16"),
+                upper_bound_c=Decimal("16"),
+                best_bid=Decimal("0.09"),
+                best_ask=Decimal("0.10"),
+                no_best_bid=Decimal("0.88"),
+                no_best_ask=Decimal("0.89"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-62-63",
+                token_id="yes-token-62-63",
+                yes_token_id="yes-token-62-63",
+                no_token_id="no-token-62-63",
+                condition_id="condition-62-63",
+                raw_label="62-63F",
+                bucket_label="17C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("62"),
+                upper_bound_ref=Decimal("63"),
+                lower_bound_c=Decimal("17"),
+                upper_bound_c=Decimal("17"),
+                best_bid=Decimal("0.10"),
+                best_ask=Decimal("0.11"),
+                no_best_bid=Decimal("0.87"),
+                no_best_ask=Decimal("0.88"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-64-65",
+                token_id="yes-token-64-65",
+                yes_token_id="yes-token-64-65",
+                no_token_id="no-token-64-65",
+                condition_id="condition-64-65",
+                raw_label="64-65F",
+                bucket_label="18C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("64"),
+                upper_bound_ref=Decimal("65"),
+                lower_bound_c=Decimal("18"),
+                upper_bound_c=Decimal("18"),
+                best_bid=Decimal("0.11"),
+                best_ask=Decimal("0.12"),
+                no_best_bid=Decimal("0.86"),
+                no_best_ask=Decimal("0.87"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-same-day-no-f-raw-hourly",
+        city_key="san-francisco",
+        target_date=date(2026, 4, 2),
+        probabilities_by_temp_c={
+            13: Decimal("0.10"),
+            14: Decimal("0.45"),
+            15: Decimal("0.30"),
+            16: Decimal("0.15"),
+        },
+        support_min_c=13,
+        support_max_c=16,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-same-day-no-f-raw-hourly",
+        city_key="san-francisco",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-same-day-no-f-raw-hourly",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("14"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-same-day-no-f-raw-hourly",
+            source_name="wunderground.com",
+            status="success",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            reference_unit="F",
+            observed_high_c=Decimal("15"),
+            observed_high_ref=Decimal("59"),
+            observed_high_bucket_c=15,
+            latest_observed_temp_c=Decimal("15"),
+            latest_observed_temp_ref=Decimal("59"),
+            latest_observed_bucket_c=15,
+            hourly_points=[
+                HourlyTemperaturePoint(
+                    ts_utc=datetime(2026, 4, 2, 18, 0, tzinfo=UTC),
+                    temp_c=Decimal("14"),
+                    temp_ref=Decimal("56"),
+                    reference_unit="F",
+                ),
+                HourlyTemperaturePoint(
+                    ts_utc=datetime(2026, 4, 2, 19, 0, tzinfo=UTC),
+                    temp_c=Decimal("14"),
+                    temp_ref=Decimal("59"),
+                    reference_unit="F",
+                ),
+            ],
+        ),
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-same-day-no-f-raw-hourly",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/us/ca/san-francisco/KSFO",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            predicted_high_c=Decimal("14"),
+            predicted_high_ref=Decimal("56"),
+            reference_unit="F",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+
+    assert same_day_no_tokens == {"no-token-64-65"}
+    assert not {
+        "no-token-52-53",
+        "no-token-54-55",
+        "no-token-56-57",
+        "no-token-58-59",
+        "no-token-60-61",
+        "no-token-62-63",
+    } & same_day_no_tokens
 
 
 def test_temperature_entry_cycle_breakout_only_skips_same_day_band_buy_no_candidates() -> None:

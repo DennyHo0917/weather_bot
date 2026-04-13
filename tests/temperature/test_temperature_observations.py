@@ -58,6 +58,14 @@ def _station_timeseries_url(*, station_code: str, country_code: str) -> str:
     )
 
 
+def _station_historical_url(*, station_code: str, country_code: str, target_date: date) -> str:
+    return (
+        f"https://api.weather.com/v1/location/{station_code}%3A9%3A{country_code}"
+        "/observations/historical.json"
+        f"?apiKey=test-key&units=e&startDate={target_date.strftime('%Y%m%d')}&endDate={target_date.strftime('%Y%m%d')}"
+    )
+
+
 def _timeseries_observation(
     local_time: str,
     *,
@@ -116,56 +124,56 @@ def _temperature_reference(
 
 def test_wunderground_same_day_observation_mode_matches_discovered_city_key_spellings() -> None:
     expected_by_city_key = {
-        "Amsterdam": "observation_timeseries",
-        "Austin": "observation_timeseries",
-        "Beijing": "observation_timeseries",
-        "Buenos Aires": "observation_timeseries",
-        "Chengdu": "hourly_history",
-        "Chicago": "observation_timeseries",
-        "Dallas": "observation_timeseries",
-        "Denver": "observation_timeseries",
-        "Kuala Lumpur": "observation_timeseries",
-        "Los Angeles": "observation_timeseries",
-        "london": "observation_timeseries",
-        "Madrid": "observation_timeseries",
-        "Miami": "observation_timeseries",
-        "Mexico City": "observation_timeseries",
-        "Milan": "observation_timeseries",
-        "Munich": "observation_timeseries",
-        "NYC": "observation_timeseries",
-        "Paris": "observation_timeseries",
-        "Seattle": "observation_timeseries",
-        "Seoul": "observation_timeseries",
-        "singapore": "observation_timeseries",
-        "shanghai": "observation_timeseries",
-        "Shenzhen": "hourly_history",
-        "taipei": "observation_timeseries",
-        "Tokyo": "observation_timeseries",
-        "Toronto": "observation_timeseries",
-        "Warsaw": "observation_timeseries",
-        "Wellington": "observation_timeseries",
-        "Atlanta": "observation_timeseries",
-        "Houston": "observation_timeseries",
-        "San Francisco": "observation_timeseries",
-        "Panama City": "hourly_history",
-        "chongqing": "hourly_history",
-        "wuhan": "hourly_history",
-        "lucknow": "observation_timeseries",
-        "Ankara": "observation_timeseries",
-        "busan": "hourly_history",
-        "helsinki": "observation_timeseries",
-        "sao paulo": "hourly_history",
-        "jakarta": "observation_timeseries",
-        "Cape Town": "hourly_history",
-        "Lagos": "hourly_history",
-        "Jeddah": "hourly_history",
+        "Amsterdam",
+        "Austin",
+        "Beijing",
+        "Buenos Aires",
+        "Chengdu",
+        "Chicago",
+        "Dallas",
+        "Denver",
+        "Kuala Lumpur",
+        "Los Angeles",
+        "london",
+        "Madrid",
+        "Miami",
+        "Mexico City",
+        "Milan",
+        "Munich",
+        "NYC",
+        "Paris",
+        "Seattle",
+        "Seoul",
+        "singapore",
+        "shanghai",
+        "Shenzhen",
+        "taipei",
+        "Tokyo",
+        "Toronto",
+        "Warsaw",
+        "Wellington",
+        "Atlanta",
+        "Houston",
+        "San Francisco",
+        "Panama City",
+        "chongqing",
+        "wuhan",
+        "lucknow",
+        "Ankara",
+        "busan",
+        "helsinki",
+        "sao paulo",
+        "jakarta",
+        "Cape Town",
+        "Lagos",
+        "Jeddah",
     }
 
-    for city_key, expected_mode in expected_by_city_key.items():
-        assert _wunderground_same_day_observation_mode(city_key=city_key) == expected_mode
+    for city_key in expected_by_city_key:
+        assert _wunderground_same_day_observation_mode(city_key=city_key) == "historical_json"
 
-    assert _wunderground_same_day_observation_mode(city_key="  Mexico   City  ") == "observation_timeseries"
-    assert _wunderground_same_day_observation_mode(city_key="  Shenzhen  ") == "hourly_history"
+    assert _wunderground_same_day_observation_mode(city_key="  Mexico   City  ") == "historical_json"
+    assert _wunderground_same_day_observation_mode(city_key="  Shenzhen  ") == "historical_json"
 
 
 def test_wunderground_same_day_observation_mode_map_uses_normalized_keys() -> None:
@@ -275,11 +283,18 @@ class _FakeRoutedWundergroundProvider:
         *,
         hourly_history_reference: TemperatureReference,
         observation_timeseries_reference: TemperatureReference,
+        historical_observation_reference: TemperatureReference | None = None,
     ) -> None:
         self.hourly_history_reference = hourly_history_reference
         self.observation_timeseries_reference = observation_timeseries_reference
+        self.historical_observation_reference = historical_observation_reference or (
+            observation_timeseries_reference.model_copy(
+                update={"hourly_source_url": "fake://historical-json"}
+            )
+        )
         self.hourly_history_calls = 0
         self.observation_timeseries_calls = 0
+        self.historical_observation_calls = 0
 
     def fetch_hourly_history(self, *, city, target_date, source_url=None) -> TemperatureReference:
         del city, target_date, source_url
@@ -290,6 +305,11 @@ class _FakeRoutedWundergroundProvider:
         del city, target_date, source_url
         self.observation_timeseries_calls += 1
         return self.observation_timeseries_reference
+
+    def fetch_historical_observations(self, *, city, target_date, source_url=None) -> TemperatureReference:
+        del city, target_date, source_url
+        self.historical_observation_calls += 1
+        return self.historical_observation_reference
 
 
 def _assert_routed_wunderground_snapshot(
@@ -321,6 +341,12 @@ def _assert_routed_wunderground_snapshot(
             target_date=target_date,
             source_url=source_url,
             hourly_source_url="fake://timeseries",
+            points=[_weather_hourly_point(local_time, temp=temp) for local_time, temp in timeseries_points],
+        ),
+        historical_observation_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://historical-json",
             points=[_weather_hourly_point(local_time, temp=temp) for local_time, temp in timeseries_points],
         ),
     )
@@ -355,16 +381,23 @@ def _assert_routed_wunderground_snapshot(
         assert snapshot.metadata["hourly_source_url"] == "fake://hourly-history"
         assert provider.hourly_history_calls == 1
         assert provider.observation_timeseries_calls == 0
+        assert provider.historical_observation_calls == 0
+    elif expected_mode == "historical_json":
+        assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
+        assert provider.hourly_history_calls == 0
+        assert provider.observation_timeseries_calls == 0
+        assert provider.historical_observation_calls == 1
     else:
-        assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+        assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
         assert provider.hourly_history_calls == 0
         assert provider.observation_timeseries_calls == 1
+        assert provider.historical_observation_calls == 0
 
 
 def test_official_observation_service_builds_wunderground_snapshot_and_detects_pullback() -> None:
-    daily_url = "https://www.wunderground.com/history/daily/cn/taipei/RCTP"
+    daily_url = "https://www.wunderground.com/history/daily/tw/taipei/RCTP"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
-    api_url = _station_timeseries_url(station_code="RCTP", country_code="CN")
+    api_url = _station_historical_url(station_code="RCTP", country_code="TW", target_date=date(2026, 4, 2))
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-02T16:00:00+08:00", temp=74, obs_id="RCTP"),
@@ -411,9 +444,9 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
 
 
 def test_official_observation_service_ignores_wunderground_pullbacks_before_local_1500() -> None:
-    daily_url = "https://www.wunderground.com/history/daily/cn/taipei/RCTP"
+    daily_url = "https://www.wunderground.com/history/daily/tw/taipei/RCTP"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
-    api_url = _station_timeseries_url(station_code="RCTP", country_code="CN")
+    api_url = _station_historical_url(station_code="RCTP", country_code="TW", target_date=date(2026, 4, 2))
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-02T13:00:00+08:00", temp=74, obs_id="RCTP"),
@@ -461,7 +494,7 @@ def test_official_observation_service_ignores_wunderground_pullbacks_before_loca
 def test_official_observation_service_uses_shanghai_specific_wunderground_pullback_time() -> None:
     daily_url = "https://www.wunderground.com/history/daily/cn/shanghai/ZSPD"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
-    api_url = _station_timeseries_url(station_code="ZSPD", country_code="CN")
+    api_url = _station_historical_url(station_code="ZSPD", country_code="CN", target_date=date(2026, 4, 2))
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-02T14:00:00+08:00", temp=64, obs_id="ZSPD"),
@@ -508,7 +541,7 @@ def test_official_observation_service_uses_shanghai_specific_wunderground_pullba
 def test_wunderground_same_day_observation_ignores_future_hourly_points() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
     dated_daily_url = f"{daily_url}/date/2026-04-03"
-    api_url = _station_timeseries_url(station_code="KATL", country_code="US")
+    api_url = _station_historical_url(station_code="KATL", country_code="US", target_date=date(2026, 4, 3))
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-03T10:00:00-04:00", temp=71, obs_id="KATL"),
@@ -559,7 +592,7 @@ def test_wunderground_same_day_observation_ignores_future_hourly_points() -> Non
 def test_wunderground_same_day_observation_rounds_bucket_before_breakout() -> None:
     daily_url = "https://www.wunderground.com/history/daily/es/madrid/LEMD"
     dated_daily_url = f"{daily_url}/date/2026-04-04"
-    api_url = _station_timeseries_url(station_code="LEMD", country_code="ES")
+    api_url = _station_historical_url(station_code="LEMD", country_code="ES", target_date=date(2026, 4, 4))
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-04T17:00:00+02:00", temp=74, obs_id="LEMD"),
@@ -611,7 +644,7 @@ def test_wunderground_same_day_observation_rounds_bucket_before_breakout() -> No
 def test_wunderground_same_day_observation_fails_when_only_future_points_exist() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
     dated_daily_url = f"{daily_url}/date/2026-04-03"
-    api_url = _station_timeseries_url(station_code="KATL", country_code="US")
+    api_url = _station_historical_url(station_code="KATL", country_code="US", target_date=date(2026, 4, 3))
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-03T16:00:00-04:00", temp=83, obs_id="KATL"),
@@ -656,7 +689,7 @@ def test_wunderground_same_day_observation_fails_when_only_future_points_exist()
 def test_wunderground_same_day_observation_prefers_timeseries_observations_over_forecast_arrays() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
     dated_daily_url = f"{daily_url}/date/2026-04-06"
-    api_url = _station_timeseries_url(station_code="KLAX", country_code="US")
+    api_url = _station_historical_url(station_code="KLAX", country_code="US", target_date=date(2026, 4, 6))
     daily_html = (
         '"SUN_API_KEY":"test-key",'
         '"calendarDayTemperatureMax":[88],'
@@ -712,7 +745,7 @@ def test_wunderground_same_day_observation_prefers_timeseries_observations_over_
 def test_wunderground_same_day_observation_marks_empty_timeseries_as_not_yet_available() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ny/new-york-city/KLGA"
     dated_daily_url = f"{daily_url}/date/2026-04-07"
-    api_url = _station_timeseries_url(station_code="KLGA", country_code="US")
+    api_url = _station_historical_url(station_code="KLGA", country_code="US", target_date=date(2026, 4, 7))
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {
@@ -749,7 +782,7 @@ def test_wunderground_same_day_observation_marks_empty_timeseries_as_not_yet_ava
     assert snapshot.metadata["reason"] == "wunderground_observation_not_yet_available"
 
 
-def test_wunderground_same_day_observation_uses_hourly_history_for_shenzhen() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_shenzhen() -> None:
     target_date = date(2026, 4, 8)
     source_url = "https://www.wunderground.com/history/daily/cn/shenzhen/ZGSZ"
     provider = _FakeRoutedWundergroundProvider(
@@ -797,15 +830,16 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_shenzhen() ->
 
     assert snapshot is not None
     assert snapshot.status == "success"
-    assert snapshot.observed_high_c == Decimal("26.111")
-    assert snapshot.observed_high_bucket_c == 26
-    assert snapshot.metadata["observation_mode"] == "hourly_history"
-    assert snapshot.metadata["hourly_source_url"] == "fake://hourly-history"
-    assert provider.hourly_history_calls == 1
+    assert snapshot.observed_high_c == Decimal("27.222")
+    assert snapshot.observed_high_bucket_c == 27
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
+    assert provider.hourly_history_calls == 0
     assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_chicago() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_chicago() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/us/il/chicago/KORD"
     provider = _FakeRoutedWundergroundProvider(
@@ -854,13 +888,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_chicago() -> None
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("3.333")
     assert snapshot.observed_high_bucket_c == 3
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_shanghai() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_shanghai() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/cn/shanghai/ZSPD"
     provider = _FakeRoutedWundergroundProvider(
@@ -910,13 +945,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_shanghai() -> Non
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("15.000")
     assert snapshot.observed_high_bucket_c == 15
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_london() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_london() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/gb/london/EGLC"
     provider = _FakeRoutedWundergroundProvider(
@@ -966,13 +1002,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_london() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("17.778")
     assert snapshot.observed_high_bucket_c == 18
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_seoul() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_seoul() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/kr/incheon/RKSI"
     provider = _FakeRoutedWundergroundProvider(
@@ -993,6 +1030,16 @@ def test_wunderground_same_day_observation_uses_timeseries_for_seoul() -> None:
                 _weather_hourly_point("2026-04-07T16:00:00+09:00", temp=50),
                 _weather_hourly_point("2026-04-07T16:30:00+09:00", temp=50),
                 _weather_hourly_point("2026-04-07T17:00:00+09:00", temp=50),
+            ],
+        ),
+        historical_observation_reference=_temperature_reference(
+            target_date=target_date,
+            source_url=source_url,
+            hourly_source_url="fake://historical-json",
+            points=[
+                _weather_hourly_point("2026-04-07T16:00:00+09:00", temp=50),
+                _weather_hourly_point("2026-04-07T16:30:00+09:00", temp=50),
+                _weather_hourly_point("2026-04-07T17:00:00+09:00", temp=52),
             ],
         ),
     )
@@ -1020,15 +1067,16 @@ def test_wunderground_same_day_observation_uses_timeseries_for_seoul() -> None:
 
     assert snapshot is not None
     assert snapshot.status == "success"
-    assert snapshot.observed_high_c == Decimal("10.000")
-    assert snapshot.observed_high_bucket_c == 10
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.observed_high_c == Decimal("11.111")
+    assert snapshot.observed_high_bucket_c == 11
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_denver() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_denver() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/us/co/aurora/KBKF"
     provider = _FakeRoutedWundergroundProvider(
@@ -1078,13 +1126,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_denver() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("20.556")
     assert snapshot.observed_high_bucket_c == 20
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_milan() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_milan() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/it/milan/LIMC"
     provider = _FakeRoutedWundergroundProvider(
@@ -1134,13 +1183,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_milan() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("25.000")
     assert snapshot.observed_high_bucket_c == 25
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_munich() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_munich() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/de/munich/EDDM"
     provider = _FakeRoutedWundergroundProvider(
@@ -1190,13 +1240,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_munich() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("17.778")
     assert snapshot.observed_high_bucket_c == 18
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_paris() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_paris() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/fr/paris/LFPG"
     provider = _FakeRoutedWundergroundProvider(
@@ -1246,13 +1297,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_paris() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("22.778")
     assert snapshot.observed_high_bucket_c == 23
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_nyc() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_nyc() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/us/ny/new-york-city/KLGA"
     provider = _FakeRoutedWundergroundProvider(
@@ -1302,13 +1354,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_nyc() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("11.667")
     assert snapshot.observed_high_bucket_c == 11
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_amsterdam() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_amsterdam() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/nl/amsterdam/EHAM"
     provider = _FakeRoutedWundergroundProvider(
@@ -1358,13 +1411,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_amsterdam() -> No
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("16.111")
     assert snapshot.observed_high_bucket_c == 16
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_toronto() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_toronto() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/ca/mississauga/CYYZ"
     provider = _FakeRoutedWundergroundProvider(
@@ -1414,13 +1468,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_toronto() -> None
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("1.111")
     assert snapshot.observed_high_bucket_c == 1
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_beijing() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_beijing() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/cn/beijing/ZBAA"
     provider = _FakeRoutedWundergroundProvider(
@@ -1470,13 +1525,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_beijing() -> None
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("16.111")
     assert snapshot.observed_high_bucket_c == 16
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_wellington() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_wellington() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/nz/wellington/NZWN"
     provider = _FakeRoutedWundergroundProvider(
@@ -1526,13 +1582,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_wellington() -> N
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("17.222")
     assert snapshot.observed_high_bucket_c == 17
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_mexico_city() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_mexico_city() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/mx/mexico-city/MMMX"
     provider = _FakeRoutedWundergroundProvider(
@@ -1582,13 +1639,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_mexico_city() -> 
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("25.000")
     assert snapshot.observed_high_bucket_c == 25
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_dallas() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_dallas() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/us/tx/dallas/KDAL"
     provider = _FakeRoutedWundergroundProvider(
@@ -1638,13 +1696,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_dallas() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("22.222")
     assert snapshot.observed_high_bucket_c == 22
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_singapore() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_singapore() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/sg/singapore/WSSS"
     provider = _FakeRoutedWundergroundProvider(
@@ -1694,13 +1753,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_singapore() -> No
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("27.222")
     assert snapshot.observed_high_bucket_c == 27
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_madrid() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_madrid() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/es/madrid/LEMD"
     provider = _FakeRoutedWundergroundProvider(
@@ -1750,13 +1810,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_madrid() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("22.222")
     assert snapshot.observed_high_bucket_c == 22
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_buenos_aires() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_buenos_aires() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/ar/buenos-aires/SABE"
     provider = _FakeRoutedWundergroundProvider(
@@ -1806,13 +1867,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_buenos_aires() ->
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("18.889")
     assert snapshot.observed_high_bucket_c == 19
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_austin() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_austin() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/us/tx/austin/KAUS"
     provider = _FakeRoutedWundergroundProvider(
@@ -1862,13 +1924,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_austin() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("23.889")
     assert snapshot.observed_high_bucket_c == 24
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_tokyo() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_tokyo() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/jp/tokyo/RJTT"
     provider = _FakeRoutedWundergroundProvider(
@@ -1918,13 +1981,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_tokyo() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("12.778")
     assert snapshot.observed_high_bucket_c == 13
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_los_angeles() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_los_angeles() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
     provider = _FakeRoutedWundergroundProvider(
@@ -1974,13 +2038,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_los_angeles() -> 
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("20.556")
     assert snapshot.observed_high_bucket_c == 20
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_kuala_lumpur() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_kuala_lumpur() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/my/kuala-lumpur/WMKK"
     provider = _FakeRoutedWundergroundProvider(
@@ -2030,13 +2095,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_kuala_lumpur() ->
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("35.000")
     assert snapshot.observed_high_bucket_c == 35
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_warsaw() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_warsaw() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/pl/warsaw/EPWA"
     provider = _FakeRoutedWundergroundProvider(
@@ -2086,13 +2152,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_warsaw() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("10.000")
     assert snapshot.observed_high_bucket_c == 10
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_miami() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_miami() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/us/fl/miami/KMIA"
     provider = _FakeRoutedWundergroundProvider(
@@ -2142,13 +2209,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_miami() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("28.333")
     assert snapshot.observed_high_bucket_c == 28
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_seattle() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_seattle() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/us/wa/seattle/KSEA"
     provider = _FakeRoutedWundergroundProvider(
@@ -2198,13 +2266,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_seattle() -> None
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("12.778")
     assert snapshot.observed_high_bucket_c == 13
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_taipei() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_taipei() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/tw/taipei/RCSS"
     provider = _FakeRoutedWundergroundProvider(
@@ -2254,13 +2323,14 @@ def test_wunderground_same_day_observation_uses_timeseries_for_taipei() -> None:
     assert snapshot.status == "success"
     assert snapshot.observed_high_c == Decimal("20.000")
     assert snapshot.observed_high_bucket_c == 20
-    assert snapshot.metadata["observation_mode"] == "observation_timeseries"
-    assert snapshot.metadata["hourly_source_url"] == "fake://timeseries"
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
     assert provider.hourly_history_calls == 0
-    assert provider.observation_timeseries_calls == 1
+    assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_hourly_history_for_chengdu() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_chengdu() -> None:
     target_date = date(2026, 4, 7)
     source_url = "https://www.wunderground.com/history/daily/cn/chengdu/ZUUU"
     provider = _FakeRoutedWundergroundProvider(
@@ -2308,15 +2378,16 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_chengdu() -> 
 
     assert snapshot is not None
     assert snapshot.status == "success"
-    assert snapshot.observed_high_c == Decimal("20.000")
-    assert snapshot.observed_high_bucket_c == 20
-    assert snapshot.metadata["observation_mode"] == "hourly_history"
-    assert snapshot.metadata["hourly_source_url"] == "fake://hourly-history"
-    assert provider.hourly_history_calls == 1
+    assert snapshot.observed_high_c == Decimal("19.444")
+    assert snapshot.observed_high_bucket_c == 19
+    assert snapshot.metadata["observation_mode"] == "historical_json"
+    assert snapshot.metadata["hourly_source_url"] == "fake://historical-json"
+    assert provider.hourly_history_calls == 0
     assert provider.observation_timeseries_calls == 0
+    assert provider.historical_observation_calls == 1
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_atlanta() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_atlanta() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="Atlanta",
         display_name="Atlanta",
@@ -2328,7 +2399,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_atlanta() -> None
         station_name="Hartsfield-Jackson Atlanta International Airport",
         source_url="https://www.wunderground.com/history/daily/us/ga/atlanta/KATL",
         built_at=datetime(2026, 4, 7, 19, 30, tzinfo=UTC),
-        expected_mode="observation_timeseries",
+        expected_mode="historical_json",
         expected_high_c=Decimal("22.222"),
         expected_high_bucket_c=22,
         hourly_points=[
@@ -2343,7 +2414,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_atlanta() -> None
     )
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_houston() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_houston() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="Houston",
         display_name="Houston",
@@ -2355,7 +2426,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_houston() -> None
         station_name="George Bush Intercontinental Airport",
         source_url="https://www.wunderground.com/history/daily/us/tx/houston/KIAH",
         built_at=datetime(2026, 4, 7, 20, 0, tzinfo=UTC),
-        expected_mode="observation_timeseries",
+        expected_mode="historical_json",
         expected_high_c=Decimal("27.778"),
         expected_high_bucket_c=28,
         hourly_points=[
@@ -2370,7 +2441,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_houston() -> None
     )
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_san_francisco() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_san_francisco() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="San Francisco",
         display_name="San Francisco",
@@ -2382,7 +2453,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_san_francisco() -
         station_name="San Francisco International Airport",
         source_url="https://www.wunderground.com/history/daily/us/ca/san-francisco/KSFO",
         built_at=datetime(2026, 4, 7, 22, 30, tzinfo=UTC),
-        expected_mode="observation_timeseries",
+        expected_mode="historical_json",
         expected_high_c=Decimal("17.222"),
         expected_high_bucket_c=17,
         hourly_points=[
@@ -2397,7 +2468,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_san_francisco() -
     )
 
 
-def test_wunderground_same_day_observation_uses_hourly_history_for_panama_city() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_panama_city() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="Panama City",
         display_name="Panama City",
@@ -2409,9 +2480,9 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_panama_city()
         station_name="Tocumen International Airport",
         source_url="https://www.wunderground.com/history/daily/pa/panama-city/MPTO",
         built_at=datetime(2026, 4, 7, 21, 0, tzinfo=UTC),
-        expected_mode="hourly_history",
-        expected_high_c=Decimal("33.333"),
-        expected_high_bucket_c=33,
+        expected_mode="historical_json",
+        expected_high_c=Decimal("32.222"),
+        expected_high_bucket_c=32,
         hourly_points=[
             ("2026-04-07T13:00:00-05:00", 91),
             ("2026-04-07T14:00:00-05:00", 92),
@@ -2423,7 +2494,100 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_panama_city()
     )
 
 
-def test_wunderground_same_day_observation_uses_hourly_history_for_chongqing() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_lagos() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="Lagos",
+        display_name="Lagos",
+        timezone_name="Africa/Lagos",
+        target_date=date(2026, 4, 13),
+        latitude=6.5244,
+        longitude=3.3792,
+        station_id="DNMM",
+        station_name="Lagos",
+        source_url="https://www.wunderground.com/history/daily/ng/lagos/DNMM",
+        built_at=datetime(2026, 4, 13, 11, 30, tzinfo=UTC),
+        expected_mode="historical_json",
+        expected_high_c=Decimal("33.889"),
+        expected_high_bucket_c=34,
+        hourly_points=[
+            ("2026-04-13T09:00:00+01:00", 88),
+            ("2026-04-13T10:00:00+01:00", 88),
+        ],
+        timeseries_points=[
+            ("2026-04-13T09:00:00+01:00", 88),
+            ("2026-04-13T10:00:00+01:00", 88),
+            ("2026-04-13T11:00:00+01:00", 91),
+            ("2026-04-13T12:00:00+01:00", 93),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_historical_json_for_cape_town() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="Cape Town",
+        display_name="Cape Town",
+        timezone_name="Africa/Johannesburg",
+        target_date=date(2026, 4, 13),
+        latitude=-33.9249,
+        longitude=18.4241,
+        station_id="FACT",
+        station_name="Cape Town International Airport",
+        source_url="https://www.wunderground.com/history/daily/za/cape-town/FACT",
+        built_at=datetime(2026, 4, 13, 11, 30, tzinfo=UTC),
+        expected_mode="historical_json",
+        expected_high_c=Decimal("25.000"),
+        expected_high_bucket_c=25,
+        hourly_points=[
+            ("2026-04-13T09:00:00+02:00", 66),
+            ("2026-04-13T10:00:00+02:00", 70),
+            ("2026-04-13T11:00:00+02:00", 73),
+            ("2026-04-13T12:00:00+02:00", 77),
+            ("2026-04-13T13:00:00+02:00", 78),
+        ],
+        timeseries_points=[
+            ("2026-04-13T09:00:00+02:00", 66),
+            ("2026-04-13T10:00:00+02:00", 72),
+            ("2026-04-13T11:00:00+02:00", 73),
+            ("2026-04-13T11:54:00+02:00", 77),
+            ("2026-04-13T12:00:00+02:00", 77),
+            ("2026-04-13T13:00:00+02:00", 77),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_historical_json_for_jeddah() -> None:
+    _assert_routed_wunderground_snapshot(
+        city_key="Jeddah",
+        display_name="Jeddah",
+        timezone_name="Asia/Riyadh",
+        target_date=date(2026, 4, 13),
+        latitude=21.4858,
+        longitude=39.1925,
+        station_id="OEJN",
+        station_name="King Abdulaziz International Airport",
+        source_url="https://www.wunderground.com/history/daily/sa/jeddah/OEJN",
+        built_at=datetime(2026, 4, 13, 11, 30, tzinfo=UTC),
+        expected_mode="historical_json",
+        expected_high_c=Decimal("28.889"),
+        expected_high_bucket_c=29,
+        hourly_points=[
+            ("2026-04-13T10:00:00+03:00", 82),
+            ("2026-04-13T11:00:00+03:00", 85),
+            ("2026-04-13T12:00:00+03:00", 86),
+            ("2026-04-13T13:00:00+03:00", 86),
+            ("2026-04-13T14:00:00+03:00", 85),
+        ],
+        timeseries_points=[
+            ("2026-04-13T10:00:00+03:00", 82),
+            ("2026-04-13T11:00:00+03:00", 84),
+            ("2026-04-13T12:00:00+03:00", 84),
+            ("2026-04-13T13:00:00+03:00", 84),
+            ("2026-04-13T14:00:00+03:00", 84),
+        ],
+    )
+
+
+def test_wunderground_same_day_observation_uses_historical_json_for_chongqing() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="chongqing",
         display_name="Chongqing",
@@ -2435,9 +2599,9 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_chongqing() -
         station_name="Chongqing Jiangbei International Airport",
         source_url="https://www.wunderground.com/history/daily/cn/chongqing/ZUCK",
         built_at=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
-        expected_mode="hourly_history",
-        expected_high_c=Decimal("22.222"),
-        expected_high_bucket_c=22,
+        expected_mode="historical_json",
+        expected_high_c=Decimal("21.667"),
+        expected_high_bucket_c=21,
         hourly_points=[
             ("2026-04-07T16:00:00+08:00", 70),
             ("2026-04-07T17:00:00+08:00", 72),
@@ -2449,7 +2613,7 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_chongqing() -
     )
 
 
-def test_wunderground_same_day_observation_uses_hourly_history_for_wuhan() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_wuhan() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="wuhan",
         display_name="Wuhan",
@@ -2461,9 +2625,9 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_wuhan() -> No
         station_name="Wuhan Tianhe International Airport",
         source_url="https://www.wunderground.com/history/daily/cn/wuhan/ZHHH",
         built_at=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
-        expected_mode="hourly_history",
-        expected_high_c=Decimal("25.000"),
-        expected_high_bucket_c=25,
+        expected_mode="historical_json",
+        expected_high_c=Decimal("24.444"),
+        expected_high_bucket_c=24,
         hourly_points=[
             ("2026-04-07T15:00:00+08:00", 75),
             ("2026-04-07T16:00:00+08:00", 77),
@@ -2475,7 +2639,7 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_wuhan() -> No
     )
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_lucknow() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_lucknow() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="lucknow",
         display_name="Lucknow",
@@ -2487,7 +2651,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_lucknow() -> None
         station_name="Chaudhary Charan Singh International Airport",
         source_url="https://www.wunderground.com/history/daily/in/lucknow/VILK",
         built_at=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
-        expected_mode="observation_timeseries",
+        expected_mode="historical_json",
         expected_high_c=Decimal("35.000"),
         expected_high_bucket_c=35,
         hourly_points=[
@@ -2502,7 +2666,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_lucknow() -> None
     )
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_ankara() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_ankara() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="Ankara",
         display_name="Ankara",
@@ -2514,7 +2678,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_ankara() -> None:
         station_name="Esenboga Airport",
         source_url="https://www.wunderground.com/history/daily/tr/ankara/LTAC",
         built_at=datetime(2026, 4, 7, 15, 0, tzinfo=UTC),
-        expected_mode="observation_timeseries",
+        expected_mode="historical_json",
         expected_high_c=Decimal("16.111"),
         expected_high_bucket_c=16,
         hourly_points=[
@@ -2528,7 +2692,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_ankara() -> None:
     )
 
 
-def test_wunderground_same_day_observation_uses_hourly_history_for_busan() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_busan() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="busan",
         display_name="Busan",
@@ -2540,9 +2704,9 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_busan() -> No
         station_name="Gimhae International Airport",
         source_url="https://www.wunderground.com/history/daily/kr/busan/RKPK",
         built_at=datetime(2026, 4, 7, 10, 0, tzinfo=UTC),
-        expected_mode="hourly_history",
-        expected_high_c=Decimal("16.111"),
-        expected_high_bucket_c=16,
+        expected_mode="historical_json",
+        expected_high_c=Decimal("15.556"),
+        expected_high_bucket_c=15,
         hourly_points=[
             ("2026-04-07T15:00:00+09:00", 59),
             ("2026-04-07T16:00:00+09:00", 61),
@@ -2554,7 +2718,7 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_busan() -> No
     )
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_helsinki() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_helsinki() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="helsinki",
         display_name="Helsinki",
@@ -2566,7 +2730,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_helsinki() -> Non
         station_name="Helsinki Airport",
         source_url="https://www.wunderground.com/history/daily/fi/helsinki/EFHK",
         built_at=datetime(2026, 4, 7, 13, 0, tzinfo=UTC),
-        expected_mode="observation_timeseries",
+        expected_mode="historical_json",
         expected_high_c=Decimal("10.000"),
         expected_high_bucket_c=10,
         hourly_points=[
@@ -2581,7 +2745,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_helsinki() -> Non
     )
 
 
-def test_wunderground_same_day_observation_uses_hourly_history_for_sao_paulo() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_sao_paulo() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="sao paulo",
         display_name="Sao Paulo",
@@ -2593,9 +2757,9 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_sao_paulo() -
         station_name="Sao Paulo/Guarulhos International Airport",
         source_url="https://www.wunderground.com/history/daily/br/sao-paulo/SBGR",
         built_at=datetime(2026, 4, 7, 18, 0, tzinfo=UTC),
-        expected_mode="hourly_history",
-        expected_high_c=Decimal("26.111"),
-        expected_high_bucket_c=26,
+        expected_mode="historical_json",
+        expected_high_c=Decimal("25.556"),
+        expected_high_bucket_c=25,
         hourly_points=[
             ("2026-04-07T13:00:00-03:00", 77),
             ("2026-04-07T14:00:00-03:00", 79),
@@ -2607,7 +2771,7 @@ def test_wunderground_same_day_observation_uses_hourly_history_for_sao_paulo() -
     )
 
 
-def test_wunderground_same_day_observation_uses_timeseries_for_jakarta() -> None:
+def test_wunderground_same_day_observation_uses_historical_json_for_jakarta() -> None:
     _assert_routed_wunderground_snapshot(
         city_key="jakarta",
         display_name="Jakarta",
@@ -2619,7 +2783,7 @@ def test_wunderground_same_day_observation_uses_timeseries_for_jakarta() -> None
         station_name="Soekarno-Hatta International Airport",
         source_url="https://www.wunderground.com/history/daily/id/jakarta/WIII",
         built_at=datetime(2026, 4, 7, 12, 0, tzinfo=UTC),
-        expected_mode="observation_timeseries",
+        expected_mode="historical_json",
         expected_high_c=Decimal("31.111"),
         expected_high_bucket_c=31,
         hourly_points=[

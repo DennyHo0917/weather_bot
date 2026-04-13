@@ -24,7 +24,7 @@ _DEFAULT_PULLBACK_BREAKOUT_START_LOCAL_TIME = time(hour=13)
 _DEFAULT_WUNDERGROUND_PULLBACK_LOCAL_TIME = time(hour=15)
 _NEW_HIGH_SIGNAL_MAX_AGE_MINUTES = 15
 _WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON = "wunderground_observation_not_yet_available"
-_WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT = "observation_timeseries"
+_WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT = "historical_json"
 _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY = {
     # Derived from local Wunderground runtime snapshots on 2026-04-08.
     # Observed pullback medians are preferred. Cities without observed pullback
@@ -75,51 +75,7 @@ _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY = {
     "wuhan": time(hour=19),
 }
 _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY = {
-    # These cities have been manually verified against Wunderground's published
-    # same-day observation tables and need explicit routing.
-    "amsterdam": "observation_timeseries",
-    "ankara": "observation_timeseries",
-    "atlanta": "observation_timeseries",
-    "austin": "observation_timeseries",
-    "beijing": "observation_timeseries",
-    "buenos aires": "observation_timeseries",
-    "busan": "hourly_history",
-    "cape town": "hourly_history",
-    "chicago": "observation_timeseries",
-    "chengdu": "hourly_history",
-    "chongqing": "hourly_history",
-    "dallas": "observation_timeseries",
-    "denver": "observation_timeseries",
-    "helsinki": "observation_timeseries",
-    "houston": "observation_timeseries",
-    "jakarta": "observation_timeseries",
-    "jeddah": "hourly_history",
-    "london": "observation_timeseries",
-    "lagos": "hourly_history",
-    "lucknow": "observation_timeseries",
-    "madrid": "observation_timeseries",
-    "milan": "observation_timeseries",
-    "mexico city": "observation_timeseries",
-    "panama city": "hourly_history",
-    "munich": "observation_timeseries",
-    "nyc": "observation_timeseries",
-    "paris": "observation_timeseries",
-    "san francisco": "observation_timeseries",
-    "sao paulo": "hourly_history",
-    "seoul": "observation_timeseries",
-    "singapore": "observation_timeseries",
-    "shanghai": "observation_timeseries",
-    "shenzhen": "hourly_history",
-    "tokyo": "observation_timeseries",
-    "toronto": "observation_timeseries",
-    "wellington": "observation_timeseries",
-    "los angeles": "observation_timeseries",
-    "kuala lumpur": "observation_timeseries",
-    "warsaw": "observation_timeseries",
-    "miami": "observation_timeseries",
-    "seattle": "observation_timeseries",
-    "taipei": "observation_timeseries",
-    "wuhan": "hourly_history",
+    city_key: "historical_json" for city_key in _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY
 }
 
 
@@ -262,22 +218,13 @@ class TemperatureOfficialObservationService:
         observation_mode = _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT
 
         if same_local_day:
-            observation_mode = _wunderground_same_day_observation_mode(
-                city_key=request.city_key,
-            )
+            observation_mode = _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT
             try:
-                if observation_mode == "hourly_history":
-                    reference = self._wunderground_provider.fetch_hourly_history(
-                        city=city,
-                        target_date=request.target_date,
-                        source_url=request.resolution_source.url,
-                    )
-                else:
-                    reference = self._wunderground_provider.fetch_observation_timeseries(
-                        city=city,
-                        target_date=request.target_date,
-                        source_url=request.resolution_source.url,
-                    )
+                reference = self._wunderground_provider.fetch_historical_observations(
+                    city=city,
+                    target_date=request.target_date,
+                    source_url=request.resolution_source.url,
+                )
             except ExternalApiUnavailableError as exc:
                 if _is_wunderground_observation_not_yet_available(
                     exc,
@@ -291,13 +238,13 @@ class TemperatureOfficialObservationService:
                 return self._failed_snapshot(
                     request=request,
                     built_at=built_at,
-                    reason="wunderground_timeseries_observation_unavailable",
+                    reason="wunderground_historical_observation_unavailable",
                 )
             except Exception as exc:
                 return self._failed_snapshot(
                     request=request,
                     built_at=built_at,
-                    reason=f"wunderground_timeseries_observation_unavailable:{exc}",
+                    reason=f"wunderground_historical_observation_unavailable:{exc}",
                 )
         else:
             try:
@@ -605,6 +552,8 @@ def _convert_legacy_hourly_point(raw_point) -> object:
     return HourlyTemperaturePoint(
         ts_utc=raw_point.local_time.astimezone(UTC),
         temp_c=raw_point.temperature_c,
+        temp_ref=raw_point.temperature_f,
+        reference_unit="F",
     )
 
 
@@ -614,6 +563,8 @@ def _convert_point(*, ts_utc: datetime, temp_c: Decimal):
     return HourlyTemperaturePoint(
         ts_utc=ts_utc,
         temp_c=temp_c,
+        temp_ref=temp_c,
+        reference_unit="C",
     )
 
 

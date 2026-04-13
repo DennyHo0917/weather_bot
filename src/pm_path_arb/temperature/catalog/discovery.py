@@ -545,22 +545,17 @@ class TemperatureMarketCatalogService:
         return end_date.date()
 
     def _enrich_event_payload(self, event_payload: dict[str, Any]) -> dict[str, Any]:
-        if self._search_source is None:
-            return event_payload
-        event_id = str(event_payload.get("id") or "").strip()
-        if not event_id:
-            return event_payload
-        detail_getter = getattr(self._search_source, "get_event", None)
-        if not callable(detail_getter):
-            return event_payload
-        try:
-            detailed_payload = detail_getter(event_id)
-        except Exception:
-            return event_payload
-        if not isinstance(detailed_payload, dict):
-            return event_payload
         merged = dict(event_payload)
-        merged.update(detailed_payload)
+        event_id = str(event_payload.get("id") or "").strip()
+        if self._search_source is not None and event_id:
+            detail_getter = getattr(self._search_source, "get_event", None)
+            if callable(detail_getter):
+                try:
+                    detailed_payload = detail_getter(event_id)
+                except Exception:
+                    detailed_payload = None
+                if isinstance(detailed_payload, dict):
+                    merged.update(detailed_payload)
         return merged
 
     @staticmethod

@@ -28,3 +28,5 @@ class ResolutionSource(TemperatureBaseModel):
 class HourlyTemperaturePoint(TemperatureBaseModel):
     ts_utc: datetime
     temp_c: Decimal
+    temp_ref: Decimal | None = None
+    reference_unit: str = "C"

@@ -112,11 +112,11 @@ def test_resolution_parser_extracts_station_code_from_url_path() -> None:
     resolution_source = parser.build_resolution_source(
         timezone="America/New_York",
         metric=TemperatureMetric.DAILY_HIGH,
-        text_candidates=["https://example.com/weather/us/ny/new-york-city/KNYC"],
+        text_candidates=["https://example.com/weather/us/ny/new-york-city/KLGA"],
     )
 
     assert resolution_source is not None
-    assert resolution_source.station_id == "KNYC"
+    assert resolution_source.station_id == "KLGA"
     assert resolution_source.metadata["station_id_source"] == "url_segment"
 
 
@@ -258,12 +258,12 @@ def test_alignment_service_uses_station_registry_for_weather_station_code() -> N
             source_name="official_station",
             timezone="America/New_York",
             metric=TemperatureMetric.DAILY_HIGH,
-            station_id="KNYC",
+            station_id="KLGA",
         ),
     )
 
-    assert resolution.latitude == 40.7794
-    assert resolution.longitude == -73.969
+    assert resolution.latitude == 40.7769
+    assert resolution.longitude == -73.874
     assert resolution.contract_alignment_mode == "station_id_aligned"
     assert resolution.metadata["alignment_source"] == "station_registry_id"
 
@@ -279,12 +279,12 @@ def test_alignment_service_uses_station_registry_for_station_name() -> None:
             source_name="official_station",
             timezone="America/New_York",
             metric=TemperatureMetric.DAILY_HIGH,
-            station_name="Central Park weather station",
+            station_name="LaGuardia Airport",
         ),
     )
 
-    assert resolution.latitude == 40.7794
-    assert resolution.longitude == -73.969
+    assert resolution.latitude == 40.7769
+    assert resolution.longitude == -73.874
     assert resolution.contract_alignment_mode == "station_name_aligned"
     assert resolution.metadata["alignment_source"] == "station_registry_name"
 
