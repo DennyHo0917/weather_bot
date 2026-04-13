@@ -48,12 +48,12 @@ from pm_path_arb.temperature.types import (
     CandidateState,
     ProviderStatus,
     TemperatureAlphaStatus,
+    TemperatureBucketShape,
 )
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_MIN_PROFIT = Decimal("0.05")
-_NEXT_DAY_NO_BAND_RADIUS_C = 2
-_NEXT_DAY_NO_BAND_RADIUS_F = 3
+_BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 2
 _SAME_DAY_NO_FORECAST_START_HOUR = 1
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _NEXT_DAY_NO_BAND_REASON = "next_day_prediction_outside_range_no"
@@ -137,9 +137,86 @@ def _unique_predicted_buckets(*values: int | None) -> tuple[int, ...]:
     return tuple(unique)
 
 
-def _protected_band_bounds(*, predicted_bucket: int, unit: str) -> tuple[int, int]:
-    radius = _NEXT_DAY_NO_BAND_RADIUS_F if unit.upper() == "F" else _NEXT_DAY_NO_BAND_RADIUS_C
-    return predicted_bucket - radius, predicted_bucket + radius
+def _finite_bucket_span(bucket: TemperatureBucketMarket, *, unit: str) -> int | None:
+    lower, upper = bucket.integer_bounds(unit=unit)
+    if lower is None or upper is None or upper < lower:
+        return None
+    return upper - lower + 1
+
+
+def _typical_bucket_span(
+    *,
+    event: TemperatureMarketEvent,
+    unit: str,
+) -> int:
+    spans = [
+        span
+        for span in (
+            _finite_bucket_span(bucket, unit=unit)
+            for bucket in event.buckets
+        )
+        if span is not None and span > 0
+    ]
+    return min(spans) if spans else 1
+
+
+def _predicted_center_bucket(
+    *,
+    event: TemperatureMarketEvent,
+    predicted_bucket: int,
+    unit: str,
+) -> TemperatureBucketMarket | None:
+    containing = [
+        bucket
+        for bucket in event.buckets
+        if bucket.contains_integer_value(predicted_bucket, unit=unit)
+    ]
+    if not containing:
+        return None
+
+    def sort_key(bucket: TemperatureBucketMarket) -> tuple[int, int, int, int]:
+        lower, upper = bucket.integer_bounds(unit=unit)
+        finite = lower is not None and upper is not None
+        span = (upper - lower + 1) if finite else 1_000_000
+        lower_sort = lower if lower is not None else -1_000_000
+        shape_priority = (
+            0
+            if bucket.bucket_shape in {TemperatureBucketShape.EXACT, TemperatureBucketShape.BOUNDED}
+            else 1
+        )
+        return (shape_priority, span, lower_sort, 0 if finite else 1)
+
+    return min(containing, key=sort_key)
+
+
+def _protected_band_bounds(
+    *,
+    event: TemperatureMarketEvent,
+    predicted_bucket: int,
+    unit: str,
+) -> tuple[int, int]:
+    typical_span = _typical_bucket_span(event=event, unit=unit)
+    extension = typical_span * _BUY_NO_PROTECTED_BUCKETS_PER_SIDE
+    center_bucket = _predicted_center_bucket(
+        event=event,
+        predicted_bucket=predicted_bucket,
+        unit=unit,
+    )
+    if center_bucket is None:
+        return predicted_bucket - extension, predicted_bucket + extension
+
+    lower, upper = center_bucket.integer_bounds(unit=unit)
+    if center_bucket.bucket_shape is TemperatureBucketShape.OPEN_LOW:
+        effective_upper = upper if upper is not None else predicted_bucket
+        effective_lower = effective_upper - typical_span + 1
+        return effective_lower, effective_upper + extension
+    if center_bucket.bucket_shape is TemperatureBucketShape.OPEN_HIGH:
+        effective_lower = lower if lower is not None else predicted_bucket
+        effective_upper = effective_lower + typical_span - 1
+        return effective_lower - extension, effective_upper
+    if lower is None or upper is None:
+        return predicted_bucket - extension, predicted_bucket + extension
+    return lower - extension, upper + extension
 
 
 def _same_day_buy_no_forecast_window_open(
@@ -401,7 +478,7 @@ def _bucket_intersects_band(
     )
 
 
-def _build_buy_no_candidate(
+def _build_breakout_no_candidates(
     *,
     event: TemperatureMarketEvent,
     no_fair_values_by_token: dict[str, BucketFairValue],
@@ -409,18 +486,16 @@ def _build_buy_no_candidate(
     forecast_snapshot_id: str,
     created_at: datetime,
     execution: TemperatureExecutionConfig,
-) -> tuple[CandidateEnvelope, ScoredTemperatureOpportunity] | None:
+) -> tuple[list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
-        return None
+        return [], []
     observation = forecast_snapshot.official_observation
     if observation is None or observation.status != "success":
-        return None
+        return [], []
     market_unit = _market_reference_unit(event)
 
-    selected_bucket_index: int | None = None
-    selected_bucket: TemperatureBucketMarket | None = None
-    selected_no_bucket: TemperatureBucketMarket | None = None
-    selected_no_fair_value: BucketFairValue | None = None
+    envelopes: list[CandidateEnvelope] = []
+    scores: list[ScoredTemperatureOpportunity] = []
     for bucket_index, candidate_bucket in sorted(
         enumerate(event.buckets),
         key=lambda item: (
@@ -437,70 +512,55 @@ def _build_buy_no_candidate(
         no_fair_value = no_fair_values_by_token.get(no_bucket.token_id)
         if no_fair_value is None:
             continue
-        selected_bucket_index = bucket_index
-        selected_bucket = candidate_bucket
-        selected_no_bucket = no_bucket
-        selected_no_fair_value = no_fair_value
-        break
-
-    if (
-        selected_bucket_index is None
-        or selected_bucket is None
-        or selected_no_bucket is None
-        or selected_no_fair_value is None
-    ):
-        return None
-    candidate = TradeCandidate(
-        candidate_id=f"{event.market_event_id}:{selected_no_bucket.token_id}:buy_no",
-        city_key=event.city_key,
-        target_date=event.target_date,
-        token_id=selected_no_bucket.token_id,
-        side="buy_no",
-        fair_value=Decimal("1"),
-        market_price=(
-            selected_no_fair_value.explanation.entry_price_assumption
-            or selected_no_fair_value.entry_price_target
-        ),
-        edge=Decimal("1")
-        - (
-            selected_no_fair_value.explanation.entry_price_assumption
-            or selected_no_fair_value.entry_price_target
-        ),
-        ev_net=selected_no_fair_value.ev_net_entry,
-        forecast_snapshot_id=forecast_snapshot_id,
-        state=CandidateState.PRICED,
-        decision_reason=_SAME_DAY_BREAKOUT_LOWER_NO_REASON,
-    )
-    envelope = CandidateEnvelope(
-        candidate=candidate,
-        event=event,
-        bucket=selected_no_bucket,
-        fair_value=selected_no_fair_value,
-        bucket_index=selected_bucket_index,
-        bucket_width_c=1,
-        expected_entry_price=(
-            selected_no_fair_value.explanation.entry_price_assumption
-            or selected_no_fair_value.entry_price_target
-        ),
-    )
-    score = ScoredTemperatureOpportunity(
-        score_id=f"score:{event.market_event_id}:{selected_no_bucket.token_id}:buy_no",
-        market_event_id=event.market_event_id,
-        city_key=event.city_key,
-        target_date=event.target_date,
-        token_id=selected_no_bucket.token_id,
-        estimate_id=f"{forecast_snapshot_id}:buy_no",
-        pricing_id=selected_no_fair_value.pricing_id,
-        bucket_probability=Decimal("1"),
-        entry_ev_net=selected_no_fair_value.ev_net_entry,
-        confidence_score=Decimal("1"),
-        execution_score=Decimal("1"),
-        final_score=selected_no_fair_value.ev_net_entry,
-        rank_within_event=0,
-        suppression_reasons=[],
-        created_at=created_at,
-    )
-    return envelope, score
+        entry_price = (
+            no_fair_value.explanation.entry_price_assumption
+            or no_fair_value.entry_price_target
+        )
+        candidate = TradeCandidate(
+            candidate_id=f"{event.market_event_id}:{no_bucket.token_id}:buy_no",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=no_bucket.token_id,
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=entry_price,
+            edge=Decimal("1") - entry_price,
+            ev_net=no_fair_value.ev_net_entry,
+            forecast_snapshot_id=forecast_snapshot_id,
+            state=CandidateState.PRICED,
+            decision_reason=_SAME_DAY_BREAKOUT_LOWER_NO_REASON,
+        )
+        envelopes.append(
+            CandidateEnvelope(
+                candidate=candidate,
+                event=event,
+                bucket=no_bucket,
+                fair_value=no_fair_value,
+                bucket_index=bucket_index,
+                bucket_width_c=1,
+                expected_entry_price=entry_price,
+            )
+        )
+        scores.append(
+            ScoredTemperatureOpportunity(
+                score_id=f"score:{event.market_event_id}:{no_bucket.token_id}:buy_no",
+                market_event_id=event.market_event_id,
+                city_key=event.city_key,
+                target_date=event.target_date,
+                token_id=no_bucket.token_id,
+                estimate_id=f"{forecast_snapshot_id}:buy_no",
+                pricing_id=no_fair_value.pricing_id,
+                bucket_probability=Decimal("1"),
+                entry_ev_net=no_fair_value.ev_net_entry,
+                confidence_score=Decimal("1"),
+                execution_score=Decimal("1"),
+                final_score=no_fair_value.ev_net_entry,
+                rank_within_event=0,
+                suppression_reasons=[],
+                created_at=created_at,
+            )
+        )
+    return envelopes, _rank_scores(scores)
 
 
 def _pullback_breakout_window_open(
@@ -673,6 +733,7 @@ def _build_predicted_no_band_candidates(
             )
             for protected_bucket in bucket_protected_buckets
             for protected_lower, protected_upper in (_protected_band_bounds(
+                event=event,
                 predicted_bucket=protected_bucket,
                 unit=band_unit,
             ),)
@@ -1049,8 +1110,8 @@ class TemperatureEntryCycleService:
         no_fair_values_by_token = {
             fair_value.token_id: fair_value for fair_value in invalidated_no_fair_values
         }
-        buy_no_result = (
-            _build_buy_no_candidate(
+        breakout_no_envelopes, breakout_no_scores = (
+            _build_breakout_no_candidates(
                 event=event,
                 no_fair_values_by_token=no_fair_values_by_token,
                 forecast_snapshot=forecast_snapshot,
@@ -1059,7 +1120,7 @@ class TemperatureEntryCycleService:
                 execution=execution,
             )
             if include_lower_breakout
-            else None
+            else ([], [])
         )
         pullback_no_fair_values, pullback_no_envelopes, pullback_no_scores = (
             _build_pullback_high_no_candidates(
@@ -1081,22 +1142,24 @@ class TemperatureEntryCycleService:
             scored_opportunities.extend(next_day_no_scores)
         if pullback_no_envelopes:
             scored_opportunities.extend(pullback_no_scores)
-        if buy_no_result is not None:
-            buy_no_envelope, buy_no_score = buy_no_result
+        if breakout_no_envelopes:
+            breakout_token_ids = {
+                envelope.candidate.token_id for envelope in breakout_no_envelopes
+            }
             overlapping_same_day = [
                 envelope
                 for envelope in same_day_no_envelopes
-                if envelope.candidate.token_id == buy_no_envelope.candidate.token_id
+                if envelope.candidate.token_id in breakout_token_ids
             ]
             non_overlapping_same_day = [
                 envelope
                 for envelope in same_day_no_envelopes
-                if envelope.candidate.token_id != buy_no_envelope.candidate.token_id
+                if envelope.candidate.token_id not in breakout_token_ids
             ]
             additional_candidates.extend(overlapping_same_day)
-            additional_candidates.append(buy_no_envelope)
+            additional_candidates.extend(breakout_no_envelopes)
             additional_candidates.extend(non_overlapping_same_day)
-            scored_opportunities.append(buy_no_score)
+            scored_opportunities.extend(breakout_no_scores)
         elif same_day_no_envelopes:
             additional_candidates.extend(same_day_no_envelopes)
         if pullback_no_envelopes:
@@ -1104,7 +1167,7 @@ class TemperatureEntryCycleService:
         if next_day_no_envelopes:
             additional_candidates.extend(next_day_no_envelopes)
         if (
-            buy_no_result is not None
+            breakout_no_envelopes
             or same_day_no_envelopes
             or pullback_no_envelopes
             or next_day_no_envelopes

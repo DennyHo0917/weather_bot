@@ -399,7 +399,7 @@ def test_temperature_entry_cycle_builds_buy_no_candidate_after_official_new_high
     assert any(score.token_id == "no-token-15" for score in result.scored_opportunities)
 
 
-def test_temperature_entry_cycle_builds_buy_no_candidate_from_latest_observed_high_without_delta() -> None:
+def test_temperature_entry_cycle_builds_buy_no_candidates_from_latest_observed_high_without_delta() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 4, 6, 0, tzinfo=UTC)
     event = TemperatureMarketEvent(
@@ -535,9 +535,13 @@ def test_temperature_entry_cycle_builds_buy_no_candidate_from_latest_observed_hi
         now=now,
     )
 
-    assert any(candidate.side == "buy_no" for candidate in result.planned_candidates)
-    assert any(intent.token_id == "no-token-23" for intent in result.execution_intents)
-    assert any(score.token_id == "no-token-23" for score in result.scored_opportunities)
+    planned_token_ids = {candidate.token_id for candidate in result.planned_candidates}
+    intent_token_ids = {intent.token_id for intent in result.execution_intents}
+    scored_token_ids = {score.token_id for score in result.scored_opportunities}
+
+    assert {"no-token-22", "no-token-23"} <= planned_token_ids
+    assert {"no-token-22", "no-token-23"} <= intent_token_ids
+    assert {"no-token-22", "no-token-23"} <= scored_token_ids
 
 
 def test_temperature_entry_cycle_keeps_current_wunderground_bucket_tradeable_until_next_full_degree() -> None:
@@ -1179,20 +1183,20 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
         for candidate in result.planned_candidates
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
-    breakout_tokens = [
+    breakout_tokens = {
         candidate.token_id
         for candidate in result.planned_candidates
         if candidate.decision_reason == "official_new_high_invalidated_lower_exact_bucket"
-    ]
+    }
     overlapping_plans = [
         candidate
         for candidate in result.planned_candidates
-        if candidate.token_id == "no-token-30"
+        if candidate.token_id in {"no-token-29", "no-token-30"}
     ]
 
     assert {"no-token-29", "no-token-30", "no-token-31", "no-token-32"} <= same_day_no_tokens
-    assert breakout_tokens == ["no-token-30"]
-    assert len(overlapping_plans) == 2
+    assert breakout_tokens == {"no-token-29", "no-token-30"}
+    assert len(overlapping_plans) == 4
     assert {
         candidate.decision_reason for candidate in overlapping_plans
     } == {
@@ -1328,11 +1332,17 @@ def test_temperature_entry_cycle_breakout_only_skips_same_day_band_buy_no_candid
         breakout_only=True,
     )
 
-    assert [candidate.token_id for candidate in result.planned_candidates] == ["no-token-30"]
+    assert {candidate.token_id for candidate in result.planned_candidates} == {
+        "no-token-29",
+        "no-token-30",
+    }
     assert {
         candidate.decision_reason for candidate in result.planned_candidates
     } == {"official_new_high_invalidated_lower_exact_bucket"}
-    assert [intent.token_id for intent in result.execution_intents] == ["no-token-30"]
+    assert {intent.token_id for intent in result.execution_intents} == {
+        "no-token-29",
+        "no-token-30",
+    }
 
 
 def test_temperature_entry_cycle_breakout_only_respects_breakout_enabled_flag() -> None:
@@ -2809,6 +2819,261 @@ def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates_for_fahr
     assert "no-token-66-67" in planned_token_ids
     assert "no-token-72-73" not in planned_token_ids
     assert "no-token-74-75" not in planned_token_ids
+    assert "no-token-76-77" not in planned_token_ids
+
+
+def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_by_bucket_distance_for_fahrenheit_market() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 20, 0, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-same-day-no-f",
+        city_key="san-francisco",
+        display_name="San Francisco",
+        timezone="America/Los_Angeles",
+        target_date=date(2026, 4, 2),
+        event_id="evt-same-day-no-f",
+        event_slug="evt-same-day-no-f",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Los_Angeles",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KSFO",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-44-45",
+                token_id="yes-token-44-45",
+                yes_token_id="yes-token-44-45",
+                no_token_id="no-token-44-45",
+                condition_id="condition-44-45",
+                raw_label="Will the highest temperature in San Francisco be between 44-45°F on April 2?",
+                bucket_label="6C to 7C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("44"),
+                upper_bound_ref=Decimal("45"),
+                lower_bound_c=Decimal("6"),
+                upper_bound_c=Decimal("7"),
+                best_bid=Decimal("0.05"),
+                best_ask=Decimal("0.06"),
+                no_best_bid=Decimal("0.92"),
+                no_best_ask=Decimal("0.93"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-46-47",
+                token_id="yes-token-46-47",
+                yes_token_id="yes-token-46-47",
+                no_token_id="no-token-46-47",
+                condition_id="condition-46-47",
+                raw_label="Will the highest temperature in San Francisco be between 46-47°F on April 2?",
+                bucket_label="8C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("46"),
+                upper_bound_ref=Decimal("47"),
+                lower_bound_c=Decimal("8"),
+                upper_bound_c=Decimal("8"),
+                best_bid=Decimal("0.06"),
+                best_ask=Decimal("0.07"),
+                no_best_bid=Decimal("0.91"),
+                no_best_ask=Decimal("0.92"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-48-49",
+                token_id="yes-token-48-49",
+                yes_token_id="yes-token-48-49",
+                no_token_id="no-token-48-49",
+                condition_id="condition-48-49",
+                raw_label="Will the highest temperature in San Francisco be between 48-49°F on April 2?",
+                bucket_label="9C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("48"),
+                upper_bound_ref=Decimal("49"),
+                lower_bound_c=Decimal("9"),
+                upper_bound_c=Decimal("9"),
+                best_bid=Decimal("0.07"),
+                best_ask=Decimal("0.08"),
+                no_best_bid=Decimal("0.90"),
+                no_best_ask=Decimal("0.91"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-50-51",
+                token_id="yes-token-50-51",
+                yes_token_id="yes-token-50-51",
+                no_token_id="no-token-50-51",
+                condition_id="condition-50-51",
+                raw_label="Will the highest temperature in San Francisco be between 50-51°F on April 2?",
+                bucket_label="10C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("50"),
+                upper_bound_ref=Decimal("51"),
+                lower_bound_c=Decimal("10"),
+                upper_bound_c=Decimal("10"),
+                best_bid=Decimal("0.12"),
+                best_ask=Decimal("0.13"),
+                no_best_bid=Decimal("0.85"),
+                no_best_ask=Decimal("0.86"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-52-53",
+                token_id="yes-token-52-53",
+                yes_token_id="yes-token-52-53",
+                no_token_id="no-token-52-53",
+                condition_id="condition-52-53",
+                raw_label="Will the highest temperature in San Francisco be between 52-53°F on April 2?",
+                bucket_label="11C to 12C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("52"),
+                upper_bound_ref=Decimal("53"),
+                lower_bound_c=Decimal("11"),
+                upper_bound_c=Decimal("12"),
+                best_bid=Decimal("0.08"),
+                best_ask=Decimal("0.09"),
+                no_best_bid=Decimal("0.89"),
+                no_best_ask=Decimal("0.90"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-54-55",
+                token_id="yes-token-54-55",
+                yes_token_id="yes-token-54-55",
+                no_token_id="no-token-54-55",
+                condition_id="condition-54-55",
+                raw_label="Will the highest temperature in San Francisco be between 54-55°F on April 2?",
+                bucket_label="13C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("54"),
+                upper_bound_ref=Decimal("55"),
+                lower_bound_c=Decimal("13"),
+                upper_bound_c=Decimal("13"),
+                best_bid=Decimal("0.07"),
+                best_ask=Decimal("0.08"),
+                no_best_bid=Decimal("0.90"),
+                no_best_ask=Decimal("0.91"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-56-57",
+                token_id="yes-token-56-57",
+                yes_token_id="yes-token-56-57",
+                no_token_id="no-token-56-57",
+                condition_id="condition-56-57",
+                raw_label="Will the highest temperature in San Francisco be between 56-57°F on April 2?",
+                bucket_label="14C",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal("56"),
+                upper_bound_ref=Decimal("57"),
+                lower_bound_c=Decimal("14"),
+                upper_bound_c=Decimal("14"),
+                best_bid=Decimal("0.06"),
+                best_ask=Decimal("0.07"),
+                no_best_bid=Decimal("0.91"),
+                no_best_ask=Decimal("0.92"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-same-day-no-f",
+        city_key="san-francisco",
+        target_date=date(2026, 4, 2),
+        probabilities_by_temp_c={
+            8: Decimal("0.05"),
+            9: Decimal("0.10"),
+            10: Decimal("0.35"),
+            11: Decimal("0.25"),
+            12: Decimal("0.15"),
+            13: Decimal("0.05"),
+            14: Decimal("0.05"),
+        },
+        support_min_c=8,
+        support_max_c=14,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-same-day-no-f",
+        city_key="san-francisco",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-same-day-no-f",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("10"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-same-day-no-f",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/us/ca/san-francisco/KSFO",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            predicted_high_c=Decimal("10"),
+            predicted_high_ref=Decimal("50"),
+            reference_unit="F",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=10,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    same_day_no_tokens = {
+        envelope.candidate.token_id
+        for envelope in result.candidate_envelopes
+        if envelope.candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+    assert "no-token-44-45" in same_day_no_tokens
+    assert "no-token-56-57" in same_day_no_tokens
+    assert "no-token-46-47" not in same_day_no_tokens
+    assert "no-token-48-49" not in same_day_no_tokens
+    assert "no-token-50-51" not in same_day_no_tokens
+    assert "no-token-52-53" not in same_day_no_tokens
+    assert "no-token-54-55" not in same_day_no_tokens
 
 
 def test_temperature_entry_cycle_requires_official_next_day_forecast_for_buy_no() -> None:
@@ -3108,6 +3373,64 @@ def _fahrenheit_to_c(value_f: str) -> Decimal:
     )
 
 
+def _bounded_fahrenheit_event(
+    *,
+    market_event_id: str,
+    event_slug: str,
+    bucket_ranges: tuple[tuple[str, str], ...],
+) -> TemperatureMarketEvent:
+    buckets: list[TemperatureBucketMarket] = []
+    for index, (lower_ref, upper_ref) in enumerate(bucket_ranges, start=1):
+        lower_c = _fahrenheit_to_c(lower_ref)
+        upper_c = _fahrenheit_to_c(upper_ref)
+        yes_best_ask = Decimal("0.08") + (Decimal(index - 1) * Decimal("0.02"))
+        no_best_ask = Decimal("0.90") - (Decimal(index - 1) * Decimal("0.02"))
+        buckets.append(
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{lower_ref}-{upper_ref}",
+                token_id=f"yes-token-{lower_ref}-{upper_ref}",
+                yes_token_id=f"yes-token-{lower_ref}-{upper_ref}",
+                no_token_id=f"no-token-{lower_ref}-{upper_ref}",
+                condition_id=f"condition-{lower_ref}-{upper_ref}",
+                raw_label=(
+                    "Will the highest temperature in San Francisco be "
+                    f"between {lower_ref}-{upper_ref}°F on April 1?"
+                ),
+                bucket_label=f"{lower_ref}-{upper_ref}F",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal(lower_ref),
+                upper_bound_ref=Decimal(upper_ref),
+                lower_bound_c=lower_c,
+                upper_bound_c=upper_c,
+                best_bid=max(Decimal("0.01"), yes_best_ask - Decimal("0.01")),
+                best_ask=yes_best_ask,
+                no_best_bid=max(Decimal("0.01"), no_best_ask - Decimal("0.01")),
+                no_best_ask=no_best_ask,
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        )
+    return TemperatureMarketEvent(
+        market_event_id=market_event_id,
+        city_key="San Francisco",
+        display_name="San Francisco",
+        timezone="America/Los_Angeles",
+        target_date=date(2026, 4, 1),
+        event_id=event_slug,
+        event_slug=event_slug,
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Los_Angeles",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KSFO",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=buckets,
+    )
+
+
 def _sf_dual_bucket_event() -> TemperatureMarketEvent:
     return TemperatureMarketEvent(
         market_event_id="event-sf-dual-bucket",
@@ -3355,7 +3678,95 @@ def test_temperature_entry_cycle_invalidates_fahrenheit_dual_bucket_after_true_b
         for candidate in result.planned_candidates
         if candidate.decision_reason == "official_new_high_invalidated_lower_exact_bucket"
     }
-    assert "no-token-56-57" in breakout_tokens
+    assert breakout_tokens == {"no-token-54-55", "no-token-56-57"}
+
+
+def test_temperature_entry_cycle_breakout_avoids_current_fahrenheit_49_50_bucket() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 1, 21, 10, tzinfo=UTC)
+
+    result = service.evaluate_event(
+        event=_bounded_fahrenheit_event(
+            market_event_id="event-breakout-f-49-50",
+            event_slug="evt-breakout-f-49-50",
+            bucket_ranges=(("45", "46"), ("47", "48"), ("49", "50"), ("51", "52")),
+        ),
+        distribution=_sf_dual_bucket_distribution(now),
+        forecast_snapshot=_sf_dual_bucket_snapshot(
+            now,
+            observed_high_ref="50",
+            latest_ref="50",
+        ),
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        breakout_only=True,
+        breakout_signal_types=("new_high",),
+    )
+
+    breakout_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "official_new_high_invalidated_lower_exact_bucket"
+    }
+    assert breakout_tokens == {"no-token-45-46", "no-token-47-48"}
+
+
+def test_temperature_entry_cycle_breakout_avoids_current_fahrenheit_50_51_bucket() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 1, 21, 10, tzinfo=UTC)
+
+    result = service.evaluate_event(
+        event=_bounded_fahrenheit_event(
+            market_event_id="event-breakout-f-50-51",
+            event_slug="evt-breakout-f-50-51",
+            bucket_ranges=(("46", "47"), ("48", "49"), ("50", "51"), ("52", "53")),
+        ),
+        distribution=_sf_dual_bucket_distribution(now),
+        forecast_snapshot=_sf_dual_bucket_snapshot(
+            now,
+            observed_high_ref="50",
+            latest_ref="50",
+        ),
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        breakout_only=True,
+        breakout_signal_types=("new_high",),
+    )
+
+    breakout_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "official_new_high_invalidated_lower_exact_bucket"
+    }
+    assert breakout_tokens == {"no-token-46-47", "no-token-48-49"}
 
 
 def test_temperature_entry_cycle_pullback_breakout_uses_fahrenheit_upper_bounds() -> None:
