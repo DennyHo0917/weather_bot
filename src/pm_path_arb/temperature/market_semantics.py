@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 
 from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket
@@ -12,6 +12,18 @@ def _to_fahrenheit(value_c: Decimal) -> Decimal:
 
 def _to_celsius(value_f: Decimal) -> Decimal:
     return (value_f - Decimal("32")) * Decimal("5") / Decimal("9")
+
+
+def round_temperature_bucket_for_unit(value: Decimal, *, unit: str) -> int:
+    target_unit = unit.upper()
+    if target_unit == "F":
+        return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    if target_unit != "C":
+        raise ValueError(f"unsupported temperature unit: {unit}")
+    lower_bucket = value.to_integral_value(rounding=ROUND_FLOOR)
+    if value - lower_bucket >= Decimal("0.7"):
+        return int(lower_bucket + 1)
+    return int(lower_bucket)
 
 
 def observed_high_bucket_for_unit(
@@ -41,7 +53,7 @@ def observed_high_bucket_for_unit(
             observed_high = _to_celsius(observed_high)
         else:
             return None
-    return int(observed_high.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return round_temperature_bucket_for_unit(observed_high, unit=target_unit)
 
 
 def bucket_contains_observed_high(

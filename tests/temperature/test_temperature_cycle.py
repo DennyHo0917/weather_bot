@@ -22,6 +22,7 @@ from pm_path_arb.temperature.models import (
     TemperatureMarketEvent,
     TemperatureNextDayNoAnchorState,
 )
+from pm_path_arb.temperature.orchestration.cycle import _official_predicted_high_bucket
 from pm_path_arb.temperature.orchestration import TemperatureEntryCycleService
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
 from pm_path_arb.temperature.types import (
@@ -118,6 +119,56 @@ def _distribution() -> TemperatureDistribution:
         support_max_c=21,
         generated_at=datetime.now(UTC),
     )
+
+
+def test_official_predicted_high_bucket_uses_six_seven_rounding_for_celsius() -> None:
+    now = datetime.now(UTC)
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-six-seven-rounding",
+        city_key="beijing",
+        target_date=date(2026, 4, 14),
+        providers=[],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-six-seven-rounding",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/cn/beijing/ZBAA",
+            target_date=date(2026, 4, 14),
+            fetched_at=now,
+            predicted_high_c=Decimal("20.556"),
+            predicted_high_ref=Decimal("20.556"),
+            reference_unit="C",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0"),
+    )
+
+    assert _official_predicted_high_bucket(forecast_snapshot, unit="C") == 20
+
+
+def test_official_predicted_high_bucket_rounds_up_at_point_seven_for_celsius() -> None:
+    now = datetime.now(UTC)
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-six-seven-rounding-up",
+        city_key="beijing",
+        target_date=date(2026, 4, 14),
+        providers=[],
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-six-seven-rounding-up",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/cn/beijing/ZBAA",
+            target_date=date(2026, 4, 14),
+            fetched_at=now,
+            predicted_high_c=Decimal("20.700"),
+            predicted_high_ref=Decimal("20.700"),
+            reference_unit="C",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0"),
+    )
+
+    assert _official_predicted_high_bucket(forecast_snapshot, unit="C") == 21
 
 
 def test_temperature_entry_cycle_produces_create_intent() -> None:

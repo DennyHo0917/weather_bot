@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta
-from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
@@ -12,6 +12,7 @@ from pm_path_arb.temperature.market_semantics import (
     bucket_invalidated_by_observed_high,
     bucket_is_strictly_above_observed_high,
     observed_high_bucket_for_unit,
+    round_temperature_bucket_for_unit,
 )
 from pm_path_arb.temperature.alpha import (
     AlphaAuditRecord,
@@ -115,21 +116,12 @@ def _temperature_point_bucket(point, *, unit: str) -> int:
     source_unit = str(getattr(point, "reference_unit", "C") or "C").upper()
     source_value = getattr(point, "temp_ref", None)
     if source_value is not None and source_unit == target_unit:
-        value = Decimal(str(source_value))
-        if target_unit == "F":
-            return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-        lower_bucket = value.to_integral_value(rounding=ROUND_FLOOR)
-        if value - lower_bucket >= Decimal("0.7"):
-            return int(lower_bucket + 1)
-        return int(lower_bucket)
+        return round_temperature_bucket_for_unit(Decimal(str(source_value)), unit=target_unit)
 
     value_c = point.temp_c
     if target_unit == "F":
-        return int(_to_fahrenheit(value_c).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    lower_bucket = value_c.to_integral_value(rounding=ROUND_FLOOR)
-    if value_c - lower_bucket >= Decimal("0.7"):
-        return int(lower_bucket + 1)
-    return int(lower_bucket)
+        return round_temperature_bucket_for_unit(_to_fahrenheit(value_c), unit=target_unit)
+    return round_temperature_bucket_for_unit(value_c, unit=target_unit)
 
 
 def _convert_predicted_bucket(
@@ -148,7 +140,7 @@ def _convert_predicted_bucket(
         converted = _to_celsius(Decimal(value))
     else:
         raise ValueError(f"unsupported temperature unit conversion: {source_unit} -> {target_unit}")
-    return int(converted.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return round_temperature_bucket_for_unit(converted, unit=target)
 
 
 def _unique_predicted_buckets(*values: int | None) -> tuple[int, ...]:
@@ -265,8 +257,8 @@ def _predicted_high_bucket(
     weighted_sum = sum(Decimal(temp_c) * probability for temp_c, probability in probabilities.items())
     mean_temp_c = weighted_sum / total_probability
     if unit.upper() == "F":
-        return int(_to_fahrenheit(mean_temp_c).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    return int(mean_temp_c.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        return round_temperature_bucket_for_unit(_to_fahrenheit(mean_temp_c), unit=unit)
+    return round_temperature_bucket_for_unit(mean_temp_c, unit=unit)
 
 
 def _official_predicted_high_bucket(
@@ -284,24 +276,18 @@ def _official_predicted_high_bucket(
     requested_unit = unit.upper()
     source_unit = official_forecast.reference_unit.upper()
     if requested_unit == source_unit and official_forecast.predicted_high_ref is not None:
-        return int(
-            official_forecast.predicted_high_ref.quantize(
-                Decimal("1"),
-                rounding=ROUND_HALF_UP,
-            )
+        return round_temperature_bucket_for_unit(
+            official_forecast.predicted_high_ref,
+            unit=requested_unit,
         )
     if requested_unit == "F":
-        return int(
-            _to_fahrenheit(official_forecast.predicted_high_c).quantize(
-                Decimal("1"),
-                rounding=ROUND_HALF_UP,
-            )
+        return round_temperature_bucket_for_unit(
+            _to_fahrenheit(official_forecast.predicted_high_c),
+            unit=requested_unit,
         )
-    return int(
-        official_forecast.predicted_high_c.quantize(
-            Decimal("1"),
-            rounding=ROUND_HALF_UP,
-        )
+    return round_temperature_bucket_for_unit(
+        official_forecast.predicted_high_c,
+        unit=requested_unit,
     )
 
 

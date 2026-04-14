@@ -10,6 +10,7 @@ from pm_path_arb.temperature.forecast.base import ForecastRequest
 from pm_path_arb.temperature.forecast.ensemble import EnsembleBuildResult, TemperatureEnsembleService
 from pm_path_arb.temperature.forecast.official_forecasts import TemperatureOfficialForecastService
 from pm_path_arb.temperature.forecast.observations import TemperatureOfficialObservationService
+from pm_path_arb.temperature.market_semantics import round_temperature_bucket_for_unit
 from pm_path_arb.temperature.forecast.registry import ForecastProviderRegistry
 from pm_path_arb.temperature.models.forecasts import (
     ForecastSnapshot,
@@ -255,7 +256,10 @@ class TemperatureForecastPipelineService:
                 ),
             },
         )
-        representative_bucket = int(representative_high_c.to_integral_value())
+        representative_bucket = round_temperature_bucket_for_unit(
+            representative_high_c,
+            unit="C",
+        )
         distribution = TemperatureDistribution(
             distribution_id=(
                 f"official_only:{request.city_key}:{request.target_date.isoformat()}:{built_at.isoformat()}"
