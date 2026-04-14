@@ -22,6 +22,7 @@ from pm_path_arb.temperature.models.decisions import ExecutionIntent
 from pm_path_arb.temperature.models import (
     ForecastSnapshot,
     PricingSnapshot,
+    TemperatureSameDayNoAnchorState,
     TemperatureCityProfile,
     TemperatureDistribution,
     TemperatureMarketEvent,
@@ -54,6 +55,7 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     allow_buy_yes: bool = True
     allow_buy_no: bool = True
     allowed_token_ids: tuple[str, ...] | None = None
+    same_day_no_anchor_state: TemperatureSameDayNoAnchorState | None = None
     next_day_no_anchor_state: TemperatureNextDayNoAnchorState | None = None
     remaining_t1_cycles: int | None = None
     fee_rate_bps: Decimal = Decimal("0")
@@ -137,6 +139,7 @@ class TemperaturePaperScheduler:
                 allow_buy_yes=cycle_input.allow_buy_yes,
                 allow_buy_no=cycle_input.allow_buy_no,
                 allowed_token_ids=cycle_input.allowed_token_ids,
+                same_day_no_anchor_state=cycle_input.same_day_no_anchor_state,
                 next_day_no_anchor_state=cycle_input.next_day_no_anchor_state,
                 exposure=working_exposure.model_copy(deep=True),
                 kill_switch=kill_switch,

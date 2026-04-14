@@ -66,6 +66,7 @@ class TemperatureTopKSelectionService:
                 allow_buy_no=cycle_input.allow_buy_no,
                 exposure=exposure.model_copy(deep=True),
                 kill_switch=kill_switch,
+                same_day_no_anchor_state=cycle_input.same_day_no_anchor_state,
                 next_day_no_anchor_state=cycle_input.next_day_no_anchor_state,
                 alpha=alpha,
                 pricing=pricing,

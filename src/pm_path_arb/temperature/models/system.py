@@ -37,6 +37,21 @@ class TemperatureNextDayNoAnchorState(TemperatureBaseModel):
     last_shift_confirmed_at: datetime | None = None
 
 
+class TemperatureSameDayNoAnchorState(TemperatureBaseModel):
+    market_event_id: str
+    city_key: str
+    timezone: str
+    target_date: date
+    reference_unit: str = "C"
+    protected_predicted_buckets: tuple[int, ...] = ()
+    anchored_at: datetime
+    source_name: str
+    source_url: str | None = None
+    forecast_id: str | None = None
+    last_seen_predicted_bucket: int | None = None
+    last_seen_at: datetime | None = None
+
+
 class PricingSnapshot(TemperatureBaseModel):
     snapshot_id: str
     market_event_id: str

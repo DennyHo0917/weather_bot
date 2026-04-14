@@ -5,7 +5,11 @@ from pathlib import Path
 
 from pm_path_arb.infra.storage import JsonlModelStore
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
-from pm_path_arb.temperature.models import TemperatureNextDayNoAnchorState, TemperatureRun
+from pm_path_arb.temperature.models import (
+    TemperatureNextDayNoAnchorState,
+    TemperatureRun,
+    TemperatureSameDayNoAnchorState,
+)
 
 
 class FileTemperatureRunStateStore:
@@ -31,6 +35,10 @@ class FileTemperatureRunStateStore:
     @property
     def next_day_no_anchor_state_path(self) -> Path:
         return self._root_dir / "next_day_no_anchor_states.json"
+
+    @property
+    def same_day_no_anchor_state_path(self) -> Path:
+        return self._root_dir / "same_day_no_anchor_states.json"
 
     @property
     def live_maintenance_state_path(self) -> Path:
@@ -76,6 +84,31 @@ class FileTemperatureRunStateStore:
             return {}
         return {
             str(market_event_id): TemperatureNextDayNoAnchorState.model_validate(raw_state)
+            for market_event_id, raw_state in payload.items()
+        }
+
+    def save_same_day_no_anchor_states(
+        self,
+        states: dict[str, TemperatureSameDayNoAnchorState],
+    ) -> Path:
+        path = self.same_day_no_anchor_state_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            market_event_id: state.model_dump(mode="json")
+            for market_event_id, state in sorted(states.items())
+        }
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return path
+
+    def load_same_day_no_anchor_states(self) -> dict[str, TemperatureSameDayNoAnchorState]:
+        path = self.same_day_no_anchor_state_path
+        if not path.exists():
+            return {}
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return {}
+        return {
+            str(market_event_id): TemperatureSameDayNoAnchorState.model_validate(raw_state)
             for market_event_id, raw_state in payload.items()
         }
 

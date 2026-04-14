@@ -31,7 +31,11 @@ from pm_path_arb.temperature.forecast.observations import (
     _official_pullback_breakout_start_local_time,
 )
 from pm_path_arb.temperature.execution import TemperatureExecutionPlanner
-from pm_path_arb.temperature.models import TemperatureCityProfile, TemperatureNextDayNoAnchorState
+from pm_path_arb.temperature.models import (
+    TemperatureCityProfile,
+    TemperatureNextDayNoAnchorState,
+    TemperatureSameDayNoAnchorState,
+)
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.decisions import ExecutionIntent, TradeCandidate
 from pm_path_arb.temperature.models.forecasts import ForecastSnapshot, TemperatureDistribution
@@ -319,14 +323,21 @@ def _same_day_protected_no_anchor_buckets(
     *,
     event: TemperatureMarketEvent,
     forecast_snapshot: ForecastSnapshot,
+    protected_predicted_buckets: tuple[int, ...] = (),
+    persisted_predicted_buckets: tuple[int, ...] = (),
 ) -> tuple[int, ...]:
     market_unit = _market_reference_unit(event)
+    persisted_protected_predicted_buckets = _unique_predicted_buckets(*persisted_predicted_buckets)
     predicted_bucket = _official_predicted_high_bucket(
         forecast_snapshot,
         unit=market_unit,
     )
+    protected_predicted_buckets = _unique_predicted_buckets(
+        *protected_predicted_buckets,
+        predicted_bucket,
+    )
     observation = forecast_snapshot.official_observation
-    if predicted_bucket is None:
+    if not protected_predicted_buckets:
         return _unique_predicted_buckets(
             observed_high_bucket_for_unit(
                 observation,
@@ -334,25 +345,124 @@ def _same_day_protected_no_anchor_buckets(
             )
         )
     if observation is None or observation.status != "success":
-        return _unique_predicted_buckets(predicted_bucket)
+        return protected_predicted_buckets
     if not observation.hourly_points:
+        effective_anchor_bucket = _effective_same_day_no_anchor_bucket(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+        )
+        if not persisted_protected_predicted_buckets:
+            return _unique_predicted_buckets(effective_anchor_bucket)
         return _unique_predicted_buckets(
-            _effective_same_day_no_anchor_bucket(
-                event=event,
-                forecast_snapshot=forecast_snapshot,
-            )
+            *protected_predicted_buckets,
+            effective_anchor_bucket,
         )
 
-    protected_buckets: list[int] = [predicted_bucket]
+    observed_protected_buckets: list[int] = []
     running_high_bucket: int | None = None
+    protection_floor = max(protected_predicted_buckets)
     for point in sorted(observation.hourly_points, key=lambda item: item.ts_utc):
         point_bucket = _temperature_point_bucket(point, unit=market_unit)
         if running_high_bucket is not None and point_bucket <= running_high_bucket:
             continue
         running_high_bucket = point_bucket
-        if point_bucket > predicted_bucket:
-            protected_buckets.append(point_bucket)
-    return _unique_predicted_buckets(*protected_buckets)
+        if point_bucket > protection_floor:
+            observed_protected_buckets.append(point_bucket)
+    return _unique_predicted_buckets(*protected_predicted_buckets, *observed_protected_buckets)
+
+
+class _SameDayNoAnchorEvaluation(TemperatureBaseModel):
+    persisted_predicted_buckets: tuple[int, ...] = ()
+    protected_predicted_buckets: tuple[int, ...] = ()
+    state: TemperatureSameDayNoAnchorState | None = None
+
+
+def _evaluate_same_day_no_anchor(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    prior_state: TemperatureSameDayNoAnchorState | None,
+    execution: TemperatureExecutionConfig,
+    now: datetime,
+) -> _SameDayNoAnchorEvaluation:
+    if (
+        not execution.buy_no
+        or not _is_same_local_day(event=event, now=now)
+        or not _same_day_buy_no_forecast_window_open(event=event, now=now)
+    ):
+        return _SameDayNoAnchorEvaluation(state=prior_state)
+
+    market_unit = _market_reference_unit(event)
+    compatible_state = (
+        prior_state
+        if prior_state is not None
+        and prior_state.market_event_id == event.market_event_id
+        and prior_state.target_date == event.target_date
+        and prior_state.reference_unit.upper() == market_unit
+        else None
+    )
+    persisted_predicted_buckets = (
+        ()
+        if compatible_state is None
+        else compatible_state.protected_predicted_buckets
+    )
+    protected_predicted_buckets = persisted_predicted_buckets
+    official_forecast = forecast_snapshot.official_forecast
+    predicted_bucket = _official_predicted_high_bucket(
+        forecast_snapshot,
+        unit=market_unit,
+    )
+    if (
+        official_forecast is None
+        or official_forecast.status != "success"
+        or predicted_bucket is None
+    ):
+        return _SameDayNoAnchorEvaluation(
+            persisted_predicted_buckets=persisted_predicted_buckets,
+            protected_predicted_buckets=protected_predicted_buckets,
+            state=compatible_state,
+        )
+
+    protected_predicted_buckets = _unique_predicted_buckets(
+        *protected_predicted_buckets,
+        predicted_bucket,
+    )
+    if compatible_state is None:
+        anchored_state = TemperatureSameDayNoAnchorState(
+            market_event_id=event.market_event_id,
+            city_key=event.city_key,
+            timezone=event.timezone,
+            target_date=event.target_date,
+            reference_unit=market_unit,
+            protected_predicted_buckets=protected_predicted_buckets,
+            anchored_at=now,
+            source_name=official_forecast.source_name,
+            source_url=official_forecast.source_url,
+            forecast_id=official_forecast.forecast_id,
+            last_seen_predicted_bucket=predicted_bucket,
+            last_seen_at=now,
+        )
+        return _SameDayNoAnchorEvaluation(
+            persisted_predicted_buckets=persisted_predicted_buckets,
+            protected_predicted_buckets=protected_predicted_buckets,
+            state=anchored_state,
+        )
+
+    updated_state = compatible_state.model_copy(
+        update={
+            "protected_predicted_buckets": protected_predicted_buckets,
+            "source_name": official_forecast.source_name,
+            "source_url": official_forecast.source_url,
+            "forecast_id": official_forecast.forecast_id,
+            "last_seen_predicted_bucket": predicted_bucket,
+            "last_seen_at": now,
+        }
+    )
+    return _SameDayNoAnchorEvaluation(
+        persisted_predicted_buckets=persisted_predicted_buckets,
+        protected_predicted_buckets=protected_predicted_buckets,
+        state=updated_state,
+    )
 
 
 class _NextDayNoAnchorEvaluation(TemperatureBaseModel):
@@ -899,6 +1009,8 @@ def _build_same_day_no_band_candidates(
     forecast_snapshot: ForecastSnapshot,
     forecast_snapshot_id: str,
     created_at: datetime,
+    protected_predicted_buckets: tuple[int, ...],
+    persisted_predicted_buckets: tuple[int, ...],
     execution: TemperatureExecutionConfig,
     now: datetime,
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
@@ -916,6 +1028,8 @@ def _build_same_day_no_band_candidates(
         protected_predicted_buckets=_same_day_protected_no_anchor_buckets(
             event=event,
             forecast_snapshot=forecast_snapshot,
+            protected_predicted_buckets=protected_predicted_buckets,
+            persisted_predicted_buckets=persisted_predicted_buckets,
         ),
         decision_reason=_SAME_DAY_NO_BAND_REASON,
         pricing_suffix="same_day_no_band",
@@ -1017,6 +1131,7 @@ class TemperatureEntryCycleResult(TemperatureBaseModel):
     planned_candidates: list[TradeCandidate] = Field(default_factory=list)
     expired_candidates: list[TradeCandidate] = Field(default_factory=list)
     candidate_transitions: list[StateTransitionRecord] = Field(default_factory=list)
+    same_day_no_anchor_state: TemperatureSameDayNoAnchorState | None = None
     next_day_no_anchor_state: TemperatureNextDayNoAnchorState | None = None
     next_day_no_anchor_shift_confirmed: bool = False
 
@@ -1061,6 +1176,7 @@ class TemperatureEntryCycleService:
         allow_buy_yes: bool = True,
         allow_buy_no: bool = True,
         allowed_token_ids: tuple[str, ...] | None = None,
+        same_day_no_anchor_state: TemperatureSameDayNoAnchorState | None = None,
         next_day_no_anchor_state: TemperatureNextDayNoAnchorState | None = None,
         exposure: TemperatureExposureSnapshot,
         kill_switch: TemperatureKillSwitchState,
@@ -1119,6 +1235,13 @@ class TemperatureEntryCycleService:
         else:
             fair_values = []
             scored_opportunities = []
+        same_day_no_anchor = _evaluate_same_day_no_anchor(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            prior_state=same_day_no_anchor_state,
+            execution=execution,
+            now=now,
+        )
         next_day_no_anchor = _evaluate_next_day_no_anchor(
             event=event,
             forecast_snapshot=forecast_snapshot,
@@ -1155,6 +1278,8 @@ class TemperatureEntryCycleService:
                 forecast_snapshot=forecast_snapshot,
                 forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
                 created_at=now,
+                protected_predicted_buckets=same_day_no_anchor.protected_predicted_buckets,
+                persisted_predicted_buckets=same_day_no_anchor.persisted_predicted_buckets,
                 execution=execution,
                 now=now,
             )
@@ -1311,6 +1436,7 @@ class TemperatureEntryCycleService:
             planned_candidates=planned_candidates,
             expired_candidates=expired_candidates,
             candidate_transitions=transitions,
+            same_day_no_anchor_state=same_day_no_anchor.state,
             next_day_no_anchor_state=next_day_no_anchor.state,
             next_day_no_anchor_shift_confirmed=next_day_no_anchor.anchor_shift_confirmed,
         )

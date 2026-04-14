@@ -35,6 +35,11 @@ def run_env_temperature_live(
         if run_state_store is None
         else run_state_store.load_next_day_no_anchor_states()
     )
+    initial_same_day_no_anchor_states = (
+        {}
+        if run_state_store is None
+        else run_state_store.load_same_day_no_anchor_states()
+    )
     result = temperature_stack.automation_service.run_once(
         strategy_config=temperature_stack.strategy_config,
         now=started_at,
@@ -44,9 +49,13 @@ def run_env_temperature_live(
         limit_per_type=limit_per_type,
         initial_ledger=initial_ledger,
         initial_exposure=initial_exposure,
+        initial_same_day_no_anchor_states=initial_same_day_no_anchor_states,
         initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
     )
     if run_state_store is not None and result.session_result is not None:
+        run_state_store.save_same_day_no_anchor_states(
+            result.session_result.same_day_no_anchor_states
+        )
         run_state_store.save_next_day_no_anchor_states(
             result.session_result.next_day_no_anchor_states
         )

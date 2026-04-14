@@ -21,6 +21,7 @@ from pm_path_arb.temperature.models import (
     TemperatureDistribution,
     TemperatureMarketEvent,
     TemperatureNextDayNoAnchorState,
+    TemperatureSameDayNoAnchorState,
 )
 from pm_path_arb.temperature.orchestration.cycle import _official_predicted_high_bucket
 from pm_path_arb.temperature.orchestration import TemperatureEntryCycleService
@@ -1542,6 +1543,156 @@ def test_temperature_entry_cycle_same_day_buy_no_keeps_predicted_band_after_obse
         "no-token-35",
         "no-token-36",
     } & same_day_no_tokens
+
+
+def test_temperature_entry_cycle_same_day_buy_no_preserves_prior_predicted_band() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 13, 18, 45, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-same-day-no-prior-band",
+        city_key="seoul",
+        display_name="Seoul",
+        timezone="Asia/Seoul",
+        target_date=date(2026, 4, 14),
+        event_id="evt-same-day-no-prior-band",
+        event_slug="evt-same-day-no-prior-band",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Asia/Seoul",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="RKSS",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{temp_c}",
+                token_id=f"yes-token-{temp_c}",
+                yes_token_id=f"yes-token-{temp_c}",
+                no_token_id=f"no-token-{temp_c}",
+                condition_id=f"condition-{temp_c}",
+                raw_label=f"{temp_c}C",
+                bucket_label=f"{temp_c}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(temp_c),
+                upper_bound_c=Decimal(temp_c),
+                best_bid=Decimal("0.02"),
+                best_ask=Decimal("0.04"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for temp_c in range(16, 25)
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-same-day-no-prior-band",
+        city_key="seoul",
+        target_date=date(2026, 4, 14),
+        probabilities_by_temp_c={
+            18: Decimal("0.60"),
+            19: Decimal("0.30"),
+            20: Decimal("0.10"),
+        },
+        support_min_c=18,
+        support_max_c=20,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-same-day-no-prior-band",
+        city_key="seoul",
+        target_date=date(2026, 4, 14),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-same-day-no-prior-band",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("18"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-same-day-no-prior-band",
+            source_name="wunderground.com",
+            status="success",
+            target_date=date(2026, 4, 14),
+            fetched_at=now,
+            reference_unit="C",
+            observed_high_c=Decimal("13"),
+            observed_high_ref=Decimal("13"),
+            observed_high_bucket_c=13,
+            latest_observed_temp_c=Decimal("13"),
+            latest_observed_temp_ref=Decimal("13"),
+            latest_observed_bucket_c=13,
+        ),
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-same-day-no-prior-band",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/kr/seoul/RKSS",
+            target_date=date(2026, 4, 14),
+            fetched_at=now,
+            predicted_high_c=Decimal("18.333"),
+            predicted_high_ref=Decimal("18.333"),
+            reference_unit="C",
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+    prior_anchor = TemperatureSameDayNoAnchorState(
+        market_event_id=event.market_event_id,
+        city_key=event.city_key,
+        timezone=event.timezone,
+        target_date=event.target_date,
+        reference_unit="C",
+        protected_predicted_buckets=(19,),
+        anchored_at=datetime(2026, 4, 13, 16, 30, tzinfo=UTC),
+        source_name="wunderground.com",
+        source_url="https://www.wunderground.com/history/daily/kr/seoul/RKSS",
+        forecast_id="official-forecast-old",
+        last_seen_predicted_bucket=19,
+        last_seen_at=datetime(2026, 4, 13, 16, 30, tzinfo=UTC),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=10,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        same_day_no_anchor_state=prior_anchor,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+
+    assert "no-token-21" not in same_day_no_tokens
+    assert {"no-token-22", "no-token-23", "no-token-24"} <= same_day_no_tokens
+    assert result.same_day_no_anchor_state is not None
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (19, 18)
 
 
 def test_temperature_entry_cycle_same_day_buy_no_uses_raw_fahrenheit_points_for_f_markets() -> None:

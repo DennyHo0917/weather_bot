@@ -15,6 +15,7 @@ from pm_path_arb.temperature.execution import (
 from pm_path_arb.temperature.models import (
     TemperatureMarketEvent,
     TemperatureNextDayNoAnchorState,
+    TemperatureSameDayNoAnchorState,
     TemperatureRun,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
@@ -37,6 +38,7 @@ class TemperaturePaperSessionResult(TemperatureBaseModel):
     batch_result: TemperaturePaperBatchResult
     step_results: list[TemperaturePaperBatchResult] = Field(default_factory=list)
     replay_dataset_path: Path | None = None
+    same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] = Field(default_factory=dict)
     next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] = Field(default_factory=dict)
 
 
@@ -139,6 +141,7 @@ class TemperaturePaperSessionService:
         export_replay_dataset: bool = True,
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
+        initial_same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] | None = None,
         initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
         apply_top_k_selection: bool = True,
     ) -> TemperaturePaperSessionResult:
@@ -149,6 +152,7 @@ class TemperaturePaperSessionService:
             export_replay_dataset=export_replay_dataset,
             initial_ledger=initial_ledger,
             initial_exposure=initial_exposure,
+            initial_same_day_no_anchor_states=initial_same_day_no_anchor_states,
             initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
             apply_top_k_selection=apply_top_k_selection,
         )
@@ -164,6 +168,7 @@ class TemperaturePaperSessionService:
         export_replay_dataset: bool = True,
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
+        initial_same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] | None = None,
         initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
         apply_top_k_selection: bool = True,
     ) -> TemperaturePaperSessionResult:
@@ -180,6 +185,7 @@ class TemperaturePaperSessionService:
             export_replay_dataset=export_replay_dataset,
             initial_ledger=initial_ledger,
             initial_exposure=initial_exposure,
+            initial_same_day_no_anchor_states=initial_same_day_no_anchor_states,
             initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
             apply_top_k_selection=apply_top_k_selection,
         )
@@ -197,6 +203,7 @@ class TemperaturePaperSessionService:
         remaining_t1_cycles_by_event: dict[str, int] | None = None,
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
+        initial_same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] | None = None,
         initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
         apply_top_k_selection: bool = True,
     ) -> TemperaturePaperSessionResult:
@@ -245,6 +252,7 @@ class TemperaturePaperSessionService:
             export_replay_dataset=export_replay_dataset,
             initial_ledger=initial_ledger,
             initial_exposure=initial_exposure,
+            initial_same_day_no_anchor_states=initial_same_day_no_anchor_states,
             initial_next_day_no_anchor_states=initial_next_day_no_anchor_states,
             apply_top_k_selection=apply_top_k_selection,
         )
@@ -258,6 +266,7 @@ class TemperaturePaperSessionService:
         export_replay_dataset: bool = True,
         initial_ledger: PaperExecutionLedger | None = None,
         initial_exposure: TemperatureExposureSnapshot | None = None,
+        initial_same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] | None = None,
         initial_next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] | None = None,
         apply_top_k_selection: bool = True,
     ) -> TemperaturePaperSessionResult:
@@ -286,6 +295,10 @@ class TemperaturePaperSessionService:
             if initial_ledger is not None
             else None
         )
+        working_same_day_no_anchor_states = {
+            market_event_id: state.model_copy(deep=True)
+            for market_event_id, state in (initial_same_day_no_anchor_states or {}).items()
+        }
         working_next_day_no_anchor_states = {
             market_event_id: state.model_copy(deep=True)
             for market_event_id, state in (initial_next_day_no_anchor_states or {}).items()
@@ -295,7 +308,10 @@ class TemperaturePaperSessionService:
             effective_cycle_inputs = [
                 self._annotate_cycle_input_strategy(
                     cycle_input=self._annotate_cycle_input_next_day_no_anchor(
-                        cycle_input=cycle_input,
+                        cycle_input=self._annotate_cycle_input_same_day_no_anchor(
+                            cycle_input=cycle_input,
+                            anchor_states=working_same_day_no_anchor_states,
+                        ),
                         anchor_states=working_next_day_no_anchor_states,
                     ),
                     strategy_config=strategy_config,
@@ -334,6 +350,10 @@ class TemperaturePaperSessionService:
             step_results.append(batch_result)
             working_exposure = batch_result.exposure
             working_ledger = batch_result.ledger
+            working_same_day_no_anchor_states = self._merge_same_day_no_anchor_states(
+                current=working_same_day_no_anchor_states,
+                batch_result=batch_result,
+            )
             working_next_day_no_anchor_states = self._merge_next_day_no_anchor_states(
                 current=working_next_day_no_anchor_states,
                 batch_result=batch_result,
@@ -360,6 +380,7 @@ class TemperaturePaperSessionService:
             batch_result=final_batch_result,
             step_results=step_results,
             replay_dataset_path=replay_dataset_path,
+            same_day_no_anchor_states=working_same_day_no_anchor_states,
             next_day_no_anchor_states=working_next_day_no_anchor_states,
         )
 
@@ -398,6 +419,35 @@ class TemperaturePaperSessionService:
                 "next_day_no_anchor_state": anchor_states.get(cycle_input.event.market_event_id)
             }
         )
+
+    @staticmethod
+    def _annotate_cycle_input_same_day_no_anchor(
+        *,
+        cycle_input: TemperaturePaperCycleInput,
+        anchor_states: dict[str, TemperatureSameDayNoAnchorState],
+    ) -> TemperaturePaperCycleInput:
+        return cycle_input.model_copy(
+            update={
+                "same_day_no_anchor_state": anchor_states.get(cycle_input.event.market_event_id)
+            }
+        )
+
+    @staticmethod
+    def _merge_same_day_no_anchor_states(
+        *,
+        current: dict[str, TemperatureSameDayNoAnchorState],
+        batch_result: TemperaturePaperBatchResult,
+    ) -> dict[str, TemperatureSameDayNoAnchorState]:
+        merged = {
+            market_event_id: state.model_copy(deep=True)
+            for market_event_id, state in current.items()
+        }
+        for output in batch_result.outputs:
+            state = output.cycle_result.same_day_no_anchor_state
+            if state is None:
+                continue
+            merged[output.cycle_input.event.market_event_id] = state.model_copy(deep=True)
+        return merged
 
     @staticmethod
     def _merge_next_day_no_anchor_states(

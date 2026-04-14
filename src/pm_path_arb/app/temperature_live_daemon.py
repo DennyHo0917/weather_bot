@@ -43,6 +43,7 @@ from pm_path_arb.temperature.models import (
     TemperatureCityProfile,
     TemperatureMarketEvent,
     TemperatureNextDayNoAnchorState,
+    TemperatureSameDayNoAnchorState,
 )
 from pm_path_arb.temperature.orchestration import (
     TemperatureAutomationCityResult,
@@ -255,6 +256,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._next_day_no_anchor_states: dict[str, TemperatureNextDayNoAnchorState] = (
             self._load_next_day_no_anchor_states()
         )
+        self._same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] = (
+            self._load_same_day_no_anchor_states()
+        )
         bootstrap_now = utc_now()
         restored_maintenance_state = self._restore_persisted_maintenance_state(bootstrap_now)
         self._config = TemperatureLiveDaemonConfig(
@@ -285,6 +289,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
             return {}
         return run_state_store.load_next_day_no_anchor_states()
 
+    def _load_same_day_no_anchor_states(self) -> dict[str, TemperatureSameDayNoAnchorState]:
+        run_state_store = getattr(self._stack, "run_state_store", None)
+        if run_state_store is None:
+            return {}
+        return run_state_store.load_same_day_no_anchor_states()
+
     def _reset_runtime_state(self) -> None:
         self._ledger = PaperExecutionLedger()
         self._exposure = TemperatureExposureSnapshot()
@@ -297,6 +307,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._maintenance_hour_start = None
         self._next_cycle_mode = "global_scan"
         self._next_day_no_anchor_states = self._load_next_day_no_anchor_states()
+        self._same_day_no_anchor_states = self._load_same_day_no_anchor_states()
         self._restore_persisted_maintenance_state(utc_now())
 
     def _load_persisted_maintenance_state(self) -> _PersistedLiveMaintenanceState | None:
@@ -459,6 +470,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             export_replay_dataset=False,
             initial_ledger=self._ledger,
             initial_exposure=self._exposure,
+            initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
             initial_next_day_no_anchor_states=self._next_day_no_anchor_states,
         )
         reconciliation_healthy = None
@@ -472,6 +484,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._next_day_no_anchor_states = {
                 market_event_id: state.model_copy(deep=True)
                 for market_event_id, state in result.session_result.next_day_no_anchor_states.items()
+            }
+            self._same_day_no_anchor_states = {
+                market_event_id: state.model_copy(deep=True)
+                for market_event_id, state in result.session_result.same_day_no_anchor_states.items()
             }
             current_events = [
                 output.cycle_input.event
@@ -531,7 +547,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._next_cycle_mode = (
             "t1_maintenance" if self._maintenance_hour_start is not None else "global_scan"
         )
+        self._prune_same_day_no_anchor_states(now=finished_at)
         self._prune_next_day_no_anchor_states(now=finished_at)
+        self._persist_same_day_no_anchor_states()
         self._persist_next_day_no_anchor_states()
         self._persist_maintenance_state()
         return self._build_cycle_report(
@@ -593,6 +611,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             export_replay_dataset=False,
             initial_ledger=self._ledger,
             initial_exposure=self._exposure,
+            initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
             initial_next_day_no_anchor_states=self._next_day_no_anchor_states,
         )
         self._ledger = session_result.batch_result.ledger.model_copy(deep=True)
@@ -600,6 +619,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._next_day_no_anchor_states = {
             market_event_id: state.model_copy(deep=True)
             for market_event_id, state in session_result.next_day_no_anchor_states.items()
+        }
+        self._same_day_no_anchor_states = {
+            market_event_id: state.model_copy(deep=True)
+            for market_event_id, state in session_result.same_day_no_anchor_states.items()
         }
         for output in session_result.batch_result.outputs:
             self._tracked_events_by_id[output.cycle_input.event.market_event_id] = output.cycle_input.event
@@ -626,7 +649,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._next_cycle_mode = "global_scan"
         else:
             self._next_cycle_mode = "t1_maintenance"
+        self._prune_same_day_no_anchor_states(now=finished_at)
         self._prune_next_day_no_anchor_states(now=finished_at)
+        self._persist_same_day_no_anchor_states()
         self._persist_next_day_no_anchor_states()
         self._persist_maintenance_state()
         return self._build_cycle_report(
@@ -1020,6 +1045,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             export_replay_dataset=False,
             initial_ledger=self._ledger,
             initial_exposure=self._exposure,
+            initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
             initial_next_day_no_anchor_states=self._next_day_no_anchor_states,
             apply_top_k_selection=False,
         )
@@ -1029,12 +1055,17 @@ class EnvDrivenTemperatureLiveCycleRunner:
             market_event_id: state.model_copy(deep=True)
             for market_event_id, state in session_result.next_day_no_anchor_states.items()
         }
+        self._same_day_no_anchor_states = {
+            market_event_id: state.model_copy(deep=True)
+            for market_event_id, state in session_result.same_day_no_anchor_states.items()
+        }
         for output in session_result.batch_result.outputs:
             self._tracked_events_by_id[output.cycle_input.event.market_event_id] = (
                 output.cycle_input.event
             )
         self._breakout_processed_signal_times.update(breakout_signal_times)
         self._last_breakout_poll_at = started_at
+        self._persist_same_day_no_anchor_states()
         self._persist_next_day_no_anchor_states()
         self._persist_maintenance_state()
         return session_result
@@ -1176,11 +1207,26 @@ class EnvDrivenTemperatureLiveCycleRunner:
             retained[market_event_id] = state
         self._next_day_no_anchor_states = retained
 
+    def _prune_same_day_no_anchor_states(self, *, now) -> None:
+        retained: dict[str, TemperatureSameDayNoAnchorState] = {}
+        for market_event_id, state in self._same_day_no_anchor_states.items():
+            local_today = now.astimezone(ZoneInfo(state.timezone)).date()
+            if state.target_date < local_today:
+                continue
+            retained[market_event_id] = state
+        self._same_day_no_anchor_states = retained
+
     def _persist_next_day_no_anchor_states(self) -> None:
         run_state_store = getattr(self._stack, "run_state_store", None)
         if run_state_store is None:
             return
         run_state_store.save_next_day_no_anchor_states(self._next_day_no_anchor_states)
+
+    def _persist_same_day_no_anchor_states(self) -> None:
+        run_state_store = getattr(self._stack, "run_state_store", None)
+        if run_state_store is None:
+            return
+        run_state_store.save_same_day_no_anchor_states(self._same_day_no_anchor_states)
 
     def _persist_maintenance_state(self) -> None:
         run_state_store = getattr(self._stack, "run_state_store", None)

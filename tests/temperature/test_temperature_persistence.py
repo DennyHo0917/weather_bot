@@ -10,6 +10,7 @@ from pm_path_arb.temperature.models import (
     PortfolioReconciliationSnapshot,
     PositionSizeMismatch,
     TemperatureNextDayNoAnchorState,
+    TemperatureSameDayNoAnchorState,
     TemperatureOrder,
 )
 from pm_path_arb.temperature.persistence import (
@@ -173,6 +174,29 @@ def test_file_temperature_run_state_store_round_trips_next_day_anchor_states(tmp
     store.save_next_day_no_anchor_states({"event-1": anchor_state})
 
     assert store.load_next_day_no_anchor_states() == {"event-1": anchor_state}
+
+
+def test_file_temperature_run_state_store_round_trips_same_day_anchor_states(tmp_path) -> None:
+    store = FileTemperatureRunStateStore(tmp_path / "state")
+    now = datetime.now(UTC)
+    anchor_state = TemperatureSameDayNoAnchorState(
+        market_event_id="event-1",
+        city_key="seoul",
+        timezone="Asia/Seoul",
+        target_date=now.date(),
+        reference_unit="C",
+        protected_predicted_buckets=(18, 19),
+        anchored_at=now,
+        source_name="wunderground.com",
+        source_url="https://www.wunderground.com/history/daily/kr/seoul/RKSS",
+        forecast_id="official-1",
+        last_seen_predicted_bucket=18,
+        last_seen_at=now,
+    )
+
+    store.save_same_day_no_anchor_states({"event-1": anchor_state})
+
+    assert store.load_same_day_no_anchor_states() == {"event-1": anchor_state}
 
 
 def test_file_temperature_run_state_store_round_trips_live_maintenance_state(tmp_path) -> None:
