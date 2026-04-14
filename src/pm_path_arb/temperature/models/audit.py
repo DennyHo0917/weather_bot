@@ -8,7 +8,7 @@ from pydantic import Field
 
 from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
-from pm_path_arb.temperature.types import PositionState, TemperatureOrderState
+from pm_path_arb.temperature.types import PositionState, TemperatureEntrySource, TemperatureOrderState
 
 
 class OrderJournalRecord(TemperatureBaseModel):
@@ -22,6 +22,7 @@ class OrderJournalRecord(TemperatureBaseModel):
     position_id: str | None = None
     pricing_id: str | None = None
     rationale: str | None = None
+    entry_source: TemperatureEntrySource | None = None
     price: Decimal
     original_size: Decimal
     open_size: Decimal

@@ -302,6 +302,7 @@ class TemperatureExposureBuilder:
             candidate_id=record.candidate_id or (None if record.position_id is not None else f"record:{record.order_id}"),
             position_id=record.position_id,
             rationale=record.rationale,
+            entry_source=record.entry_source,
             price=record.price,
             original_size=record.original_size,
             open_size=record.open_size,

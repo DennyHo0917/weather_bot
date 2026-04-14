@@ -16,6 +16,7 @@ from pm_path_arb.temperature.execution import (
 from pm_path_arb.temperature.models import (
     ObservedOpenOrder,
     ObservedPortfolioState,
+    OrderJournalRecord,
     PositionThesis,
     TemperatureOrder,
 )
@@ -183,16 +184,19 @@ class TemperatureLivePortfolioReconciliationService:
             snapshot=snapshot,
             tracked_token_ids=effective_tracked_token_ids or None,
         )
+        persisted_orders_by_id = self._load_persisted_order_records()
 
         updated_orders, updated_positions = self._repair_ambiguous_orders(
             orders=list(ledger.open_orders.values()),
             positions=list(ledger.positions.values()),
             observed=observed,
+            persisted_orders_by_id=persisted_orders_by_id,
             now=now,
         )
         updated_orders = self._merge_observed_open_orders(
             orders=updated_orders,
             observed=observed,
+            persisted_orders_by_id=persisted_orders_by_id,
             now=now,
         )
         reconciliation = self._reconciliation_service.reconcile(
@@ -222,27 +226,41 @@ class TemperatureLivePortfolioReconciliationService:
         *,
         orders: list[TemperatureOrder],
         observed: ObservedPortfolioState,
+        persisted_orders_by_id: dict[str, OrderJournalRecord],
         now: datetime,
     ) -> list[TemperatureOrder]:
         merged_orders = {order.order_id: order for order in orders}
         for observed_order in observed.open_orders:
+            persisted_order = persisted_orders_by_id.get(observed_order.order_id)
             existing = merged_orders.get(observed_order.order_id)
             if existing is None:
-                merged_orders[observed_order.order_id] = TemperatureOrder(
-                    order_id=observed_order.order_id,
-                    token_id=observed_order.token_id,
-                    side=observed_order.side or Side.BUY,
-                    status=TemperatureOrderState.RESTING,
-                    candidate_id=f"observed:{observed_order.token_id}",
-                    rationale="live_observed_reconcile",
-                    price=observed_order.price or Decimal("0"),
-                    original_size=observed_order.open_size,
-                    open_size=observed_order.open_size,
-                    created_at=now,
-                    updated_at=now,
+                merged_orders[observed_order.order_id] = (
+                    TemperatureLivePortfolioReconciliationService._restore_order_from_persisted_record(
+                        observed_order=observed_order,
+                        persisted_order=persisted_order,
+                        now=now,
+                    )
+                    if persisted_order is not None
+                    else TemperatureOrder(
+                        order_id=observed_order.order_id,
+                        token_id=observed_order.token_id,
+                        side=observed_order.side or Side.BUY,
+                        status=TemperatureOrderState.RESTING,
+                        candidate_id=f"observed:{observed_order.token_id}",
+                        rationale="live_observed_reconcile",
+                        price=observed_order.price or Decimal("0"),
+                        original_size=observed_order.open_size,
+                        open_size=observed_order.open_size,
+                        created_at=now,
+                        updated_at=now,
+                    )
                 )
                 continue
 
+            existing = TemperatureLivePortfolioReconciliationService._apply_persisted_order_identity(
+                order=existing,
+                persisted_order=persisted_order,
+            )
             updated_order = existing.model_copy(
                 update={
                     "token_id": observed_order.token_id,
@@ -263,6 +281,7 @@ class TemperatureLivePortfolioReconciliationService:
         orders: list[TemperatureOrder],
         positions: list[PositionThesis],
         observed: ObservedPortfolioState,
+        persisted_orders_by_id: dict[str, OrderJournalRecord],
         now: datetime,
     ) -> tuple[list[TemperatureOrder], list[PositionThesis]]:
         unmatched_observed_orders = list(observed.open_orders)
@@ -271,7 +290,10 @@ class TemperatureLivePortfolioReconciliationService:
         updated_orders: list[TemperatureOrder] = []
 
         for order in orders:
-            updated_order = order.model_copy(update={"updated_at": now})
+            updated_order = self._apply_persisted_order_identity(
+                order=order.model_copy(update={"updated_at": now}),
+                persisted_order=persisted_orders_by_id.get(order.order_id),
+            )
             observed_order: ObservedOpenOrder | None = None
             original_open_size = order.open_size
             existing_position = positions_by_token.get(order.token_id)
@@ -294,37 +316,37 @@ class TemperatureLivePortfolioReconciliationService:
                 if order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE:
                     if observed_order is not None:
                         updated_order = self._restore_order_by_existing_id(
-                            order=order,
+                            order=updated_order,
                             observed_order=observed_order,
                             now=now,
                         )
                     elif order.order_id in observed_order_ids:
                         updated_order = self._restore_order_by_existing_id(
-                            order=order,
+                            order=updated_order,
                             observed_order=None,
                             now=now,
                         )
                     else:
                         observed_order = self._claim_matching_observed_open_order(
-                            order=order,
+                            order=updated_order,
                             unmatched_observed_orders=unmatched_observed_orders,
                         )
                         if observed_order is not None:
                             updated_order = self._restore_claimed_order(
-                                order=order,
+                                order=updated_order,
                                 observed_order=observed_order,
                                 now=now,
                             )
                 elif order.status is TemperatureOrderState.CANCEL_PENDING:
                     if observed_order is not None or order.order_id in observed_order_ids:
                         updated_order = self._restore_cancel_pending_order(
-                            order=order,
+                            order=updated_order,
                             observed_order=observed_order,
                             now=now,
                         )
                     elif observed_position_size <= self._position_size(existing_position):
                         updated_order = self._confirm_canceled_order(
-                            order=order,
+                            order=updated_order,
                             now=now,
                             reason="cancel_confirmed_by_reconciliation",
                         )
@@ -332,7 +354,7 @@ class TemperatureLivePortfolioReconciliationService:
                         continue
                 elif observed_order is not None:
                     updated_order = self._refresh_order_from_observed_open_order(
-                        order=order,
+                        order=updated_order,
                         observed_order=observed_order,
                         now=now,
                     )
@@ -368,37 +390,37 @@ class TemperatureLivePortfolioReconciliationService:
                 if order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE:
                     if observed_order is not None:
                         updated_order = self._restore_order_by_existing_id(
-                            order=order,
+                            order=updated_order,
                             observed_order=observed_order,
                             now=now,
                         )
                     elif order.order_id in observed_order_ids:
                         updated_order = self._restore_order_by_existing_id(
-                            order=order,
+                            order=updated_order,
                             observed_order=None,
                             now=now,
                         )
                     else:
                         observed_order = self._claim_matching_observed_open_order(
-                            order=order,
+                            order=updated_order,
                             unmatched_observed_orders=unmatched_observed_orders,
                         )
                         if observed_order is not None:
                             updated_order = self._restore_claimed_order(
-                                order=order,
+                                order=updated_order,
                                 observed_order=observed_order,
                                 now=now,
                             )
                 elif order.status is TemperatureOrderState.CANCEL_PENDING:
                     if observed_order is not None or order.order_id in observed_order_ids:
                         updated_order = self._restore_cancel_pending_order(
-                            order=order,
+                            order=updated_order,
                             observed_order=observed_order,
                             now=now,
                         )
                     elif observed_position_size >= self._position_size(existing_position):
                         updated_order = self._confirm_canceled_order(
-                            order=order,
+                            order=updated_order,
                             now=now,
                             reason="cancel_confirmed_by_reconciliation",
                         )
@@ -411,7 +433,7 @@ class TemperatureLivePortfolioReconciliationService:
                         continue
                 elif observed_order is not None:
                     updated_order = self._refresh_order_from_observed_open_order(
-                        order=order,
+                        order=updated_order,
                         observed_order=observed_order,
                         now=now,
                     )
@@ -436,24 +458,24 @@ class TemperatureLivePortfolioReconciliationService:
                 )
                 if observed_order is not None:
                     updated_order = self._restore_order_by_existing_id(
-                        order=order,
+                        order=updated_order,
                         observed_order=observed_order,
                         now=now,
                     )
                 elif order.order_id in observed_order_ids:
                     updated_order = self._restore_order_by_existing_id(
-                        order=order,
+                        order=updated_order,
                         observed_order=None,
                         now=now,
                     )
                 else:
                     observed_order = self._claim_matching_observed_open_order(
-                        order=order,
+                        order=updated_order,
                         unmatched_observed_orders=unmatched_observed_orders,
                     )
                     if observed_order is not None:
                         updated_order = self._restore_claimed_order(
-                            order=order,
+                            order=updated_order,
                             observed_order=observed_order,
                             now=now,
                         )
@@ -467,6 +489,81 @@ class TemperatureLivePortfolioReconciliationService:
         if position is None:
             return Decimal("0")
         return position.open_size
+
+    @staticmethod
+    def _apply_persisted_order_identity(
+        *,
+        order: TemperatureOrder,
+        persisted_order: OrderJournalRecord | None,
+    ) -> TemperatureOrder:
+        if persisted_order is None:
+            return order
+        placeholder_candidate = (
+            order.candidate_id is not None and order.candidate_id.startswith("observed:")
+        )
+        placeholder_rationale = order.rationale == "live_observed_reconcile"
+        restore_placeholder_identity = placeholder_candidate or placeholder_rationale
+        return order.model_copy(
+            update={
+                "intent_id": order.intent_id or persisted_order.intent_id,
+                "candidate_id": (
+                    persisted_order.candidate_id
+                    if order.candidate_id is None or placeholder_candidate
+                    else order.candidate_id
+                ),
+                "position_id": order.position_id or persisted_order.position_id,
+                "pricing_id": order.pricing_id or persisted_order.pricing_id,
+                "rationale": (
+                    persisted_order.rationale
+                    if order.rationale is None or placeholder_rationale
+                    else order.rationale
+                ),
+                "entry_source": order.entry_source or persisted_order.entry_source,
+                "price": persisted_order.price if order.price <= 0 else order.price,
+                "original_size": max(order.original_size, persisted_order.original_size),
+                "repricing_count": max(order.repricing_count, persisted_order.repricing_count),
+                "created_at": (
+                    persisted_order.created_at if restore_placeholder_identity else order.created_at
+                ),
+            }
+        )
+
+    @staticmethod
+    def _restore_order_from_persisted_record(
+        *,
+        observed_order: ObservedOpenOrder,
+        persisted_order: OrderJournalRecord,
+        now: datetime,
+    ) -> TemperatureOrder:
+        return TemperatureOrder(
+            order_id=observed_order.order_id,
+            token_id=observed_order.token_id,
+            side=observed_order.side or persisted_order.side,
+            status=TemperatureOrderState.RESTING,
+            intent_id=persisted_order.intent_id,
+            candidate_id=(
+                persisted_order.candidate_id
+                or (None if persisted_order.position_id is not None else f"observed:{observed_order.token_id}")
+            ),
+            position_id=persisted_order.position_id,
+            pricing_id=persisted_order.pricing_id,
+            rationale=persisted_order.rationale or "live_observed_reconcile",
+            entry_source=persisted_order.entry_source,
+            price=observed_order.price if observed_order.price is not None else persisted_order.price,
+            original_size=max(persisted_order.original_size, observed_order.open_size),
+            open_size=observed_order.open_size,
+            repricing_count=persisted_order.repricing_count,
+            created_at=persisted_order.created_at,
+            updated_at=now,
+        )
+
+    def _load_persisted_order_records(self) -> dict[str, OrderJournalRecord]:
+        if self._execution_journal_store is None:
+            return {}
+        try:
+            return self._execution_journal_store.load_latest_order_records()
+        except Exception:
+            return {}
 
     def _restore_order_by_existing_id(
         self,

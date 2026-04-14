@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from pm_path_arb.common.types import Side
@@ -10,7 +10,7 @@ from pm_path_arb.temperature.portfolio import (
     TemperatureLivePortfolioObserver,
     TemperatureLivePortfolioReconciliationService,
 )
-from pm_path_arb.temperature.types import PositionState, TemperatureOrderState
+from pm_path_arb.temperature.types import PositionState, TemperatureEntrySource, TemperatureOrderState
 
 
 class _FakePortfolioService:
@@ -618,6 +618,130 @@ def test_temperature_live_reconciliation_synthesizes_missing_observed_open_order
     assert synthesized.token_id == "token-1"
     assert synthesized.open_size == Decimal("15")
     assert synthesized.status is TemperatureOrderState.RESTING
+
+
+def test_temperature_live_reconciliation_restores_persisted_breakout_identity_for_observed_open_order(
+    tmp_path,
+) -> None:
+    now = datetime(2026, 4, 1, 0, 15, tzinfo=UTC)
+    created_at = now - timedelta(minutes=15)
+    journal_store = FileExecutionJournalStore(tmp_path / "execution")
+    journal_store.append_order_transition(
+        order=TemperatureOrder(
+            order_id="exchange-1",
+            token_id="token-1",
+            side=Side.BUY,
+            status=TemperatureOrderState.RESTING,
+            candidate_id="cand-breakout-1",
+            pricing_id="pricing-breakout-1",
+            rationale="buy_no_same_day_new_high_breakout_entry",
+            entry_source=TemperatureEntrySource.BREAKOUT,
+            price=Decimal("0.85"),
+            original_size=Decimal("15"),
+            open_size=Decimal("15"),
+            repricing_count=2,
+            created_at=created_at,
+            updated_at=created_at,
+        ),
+        recorded_at=created_at,
+    )
+    service = TemperatureLivePortfolioReconciliationService(
+        portfolio_service=_FakePortfolioService(
+            LivePortfolioSnapshot(
+                funder_address="0xabc",
+                api_credentials_loaded=True,
+                current_positions=[],
+                closed_positions=[],
+                recent_activity=[],
+                open_orders=[
+                    {
+                        "id": "exchange-1",
+                        "asset_id": "token-1",
+                        "side": "BUY",
+                        "price": "0.85",
+                        "size": "10",
+                    }
+                ],
+                generated_at=now,
+            )
+        ),
+        execution_journal_store=journal_store,
+    )
+
+    result = service.reconcile(
+        ledger=PaperExecutionLedger(),
+        now=now,
+        tracked_token_ids={"token-1"},
+    )
+
+    restored = result.ledger.open_orders["exchange-1"]
+    assert restored.candidate_id == "cand-breakout-1"
+    assert restored.pricing_id == "pricing-breakout-1"
+    assert restored.rationale == "buy_no_same_day_new_high_breakout_entry"
+    assert restored.entry_source is TemperatureEntrySource.BREAKOUT
+    assert restored.original_size == Decimal("15")
+    assert restored.open_size == Decimal("10")
+    assert restored.repricing_count == 2
+    assert restored.created_at == created_at
+
+
+def test_temperature_live_reconciliation_restores_persisted_exit_identity_for_observed_open_order(
+    tmp_path,
+) -> None:
+    now = datetime(2026, 4, 1, 0, 15, tzinfo=UTC)
+    created_at = now - timedelta(minutes=15)
+    journal_store = FileExecutionJournalStore(tmp_path / "execution")
+    journal_store.append_order_transition(
+        order=TemperatureOrder(
+            order_id="exit-1",
+            token_id="token-1",
+            side=Side.SELL,
+            status=TemperatureOrderState.RESTING,
+            position_id="pos:token-1",
+            rationale="passive_exit",
+            price=Decimal("0.59"),
+            original_size=Decimal("8"),
+            open_size=Decimal("8"),
+            created_at=created_at,
+            updated_at=created_at,
+        ),
+        recorded_at=created_at,
+    )
+    service = TemperatureLivePortfolioReconciliationService(
+        portfolio_service=_FakePortfolioService(
+            LivePortfolioSnapshot(
+                funder_address="0xabc",
+                api_credentials_loaded=True,
+                current_positions=[LivePositionSnapshot(asset="token-1", size=Decimal("8"))],
+                closed_positions=[],
+                recent_activity=[],
+                open_orders=[
+                    {
+                        "id": "exit-1",
+                        "asset_id": "token-1",
+                        "side": "SELL",
+                        "price": "0.59",
+                        "size": "8",
+                    }
+                ],
+                generated_at=now,
+            )
+        ),
+        execution_journal_store=journal_store,
+    )
+
+    result = service.reconcile(
+        ledger=PaperExecutionLedger(),
+        now=now,
+        tracked_token_ids={"token-1"},
+    )
+
+    restored = result.ledger.open_orders["exit-1"]
+    assert restored.side is Side.SELL
+    assert restored.position_id == "pos:token-1"
+    assert restored.candidate_id is None
+    assert restored.rationale == "passive_exit"
+    assert restored.created_at == created_at
 
 
 def test_temperature_live_reconciliation_updates_internal_position_size_to_observed() -> None:

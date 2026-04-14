@@ -105,6 +105,15 @@ class FileExecutionJournalStore:
     def load_order_records(self) -> list[OrderJournalRecord]:
         return self._order_store.load_all()
 
+    def load_latest_order_records(self) -> dict[str, OrderJournalRecord]:
+        latest: dict[str, OrderJournalRecord] = {}
+        for record in sorted(
+            self._order_store.load_all(),
+            key=lambda item: (item.created_at, item.journal_id),
+        ):
+            latest[record.order_id] = record
+        return latest
+
     def load_fill_records(self) -> list[FillJournalRecord]:
         return self._fill_store.load_all()
 
@@ -140,6 +149,7 @@ class FileExecutionJournalStore:
             position_id=order.position_id,
             pricing_id=order.pricing_id,
             rationale=order.rationale,
+            entry_source=order.entry_source,
             price=order.price,
             original_size=order.original_size,
             open_size=order.open_size,

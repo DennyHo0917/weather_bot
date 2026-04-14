@@ -160,6 +160,7 @@ class TemperaturePaperScheduler:
                 else self._maintenance_service.review_event(
                     event=cycle_input.event,
                     fair_values=cycle_result.fair_values,
+                    forecast_snapshot=cycle_input.forecast_snapshot,
                     ledger=pre_cycle_ledger,
                     execution=execution,
                     now=now,

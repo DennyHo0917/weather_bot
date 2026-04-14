@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from pm_path_arb.common.types import Side
@@ -18,7 +18,7 @@ from pm_path_arb.temperature.persistence import (
     FileExecutionJournalStore,
     FileTemperatureRunStateStore,
 )
-from pm_path_arb.temperature.types import TemperatureOrderState
+from pm_path_arb.temperature.types import TemperatureEntrySource, TemperatureOrderState
 
 
 def test_file_decision_log_store_round_trips_records(tmp_path) -> None:
@@ -148,6 +148,44 @@ def test_file_execution_journal_store_generates_distinct_journal_ids_per_transit
         submitting_record.journal_id,
         resting_record.journal_id,
     ]
+
+
+def test_file_execution_journal_store_loads_latest_order_identity_by_order_id(tmp_path) -> None:
+    store = FileExecutionJournalStore(tmp_path / "journals")
+    created_at = datetime.now(UTC)
+    base_order = TemperatureOrder(
+        order_id="order-1",
+        token_id="token-1",
+        side=Side.BUY,
+        status=TemperatureOrderState.RESTING,
+        candidate_id="cand-1",
+        price=Decimal("0.21"),
+        original_size=Decimal("10"),
+        open_size=Decimal("10"),
+        created_at=created_at,
+        updated_at=created_at,
+    )
+
+    store.append_order_transition(
+        order=base_order,
+        recorded_at=created_at,
+    )
+    store.append_order_transition(
+        order=base_order.model_copy(
+            update={
+                "pricing_id": "pricing-2",
+                "entry_source": TemperatureEntrySource.BREAKOUT,
+                "repricing_count": 2,
+            }
+        ),
+        recorded_at=created_at + timedelta(microseconds=1),
+    )
+
+    latest = store.load_latest_order_records()
+
+    assert latest["order-1"].pricing_id == "pricing-2"
+    assert latest["order-1"].entry_source is TemperatureEntrySource.BREAKOUT
+    assert latest["order-1"].repricing_count == 2
 
 
 def test_file_temperature_run_state_store_round_trips_next_day_anchor_states(tmp_path) -> None:
