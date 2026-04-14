@@ -339,6 +339,33 @@ def test_build_entry_intent_uses_ordinary_reason_for_same_day_buy_no() -> None:
     assert intent.reason == "buy_no_same_day_band_entry"
 
 
+def test_build_entry_intent_places_ordinary_buy_no_at_bid_when_spread_is_wide() -> None:
+    planner = TemperatureExecutionPlanner()
+    approved = _approved_same_day_buy_no_candidate()
+    wide_bucket = approved.envelope.bucket.model_copy(
+        update={
+            "best_bid": Decimal("0.20"),
+            "best_ask": Decimal("0.32"),
+        }
+    )
+    approved = approved.model_copy(
+        update={
+            "envelope": approved.envelope.model_copy(update={"bucket": wide_bucket}),
+        }
+    )
+
+    intent = planner.build_entry_intent(
+        approved=approved,
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.30")),
+        now=datetime.now(UTC),
+    )
+
+    assert intent.action is ExecutionIntentAction.CREATE
+    assert intent.price == Decimal("0.20")
+    assert intent.maker_only is True
+    assert intent.reason == "buy_no_same_day_band_entry"
+
+
 def test_build_entry_intent_holds_buy_no_below_entry_floor() -> None:
     planner = TemperatureExecutionPlanner()
     approved = _approved_same_day_buy_no_candidate()
@@ -416,7 +443,7 @@ def test_review_resting_entry_holds_next_day_buy_no_when_reprice_would_be_needed
     planner = TemperatureExecutionPlanner()
     now = datetime.now(UTC)
     order = _resting_order(
-        created_at=now - timedelta(seconds=181),
+        created_at=now - timedelta(seconds=120),
         price="0.20",
         repricing_count=0,
         rationale="buy_no_next_day_band_entry",
@@ -439,7 +466,7 @@ def test_review_resting_entry_replaces_stale_next_day_buy_no_at_current_ask() ->
     planner = TemperatureExecutionPlanner()
     now = datetime.now(UTC)
     order = _resting_order(
-        created_at=now - timedelta(seconds=901),
+        created_at=now - timedelta(seconds=181),
         price="0.20",
         repricing_count=9,
         rationale="buy_no_next_day_band_entry",
@@ -447,7 +474,7 @@ def test_review_resting_entry_replaces_stale_next_day_buy_no_at_current_ask() ->
 
     intent = planner.review_resting_entry(
         order=order,
-        bucket=_bucket(best_bid="0.20", best_ask="0.30"),
+        bucket=_bucket(best_bid="0.26", best_ask="0.30"),
         fair_value=_fair_value(entry_target="0.28"),
         execution=TemperatureExecutionConfig(
             buy_no=True,
@@ -464,11 +491,40 @@ def test_review_resting_entry_replaces_stale_next_day_buy_no_at_current_ask() ->
     assert intent.reason == "quote_age_exceeded"
 
 
+def test_review_resting_entry_replaces_stale_same_day_buy_no_at_current_bid_when_spread_is_wide() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+    order = _resting_order(
+        created_at=now - timedelta(seconds=181),
+        price="0.22",
+        repricing_count=0,
+        rationale="buy_no_same_day_band_entry",
+    )
+
+    intent = planner.review_resting_entry(
+        order=order,
+        bucket=_bucket(best_bid="0.20", best_ask="0.30"),
+        fair_value=_fair_value(entry_target="0.28"),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            buy_no_min_entry_price=Decimal("0.30"),
+            buy_no_max_entry_price=Decimal("0.95"),
+        ),
+        now=now,
+    )
+
+    assert intent.action is ExecutionIntentAction.REPLACE
+    assert intent.price == Decimal("0.20")
+    assert intent.size == Decimal("50")
+    assert intent.maker_only is True
+    assert intent.reason == "quote_age_exceeded"
+
+
 def test_review_resting_entry_cancels_stale_next_day_buy_no_above_entry_cap() -> None:
     planner = TemperatureExecutionPlanner()
     now = datetime.now(UTC)
     order = _resting_order(
-        created_at=now - timedelta(seconds=901),
+        created_at=now - timedelta(seconds=181),
         price="0.20",
         repricing_count=0,
         rationale="buy_no_next_day_band_entry",
@@ -490,7 +546,7 @@ def test_review_resting_entry_cancels_buy_no_below_entry_floor() -> None:
     planner = TemperatureExecutionPlanner()
     now = datetime.now(UTC)
     order = _resting_order(
-        created_at=now - timedelta(seconds=901),
+        created_at=now - timedelta(seconds=181),
         price="0.62",
         repricing_count=0,
         rationale="buy_no_next_day_band_entry",

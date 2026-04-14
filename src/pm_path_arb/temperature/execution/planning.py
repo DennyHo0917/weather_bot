@@ -26,6 +26,8 @@ _BUY_NO_NEXT_DAY_BAND_REASON = "buy_no_next_day_band_entry"
 _EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
 _EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
 _PASSIVE_EXIT_THRESHOLD_QUOTE = Decimal("0.99")
+_ORDINARY_BUY_NO_MAX_QUOTE_AGE_SECONDS = 180
+_ORDINARY_BUY_NO_WIDE_SPREAD_THRESHOLD_TICKS = Decimal("5")
 _SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS = {"same_day_prediction_outside_range_no"}
 _NEXT_DAY_ORDINARY_BUY_NO_DECISION_REASONS = {"next_day_prediction_outside_range_no"}
 _BREAKOUT_BUY_NO_DECISION_REASONS = {
@@ -59,6 +61,14 @@ def _is_next_day_buy_no_order(order: TemperatureOrder) -> bool:
         order.side is Side.BUY
         and order.position_id is None
         and order.rationale == _BUY_NO_NEXT_DAY_BAND_REASON
+    )
+
+
+def _is_ordinary_buy_no_order(order: TemperatureOrder) -> bool:
+    return (
+        order.side is Side.BUY
+        and order.position_id is None
+        and entry_source_from_order(order) is TemperatureEntrySource.ORDINARY
     )
 
 
@@ -109,6 +119,33 @@ def _entry_quote_from_live_book(
         else bucket.best_bid + (Decimal(execution.maker_tick_improvement) * bucket.tick_size)
     )
     return min(economic_ceiling, passive_improvement)
+
+
+def _spread_ticks(bucket: TemperatureBucketMarket) -> Decimal | None:
+    if (
+        bucket.best_bid is None
+        or bucket.best_ask is None
+        or bucket.tick_size <= 0
+        or bucket.best_bid >= bucket.best_ask
+    ):
+        return None
+    return (bucket.best_ask - bucket.best_bid) / bucket.tick_size
+
+
+def _ordinary_buy_no_entry_quote(
+    *,
+    bucket: TemperatureBucketMarket,
+) -> tuple[Decimal | None, bool]:
+    if bucket.best_ask is None:
+        return None, False
+    spread_ticks = _spread_ticks(bucket)
+    if (
+        spread_ticks is not None
+        and spread_ticks > _ORDINARY_BUY_NO_WIDE_SPREAD_THRESHOLD_TICKS
+        and bucket.best_bid is not None
+    ):
+        return bucket.best_bid, True
+    return bucket.best_ask, False
 
 
 def _exit_quote_from_live_book(
@@ -179,13 +216,21 @@ class TemperatureExecutionPlanner:
                     created_at=now,
                 )
             is_breakout_buy_no = candidate.decision_reason in _BREAKOUT_BUY_NO_DECISION_REASONS
-            entry_quote = (
-                None
-                if bucket.best_ask is None
+            entry_source = entry_source_from_candidate(candidate)
+            entry_quote, maker_only = (
+                _ordinary_buy_no_entry_quote(bucket=bucket)
+                if entry_source is TemperatureEntrySource.ORDINARY
                 else (
-                    bucket.best_ask + bucket.tick_size
-                    if is_breakout_buy_no
-                    else bucket.best_ask
+                    (
+                        None
+                        if bucket.best_ask is None
+                        else (
+                            bucket.best_ask + bucket.tick_size
+                            if is_breakout_buy_no
+                            else bucket.best_ask
+                        )
+                    ),
+                    False,
                 )
             )
             size = approved.decision.proposed_size or Decimal("0")
@@ -223,7 +268,7 @@ class TemperatureExecutionPlanner:
                 candidate_id=candidate.candidate_id,
                 price=entry_quote,
                 size=size,
-                maker_only=False,
+                maker_only=maker_only,
                 reason=intent_reason,
                 created_at=now,
             )
@@ -426,7 +471,7 @@ class TemperatureExecutionPlanner:
             )
 
         order_age = now - order.created_at
-        if _is_next_day_buy_no_order(order):
+        if _is_ordinary_buy_no_order(order):
             if order.open_size < bucket.min_order_size:
                 return ExecutionIntent(
                     intent_id=f"{order.order_id}:cancel",
@@ -438,7 +483,7 @@ class TemperatureExecutionPlanner:
                     reason="residual_below_min_order_size",
                     created_at=now,
                 )
-            if order_age <= timedelta(seconds=execution.max_quote_age_seconds):
+            if order_age <= timedelta(seconds=_ORDINARY_BUY_NO_MAX_QUOTE_AGE_SECONDS):
                 return ExecutionIntent(
                     intent_id=f"{order.order_id}:hold",
                     action=ExecutionIntentAction.HOLD,
@@ -446,11 +491,15 @@ class TemperatureExecutionPlanner:
                     order_id=order.order_id,
                     candidate_id=order.candidate_id,
                     position_id=order.position_id,
-                    reason="ordinary_next_day_buy_no_reprice_disabled",
+                    reason=(
+                        "ordinary_next_day_buy_no_reprice_disabled"
+                        if _is_next_day_buy_no_order(order)
+                        else "ordinary_buy_no_recheck_pending"
+                    ),
                     created_at=now,
                 )
 
-            refresh_quote = bucket.best_ask
+            refresh_quote, maker_only = _ordinary_buy_no_entry_quote(bucket=bucket)
             if refresh_quote is None or refresh_quote <= 0 or refresh_quote >= 1:
                 return ExecutionIntent(
                     intent_id=f"{order.order_id}:cancel",
@@ -462,7 +511,7 @@ class TemperatureExecutionPlanner:
                     reason="non_tradable_no_entry_price",
                     created_at=now,
                 )
-            if refresh_quote < execution.buy_no_min_entry_price:
+            if bucket.best_ask is not None and bucket.best_ask < execution.buy_no_min_entry_price:
                 return ExecutionIntent(
                     intent_id=f"{order.order_id}:cancel",
                     action=ExecutionIntentAction.CANCEL,
@@ -473,7 +522,7 @@ class TemperatureExecutionPlanner:
                     reason="buy_no_entry_price_below_floor",
                     created_at=now,
                 )
-            if refresh_quote > execution.buy_no_max_entry_price:
+            if bucket.best_ask is not None and bucket.best_ask > execution.buy_no_max_entry_price:
                 return ExecutionIntent(
                     intent_id=f"{order.order_id}:cancel",
                     action=ExecutionIntentAction.CANCEL,
@@ -495,7 +544,7 @@ class TemperatureExecutionPlanner:
                 position_id=order.position_id,
                 price=refresh_quote,
                 size=order.open_size,
-                maker_only=False,
+                maker_only=maker_only,
                 reason="quote_age_exceeded",
                 created_at=now,
             )
