@@ -243,63 +243,14 @@ class TemperatureOfficialObservationService:
                 observation_mode = "timeseries_sitebased"
                 hourly_points = preferred_hourly_points
                 source_metadata = preferred_metadata
-            elif preferred_failure_reason is not None:
+            else:
+                if preferred_failure_reason is None:
+                    preferred_failure_reason = "wunderground_realtime_observation_unavailable"
                 return self._failed_snapshot(
                     request=request,
                     built_at=built_at,
                     reason=preferred_failure_reason,
                 )
-            else:
-                observation_mode = _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT
-                try:
-                    reference = self._wunderground_provider.fetch_historical_observations(
-                        city=city,
-                        target_date=request.target_date,
-                        source_url=request.resolution_source.url,
-                    )
-                except ExternalApiUnavailableError as exc:
-                    if _is_wunderground_observation_not_yet_available(
-                        exc,
-                        target_date=request.target_date,
-                    ):
-                        return self._failed_snapshot(
-                            request=request,
-                            built_at=built_at,
-                            reason=_WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON,
-                        )
-                    return self._failed_snapshot(
-                        request=request,
-                        built_at=built_at,
-                        reason="wunderground_historical_observation_unavailable",
-                    )
-                except Exception as exc:
-                    return self._failed_snapshot(
-                        request=request,
-                        built_at=built_at,
-                        reason=f"wunderground_historical_observation_unavailable:{exc}",
-                    )
-                source_unit = str(reference.source_unit or "F").upper()
-                hourly_points = _filter_same_day_hourly_points(
-                    points=[
-                        _convert_legacy_hourly_point(raw_point)
-                        for raw_point in reference.hourly_points
-                    ],
-                    timezone=timezone,
-                    target_date=request.target_date,
-                    built_at=built_at,
-                )
-                source_metadata = {
-                    "hourly_source_url": reference.hourly_source_url,
-                    "daily_source_url": reference.source_url,
-                    "hourly_point_count": len(hourly_points),
-                    "source_unit": reference.source_unit,
-                }
-                if same_local_day and not hourly_points:
-                    return self._failed_snapshot(
-                        request=request,
-                        built_at=built_at,
-                        reason=_WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON,
-                    )
         else:
             try:
                 reference = self._wunderground_provider.fetch_daily_high(
@@ -462,6 +413,8 @@ class TemperatureOfficialObservationService:
                         built_at=built_at,
                     ),
                 )
+                if not history_points and timeseries_failure_reason is None:
+                    timeseries_failure_reason = _WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON
 
         site_reference = None
         fetch_site_observation = getattr(

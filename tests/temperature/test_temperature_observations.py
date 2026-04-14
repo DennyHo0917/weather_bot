@@ -454,7 +454,7 @@ def _assert_routed_wunderground_snapshot(
 def test_official_observation_service_builds_wunderground_snapshot_and_detects_pullback() -> None:
     daily_url = "https://www.wunderground.com/history/daily/tw/taipei/RCTP"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
-    api_url = _station_historical_url(station_code="RCTP", country_code="TW", target_date=date(2026, 4, 2))
+    api_url = _station_timeseries_url(station_code="RCTP", country_code="TW")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-02T16:00:00+08:00", temp=74, obs_id="RCTP"),
@@ -503,7 +503,7 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
 def test_official_observation_service_ignores_wunderground_pullbacks_before_local_1500() -> None:
     daily_url = "https://www.wunderground.com/history/daily/tw/taipei/RCTP"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
-    api_url = _station_historical_url(station_code="RCTP", country_code="TW", target_date=date(2026, 4, 2))
+    api_url = _station_timeseries_url(station_code="RCTP", country_code="TW")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-02T13:00:00+08:00", temp=74, obs_id="RCTP"),
@@ -551,7 +551,7 @@ def test_official_observation_service_ignores_wunderground_pullbacks_before_loca
 def test_official_observation_service_uses_shanghai_specific_wunderground_pullback_time() -> None:
     daily_url = "https://www.wunderground.com/history/daily/cn/shanghai/ZSPD"
     dated_daily_url = f"{daily_url}/date/2026-04-02"
-    api_url = _station_historical_url(station_code="ZSPD", country_code="CN", target_date=date(2026, 4, 2))
+    api_url = _station_timeseries_url(station_code="ZSPD", country_code="CN")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-02T14:00:00+08:00", temp=64, obs_id="ZSPD"),
@@ -598,7 +598,7 @@ def test_official_observation_service_uses_shanghai_specific_wunderground_pullba
 def test_wunderground_same_day_observation_ignores_future_hourly_points() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
     dated_daily_url = f"{daily_url}/date/2026-04-03"
-    api_url = _station_historical_url(station_code="KATL", country_code="US", target_date=date(2026, 4, 3))
+    api_url = _station_timeseries_url(station_code="KATL", country_code="US")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-03T10:00:00-04:00", temp=71, obs_id="KATL"),
@@ -649,7 +649,7 @@ def test_wunderground_same_day_observation_ignores_future_hourly_points() -> Non
 def test_wunderground_same_day_observation_rounds_bucket_before_breakout() -> None:
     daily_url = "https://www.wunderground.com/history/daily/es/madrid/LEMD"
     dated_daily_url = f"{daily_url}/date/2026-04-04"
-    api_url = _station_historical_url(station_code="LEMD", country_code="ES", target_date=date(2026, 4, 4))
+    api_url = _station_timeseries_url(station_code="LEMD", country_code="ES")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-04T17:00:00+02:00", temp=74, obs_id="LEMD"),
@@ -701,7 +701,7 @@ def test_wunderground_same_day_observation_rounds_bucket_before_breakout() -> No
 def test_wunderground_same_day_observation_fails_when_only_future_points_exist() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ga/atlanta/KATL"
     dated_daily_url = f"{daily_url}/date/2026-04-03"
-    api_url = _station_historical_url(station_code="KATL", country_code="US", target_date=date(2026, 4, 3))
+    api_url = _station_timeseries_url(station_code="KATL", country_code="US")
     daily_html = '"SUN_API_KEY":"test-key"'
     history_payload = _timeseries_payload(
         _timeseries_observation("2026-04-03T16:00:00-04:00", temp=83, obs_id="KATL"),
@@ -746,7 +746,7 @@ def test_wunderground_same_day_observation_fails_when_only_future_points_exist()
 def test_wunderground_same_day_observation_prefers_timeseries_observations_over_forecast_arrays() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
     dated_daily_url = f"{daily_url}/date/2026-04-06"
-    api_url = _station_historical_url(station_code="KLAX", country_code="US", target_date=date(2026, 4, 6))
+    api_url = _station_timeseries_url(station_code="KLAX", country_code="US")
     daily_html = (
         '"SUN_API_KEY":"test-key",'
         '"calendarDayTemperatureMax":[88],'
@@ -867,7 +867,7 @@ def test_wunderground_same_day_observation_merges_timeseries_with_sitebased_late
 def test_wunderground_same_day_observation_marks_empty_timeseries_as_not_yet_available() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ny/new-york-city/KLGA"
     dated_daily_url = f"{daily_url}/date/2026-04-07"
-    api_url = _station_historical_url(station_code="KLGA", country_code="US", target_date=date(2026, 4, 7))
+    api_url = _station_timeseries_url(station_code="KLGA", country_code="US")
     provider = WundergroundTemperatureProvider(
         http_client=_MappedHttpClient(
             {

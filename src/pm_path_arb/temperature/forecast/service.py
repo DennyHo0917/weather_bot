@@ -25,6 +25,8 @@ def _format_official_reason(reason: str | None) -> str:
         return "未知原因"
     if reason == "wunderground_observation_not_yet_available":
         return "history 返回空数据，官方数据尚未发布"
+    if reason == "wunderground_realtime_observation_unavailable":
+        return "WU 实时观测接口暂不可用"
     if reason == "wunderground_timeseries_observation_unavailable":
         return "WU 真实历史接口暂不可用"
     if reason.startswith("wunderground_timeseries_observation_unavailable:"):
