@@ -168,6 +168,7 @@ class TemperatureOfficialObservationService:
         self._wunderground_provider = wunderground_provider or WundergroundTemperatureProvider(
             http_client=self._client
         )
+        self._wunderground_same_day_cache: dict[tuple[str, str, date, str], list[HourlyTemperaturePoint]] = {}
 
     def fetch(
         self,
@@ -203,8 +204,16 @@ class TemperatureOfficialObservationService:
             requested_name=request.display_name,
             display_name=request.display_name,
             timezone=request.timezone,
-            latitude=float(request.latitude or 0),
-            longitude=float(request.longitude or 0),
+            latitude=float(
+                request.resolution_source.latitude
+                if request.resolution_source.latitude is not None
+                else (request.latitude or 0)
+            ),
+            longitude=float(
+                request.resolution_source.longitude
+                if request.resolution_source.longitude is not None
+                else (request.longitude or 0)
+            ),
             country_code=None,
             country=None,
             admin1=None,
@@ -216,36 +225,81 @@ class TemperatureOfficialObservationService:
         local_today = built_at.astimezone(timezone).date()
         same_local_day = request.target_date == local_today
         observation_mode = _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT
+        hourly_points: list[HourlyTemperaturePoint] = []
+        source_unit = "F"
+        source_metadata: dict[str, object] = {}
 
         if same_local_day:
-            observation_mode = _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT
-            try:
-                reference = self._wunderground_provider.fetch_historical_observations(
-                    city=city,
-                    target_date=request.target_date,
-                    source_url=request.resolution_source.url,
+            (
+                preferred_hourly_points,
+                preferred_metadata,
+                preferred_failure_reason,
+            ) = self._fetch_wunderground_same_day_points(
+                request=request,
+                city=city,
+                built_at=built_at,
+            )
+            if preferred_hourly_points:
+                observation_mode = "timeseries_sitebased"
+                hourly_points = preferred_hourly_points
+                source_metadata = preferred_metadata
+            elif preferred_failure_reason is not None:
+                return self._failed_snapshot(
+                    request=request,
+                    built_at=built_at,
+                    reason=preferred_failure_reason,
                 )
-            except ExternalApiUnavailableError as exc:
-                if _is_wunderground_observation_not_yet_available(
-                    exc,
+            else:
+                observation_mode = _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT
+                try:
+                    reference = self._wunderground_provider.fetch_historical_observations(
+                        city=city,
+                        target_date=request.target_date,
+                        source_url=request.resolution_source.url,
+                    )
+                except ExternalApiUnavailableError as exc:
+                    if _is_wunderground_observation_not_yet_available(
+                        exc,
+                        target_date=request.target_date,
+                    ):
+                        return self._failed_snapshot(
+                            request=request,
+                            built_at=built_at,
+                            reason=_WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON,
+                        )
+                    return self._failed_snapshot(
+                        request=request,
+                        built_at=built_at,
+                        reason="wunderground_historical_observation_unavailable",
+                    )
+                except Exception as exc:
+                    return self._failed_snapshot(
+                        request=request,
+                        built_at=built_at,
+                        reason=f"wunderground_historical_observation_unavailable:{exc}",
+                    )
+                source_unit = str(reference.source_unit or "F").upper()
+                hourly_points = _filter_same_day_hourly_points(
+                    points=[
+                        _convert_legacy_hourly_point(raw_point)
+                        for raw_point in reference.hourly_points
+                    ],
+                    timezone=timezone,
                     target_date=request.target_date,
-                ):
+                    built_at=built_at,
+                )
+                source_metadata = {
+                    "hourly_source_url": reference.hourly_source_url,
+                    "daily_source_url": reference.source_url,
+                    "hourly_point_count": len(hourly_points),
+                    "source_unit": reference.source_unit,
+                }
+                if same_local_day and not hourly_points:
                     return self._failed_snapshot(
                         request=request,
                         built_at=built_at,
                         reason=_WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON,
                     )
-                return self._failed_snapshot(
-                    request=request,
-                    built_at=built_at,
-                    reason="wunderground_historical_observation_unavailable",
-                )
-            except Exception as exc:
-                return self._failed_snapshot(
-                    request=request,
-                    built_at=built_at,
-                    reason=f"wunderground_historical_observation_unavailable:{exc}",
-                )
         else:
             try:
                 reference = self._wunderground_provider.fetch_daily_high(
@@ -265,27 +319,27 @@ class TemperatureOfficialObservationService:
                     built_at=built_at,
                     reason=str(exc),
                 )
-
-        hourly_points = [
-            point
-            for point in (
-                _convert_legacy_hourly_point(raw_point) for raw_point in reference.hourly_points
-            )
-            if point.ts_utc.astimezone(timezone).date() == request.target_date
-            and (not same_local_day or point.ts_utc <= built_at)
-        ]
-        hourly_points.sort(key=lambda item: item.ts_utc)
-        if same_local_day and not hourly_points:
-            return self._failed_snapshot(
-                request=request,
+            source_unit = str(reference.source_unit or "F").upper()
+            hourly_points = _filter_same_day_hourly_points(
+                points=[
+                    _convert_legacy_hourly_point(raw_point) for raw_point in reference.hourly_points
+                ],
+                timezone=timezone,
+                target_date=request.target_date,
                 built_at=built_at,
-                reason=_WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON,
             )
+            source_metadata = {
+                "hourly_source_url": reference.hourly_source_url,
+                "daily_source_url": reference.source_url,
+                "hourly_point_count": len(hourly_points),
+                "source_unit": reference.source_unit,
+            }
 
+        observed_high_default_c = None if same_local_day else reference.high_c
         bucket_mapper = _round_temperature_bucket
         observed_high_c = max(
             (point.temp_c for point in hourly_points),
-            default=None if same_local_day else reference.high_c,
+            default=observed_high_default_c,
         )
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
         latest_observed_bucket_c = (
@@ -323,7 +377,7 @@ class TemperatureOfficialObservationService:
             status="success",
             target_date=request.target_date,
             fetched_at=built_at,
-            reference_unit=str(reference.source_unit or "F").upper(),
+            reference_unit=source_unit,
             observed_high_c=observed_high_c,
             observed_high_ref=(
                 _celsius_to_fahrenheit(observed_high_c) if observed_high_c is not None else None
@@ -352,11 +406,131 @@ class TemperatureOfficialObservationService:
             metadata={
                 "adapter": "wunderground",
                 "observation_mode": observation_mode,
-                "hourly_source_url": reference.hourly_source_url,
-                "daily_source_url": reference.source_url,
-                "hourly_point_count": len(hourly_points),
-                "source_unit": reference.source_unit,
+                **source_metadata,
             },
+        )
+
+    def _fetch_wunderground_same_day_points(
+        self,
+        *,
+        request: ForecastRequest,
+        city: ResolvedCity,
+        built_at: datetime,
+    ) -> tuple[list[HourlyTemperaturePoint], dict[str, object], str | None]:
+        timezone = ZoneInfo(request.timezone)
+        cache_key = _wunderground_same_day_cache_key(request=request)
+        cached_points = list(self._wunderground_same_day_cache.get(cache_key, ()))
+        history_points = _filter_same_day_hourly_points(
+            points=cached_points,
+            timezone=timezone,
+            target_date=request.target_date,
+            built_at=built_at,
+        )
+        timeseries_reference = None
+        timeseries_failure_reason: str | None = None
+        fetch_observation_timeseries = getattr(
+            self._wunderground_provider,
+            "fetch_observation_timeseries",
+            None,
+        )
+        if callable(fetch_observation_timeseries):
+            try:
+                timeseries_reference = fetch_observation_timeseries(
+                    city=city,
+                    target_date=request.target_date,
+                    source_url=request.resolution_source.url,
+                )
+            except ExternalApiUnavailableError as exc:
+                timeseries_reference = None
+                if _is_wunderground_observation_not_yet_available(
+                    exc,
+                    target_date=request.target_date,
+                ):
+                    timeseries_failure_reason = _WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON
+            except Exception:
+                timeseries_reference = None
+            else:
+                history_points = _merge_same_day_hourly_points(
+                    history_points,
+                    _filter_same_day_hourly_points(
+                        points=[
+                            _convert_legacy_hourly_point(raw_point)
+                            for raw_point in timeseries_reference.hourly_points
+                        ],
+                        timezone=timezone,
+                        target_date=request.target_date,
+                        built_at=built_at,
+                    ),
+                )
+
+        site_reference = None
+        fetch_site_observation = getattr(
+            self._wunderground_provider,
+            "fetch_site_observation",
+            None,
+        )
+        if callable(fetch_site_observation):
+            try:
+                resolved_latitude = (
+                    request.resolution_source.latitude
+                    if request.resolution_source.latitude is not None
+                    else request.latitude
+                )
+                resolved_longitude = (
+                    request.resolution_source.longitude
+                    if request.resolution_source.longitude is not None
+                    else request.longitude
+                )
+                site_reference = fetch_site_observation(
+                    city=city,
+                    target_date=request.target_date,
+                    source_url=request.resolution_source.url,
+                    latitude=resolved_latitude,
+                    longitude=resolved_longitude,
+                    expected_station_code=request.resolution_source.station_id,
+                )
+            except Exception:
+                site_reference = None
+
+        if not history_points:
+            return [], {}, timeseries_failure_reason
+
+        merged_points = history_points
+        if site_reference is not None:
+            merged_points = _merge_same_day_hourly_points(
+                history_points,
+                _filter_same_day_hourly_points(
+                    points=[
+                        _convert_legacy_hourly_point(raw_point) for raw_point in site_reference.hourly_points
+                    ],
+                    timezone=timezone,
+                    target_date=request.target_date,
+                    built_at=built_at,
+                ),
+            )
+
+        self._wunderground_same_day_cache[cache_key] = merged_points
+        return (
+            merged_points,
+            {
+                "hourly_source_url": (
+                    None if timeseries_reference is None else timeseries_reference.hourly_source_url
+                ),
+                "daily_source_url": request.resolution_source.url,
+                "site_observation_source_url": (
+                    None if site_reference is None else site_reference.hourly_source_url
+                ),
+                "hourly_point_count": len(merged_points),
+                "cached_point_count": len(cached_points),
+                "timeseries_point_count": (
+                    0 if timeseries_reference is None else len(timeseries_reference.hourly_points)
+                ),
+                "site_observation_point_count": (
+                    0 if site_reference is None else len(site_reference.hourly_points)
+                ),
+                "source_unit": "F",
+            },
+            None,
         )
 
     def _fetch_weather_gov(
@@ -557,6 +731,32 @@ def _convert_legacy_hourly_point(raw_point) -> object:
     )
 
 
+def _filter_same_day_hourly_points(
+    *,
+    points: list[HourlyTemperaturePoint],
+    timezone: ZoneInfo,
+    target_date: date,
+    built_at: datetime,
+) -> list[HourlyTemperaturePoint]:
+    return sorted(
+        (
+            point
+            for point in points
+            if point.ts_utc.astimezone(timezone).date() == target_date
+            and point.ts_utc <= built_at
+        ),
+        key=lambda item: item.ts_utc,
+    )
+
+
+def _merge_same_day_hourly_points(*point_groups: list[HourlyTemperaturePoint]) -> list[HourlyTemperaturePoint]:
+    points_by_timestamp: dict[datetime, HourlyTemperaturePoint] = {}
+    for points in point_groups:
+        for point in points:
+            points_by_timestamp[point.ts_utc] = point
+    return [points_by_timestamp[ts_utc] for ts_utc in sorted(points_by_timestamp)]
+
+
 def _convert_point(*, ts_utc: datetime, temp_c: Decimal):
     from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
 
@@ -573,6 +773,18 @@ def _strip_or_none(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _wunderground_same_day_cache_key(
+    *,
+    request: ForecastRequest,
+) -> tuple[str, str, date, str]:
+    return (
+        _normalize_city_key_for_mapping(request.city_key),
+        request.timezone,
+        request.target_date,
+        str(request.resolution_source.station_id or request.resolution_source.url or ""),
+    )
 
 
 def _detect_first_pullback(hourly_points, *, timezone_name: str, effective_local_time: time):
