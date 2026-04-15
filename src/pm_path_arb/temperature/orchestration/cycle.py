@@ -60,7 +60,10 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_MIN_PROFIT = Decimal("0.05")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 2
-_SAME_DAY_NO_FORECAST_START_HOUR = 4
+_DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME = time(hour=1)
+_SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY = {
+    "seoul": time(hour=4),
+}
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _NEXT_DAY_NO_BAND_REASON = "next_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
@@ -244,7 +247,14 @@ def _same_day_buy_no_forecast_window_open(
     now: datetime,
 ) -> bool:
     local_now = now.astimezone(ZoneInfo(event.timezone))
-    return local_now.hour >= _SAME_DAY_NO_FORECAST_START_HOUR
+    start_local_time = _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY.get(
+        str(event.city_key or "").strip().casefold(),
+        _DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME,
+    )
+    return (local_now.hour, local_now.minute) >= (
+        start_local_time.hour,
+        start_local_time.minute,
+    )
 
 
 def _predicted_high_bucket(

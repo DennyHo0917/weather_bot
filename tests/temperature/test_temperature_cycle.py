@@ -122,6 +122,135 @@ def _distribution() -> TemperatureDistribution:
     )
 
 
+def _same_day_buy_no_event(
+    *,
+    city_key: str,
+    display_name: str,
+    timezone: str,
+    target_date: date,
+) -> TemperatureMarketEvent:
+    return TemperatureMarketEvent(
+        market_event_id=f"event-{city_key}-same-day-no",
+        city_key=city_key,
+        display_name=display_name,
+        timezone=timezone,
+        target_date=target_date,
+        event_id=f"evt-{city_key}-same-day-no",
+        event_slug=f"evt-{city_key}-same-day-no",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone=timezone,
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"{city_key}-bucket-{temp_c}",
+                token_id=f"yes-token-{temp_c}",
+                yes_token_id=f"yes-token-{temp_c}",
+                no_token_id=f"no-token-{temp_c}",
+                condition_id=f"{city_key}-condition-{temp_c}",
+                raw_label=f"{temp_c}C",
+                bucket_label=f"{temp_c}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(temp_c),
+                upper_bound_c=Decimal(temp_c),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.89"),
+                no_best_ask=Decimal("0.90"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for temp_c in (29, 30, 31, 32, 33, 34, 35, 36)
+        ],
+    )
+
+
+def _same_day_buy_no_distribution(
+    *,
+    city_key: str,
+    target_date: date,
+    generated_at: datetime,
+) -> TemperatureDistribution:
+    return TemperatureDistribution(
+        distribution_id=f"dist-{city_key}-same-day-no",
+        city_key=city_key,
+        target_date=target_date,
+        probabilities_by_temp_c={
+            31: Decimal("0.10"),
+            32: Decimal("0.15"),
+            33: Decimal("0.25"),
+            34: Decimal("0.20"),
+            35: Decimal("0.18"),
+            36: Decimal("0.12"),
+        },
+        support_min_c=31,
+        support_max_c=36,
+        generated_at=generated_at,
+    )
+
+
+def _same_day_buy_no_forecast_snapshot(
+    *,
+    city_key: str,
+    target_date: date,
+    built_at: datetime,
+    include_breakout_signal: bool = False,
+) -> ForecastSnapshot:
+    official_observation = None
+    if include_breakout_signal:
+        official_observation = OfficialObservationSnapshot(
+            observation_id=f"obs-{city_key}-same-day-no",
+            source_name="wunderground.com",
+            status="success",
+            target_date=target_date,
+            fetched_at=built_at,
+            observed_high_c=Decimal("31"),
+            observed_high_bucket_c=31,
+            latest_observed_temp_c=Decimal("31"),
+            latest_observed_bucket_c=31,
+            prior_observed_high_bucket_c=30,
+            new_high_detected=True,
+            new_high_at=built_at,
+        )
+
+    return ForecastSnapshot(
+        forecast_snapshot_id=f"forecast-{city_key}-same-day-no",
+        city_key=city_key,
+        target_date=target_date,
+        providers=[
+            ProviderForecast(
+                provider_forecast_id=f"pf-{city_key}-same-day-no",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=built_at,
+                fetched_at=built_at,
+                high_c=Decimal("35"),
+                metadata={"contract_alignment_mode": "city_coordinates_fallback"},
+            )
+        ],
+        official_observation=official_observation,
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id=f"official-forecast-{city_key}-same-day-no",
+            source_name="wunderground.com",
+            source_url=f"https://www.wunderground.com/history/daily/{city_key}",
+            target_date=target_date,
+            fetched_at=built_at,
+            predicted_high_c=Decimal("35"),
+            predicted_high_ref=Decimal("35"),
+            reference_unit="C",
+        ),
+        built_at=built_at,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+
 def test_official_predicted_high_bucket_uses_six_seven_rounding_for_celsius() -> None:
     now = datetime.now(UTC)
     forecast_snapshot = ForecastSnapshot(
@@ -1256,6 +1385,158 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
         "same_day_prediction_outside_range_no",
         "official_new_high_invalidated_lower_exact_bucket",
     }
+
+
+def test_temperature_entry_cycle_same_day_buy_no_opens_at_1am_for_non_seoul_cities() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 0, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+    distribution = _same_day_buy_no_distribution(
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        generated_at=now,
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        built_at=now,
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+
+
+def test_temperature_entry_cycle_same_day_buy_no_keeps_seoul_gate_at_4am() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 13, 16, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="seoul",
+        display_name="Seoul",
+        timezone="Asia/Seoul",
+        target_date=date(2026, 4, 14),
+    )
+    distribution = _same_day_buy_no_distribution(
+        city_key="seoul",
+        target_date=date(2026, 4, 14),
+        generated_at=now,
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="seoul",
+        target_date=date(2026, 4, 14),
+        built_at=now,
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=4,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert not {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+
+
+def test_temperature_entry_cycle_breakout_only_ignores_seoul_same_day_buy_no_gate() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 13, 16, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="seoul",
+        display_name="Seoul",
+        timezone="Asia/Seoul",
+        target_date=date(2026, 4, 14),
+    )
+    distribution = _same_day_buy_no_distribution(
+        city_key="seoul",
+        target_date=date(2026, 4, 14),
+        generated_at=now,
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="seoul",
+        target_date=date(2026, 4, 14),
+        built_at=now,
+        include_breakout_signal=True,
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=2,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        breakout_only=True,
+    )
+
+    assert {candidate.token_id for candidate in result.planned_candidates} == {
+        "no-token-29",
+        "no-token-30",
+    }
+    assert {
+        candidate.decision_reason for candidate in result.planned_candidates
+    } == {"official_new_high_invalidated_lower_exact_bucket"}
 
 
 def test_temperature_entry_cycle_same_day_buy_no_anchors_to_higher_observed_high() -> None:
@@ -2607,7 +2888,7 @@ def test_temperature_entry_cycle_breakout_only_skips_shanghai_pullback_before_ci
     assert result.execution_intents == []
 
 
-def test_temperature_entry_cycle_skips_same_day_band_buy_no_before_local_four_am() -> None:
+def test_temperature_entry_cycle_allows_same_day_band_buy_no_after_local_one_am() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 2, 30, tzinfo=UTC)
     event = TemperatureMarketEvent(
@@ -2701,9 +2982,9 @@ def test_temperature_entry_cycle_skips_same_day_band_buy_no_before_local_four_am
         now=now,
     )
 
-    assert all(
-        candidate.candidate_id != "event-same-day-pre4am:no-token-32:same-day-no"
-        for candidate in result.candidate_envelopes
+    assert any(
+        candidate.candidate_id == "event-same-day-pre4am:no-token-32:same-day-no"
+        for candidate in result.planned_candidates
     )
 
 
