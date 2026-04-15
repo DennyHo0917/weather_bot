@@ -23,6 +23,7 @@ _BUY_NO_SAME_DAY_BAND_REASON = "buy_no_same_day_band_entry"
 _BUY_NO_SAME_DAY_NEW_HIGH_BREAKOUT_REASON = "buy_no_same_day_new_high_breakout_entry"
 _BUY_NO_SAME_DAY_PULLBACK_BREAKOUT_REASON = "buy_no_same_day_pullback_breakout_entry"
 _BUY_NO_NEXT_DAY_BAND_REASON = "buy_no_next_day_band_entry"
+_REQUIRED_EXIT_REASON = "required_exit"
 _EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
 _EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
 _PASSIVE_EXIT_THRESHOLD_QUOTE = Decimal("0.99")
@@ -166,6 +167,22 @@ def _exit_quote_from_live_book(
         Decimal(execution.maker_tick_improvement) * bucket.tick_size
     )
     return max(economic_floor, passive_ask_improvement)
+
+
+def _required_exit_quote_from_live_book(
+    *,
+    bucket: TemperatureBucketMarket,
+    fair_value: BucketFairValue,
+    execution: TemperatureExecutionConfig,
+) -> Decimal:
+    if bucket.best_bid is not None:
+        return bucket.best_bid
+    return _exit_quote_from_live_book(
+        bucket=bucket,
+        fair_value=fair_value,
+        execution=execution,
+        threshold_reached=False,
+    )
 
 
 class TemperatureExecutionPlanner:
@@ -356,6 +373,32 @@ class TemperatureExecutionPlanner:
                 token_id=position.token_id,
                 position_id=position.position_id,
                 reason="invalid_book",
+                created_at=now,
+            )
+        if position.exit_required:
+            exit_quote = _required_exit_quote_from_live_book(
+                bucket=bucket,
+                fair_value=fair_value,
+                execution=execution,
+            )
+            if exit_quote <= 0 or exit_quote >= 1:
+                return ExecutionIntent(
+                    intent_id=f"{position.position_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=position.token_id,
+                    position_id=position.position_id,
+                    reason="non_tradable_exit_price",
+                    created_at=now,
+                )
+            return ExecutionIntent(
+                intent_id=f"{position.position_id}:exit",
+                action=ExecutionIntentAction.EXIT,
+                token_id=position.token_id,
+                side=Side.SELL,
+                position_id=position.position_id,
+                price=exit_quote,
+                size=position.open_size,
+                reason=_REQUIRED_EXIT_REASON,
                 created_at=now,
             )
         threshold_reached = _meets_passive_exit_inventory_threshold(
@@ -717,6 +760,44 @@ class TemperatureExecutionPlanner:
                 order_id=order.order_id,
                 position_id=order.position_id,
                 reason="residual_below_min_order_size",
+                created_at=now,
+            )
+        if position.exit_required:
+            next_quote = _required_exit_quote_from_live_book(
+                bucket=bucket,
+                fair_value=fair_value,
+                execution=execution,
+            )
+            if next_quote <= 0 or next_quote >= 1:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    position_id=order.position_id,
+                    reason="non_tradable_exit_price",
+                    created_at=now,
+                )
+            if next_quote == order.price:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    position_id=order.position_id,
+                    reason="quote_aligned_with_book",
+                    created_at=now,
+                )
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:replace",
+                action=ExecutionIntentAction.REPLACE,
+                token_id=order.token_id,
+                side=order.side,
+                order_id=order.order_id,
+                position_id=order.position_id,
+                price=next_quote,
+                size=order.open_size,
+                reason=_REQUIRED_EXIT_REASON,
                 created_at=now,
             )
         threshold_reached = _meets_passive_exit_inventory_threshold(

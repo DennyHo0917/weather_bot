@@ -26,6 +26,7 @@ from pm_path_arb.common.types import SystemRunState
 from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.temperature.catalog import CatalogSnapshot, MarketRejectionReason
 from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.market_semantics import round_temperature_bucket_for_unit
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.orchestration import (
     TemperatureAutomationCityResult,
@@ -137,8 +138,11 @@ def _format_temperature_value(value_c: Decimal | None, unit: str) -> str:
         return ""
     unit_normalized = unit.upper()
     display_value = _to_fahrenheit(value_c) if unit_normalized == "F" else value_c
-    rounded = display_value.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-    return f"{int(rounded)}°{unit_normalized}"
+    rounded_bucket = round_temperature_bucket_for_unit(
+        display_value,
+        unit=unit_normalized,
+    )
+    return f"{rounded_bucket}°{unit_normalized}"
 
 
 def _render_bucket_label(bucket: TemperatureBucketMarket) -> str:

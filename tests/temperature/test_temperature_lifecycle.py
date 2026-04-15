@@ -101,7 +101,7 @@ def _resting_exit_order() -> TemperatureOrder:
     )
 
 
-def test_build_exit_intent_creates_passive_sell_quote() -> None:
+def test_build_exit_intent_uses_best_bid_for_required_exit() -> None:
     planner = TemperatureExecutionPlanner()
 
     intent = planner.build_exit_intent(
@@ -114,8 +114,9 @@ def test_build_exit_intent_creates_passive_sell_quote() -> None:
 
     assert intent.action is ExecutionIntentAction.EXIT
     assert intent.side is Side.SELL
-    assert intent.price == Decimal("0.59")
+    assert intent.price == Decimal("0.55")
     assert intent.size == Decimal("10")
+    assert intent.reason == "required_exit"
 
 
 def test_build_exit_intent_holds_when_hold_is_preferred() -> None:
@@ -169,6 +170,27 @@ def test_review_resting_exit_keeps_sell_when_position_is_near_order_shares() -> 
 
     assert intent.action is ExecutionIntentAction.HOLD
     assert intent.reason == "min_quote_lifetime_not_reached"
+
+
+def test_review_resting_exit_reprices_required_exit_immediately_to_best_bid() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+
+    intent = planner.review_resting_exit(
+        position=_position(exit_required=True, open_size="14.91", status=PositionState.OPEN),
+        order=_resting_exit_order().model_copy(
+            update={"created_at": now, "price": Decimal("0.80")}
+        ),
+        bucket=_bucket(best_bid="0.55", best_ask="0.60"),
+        fair_value=_fair_value(exit_target="0.56", ev_net_exit="-0.01"),
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert intent.action is ExecutionIntentAction.REPLACE
+    assert intent.price == Decimal("0.55")
+    assert intent.reason == "required_exit"
 
 
 def test_review_resting_exit_reprices_threshold_sell_to_99c() -> None:

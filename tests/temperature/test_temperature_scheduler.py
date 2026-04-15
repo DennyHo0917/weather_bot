@@ -558,7 +558,171 @@ def test_temperature_inventory_maintenance_exits_ordinary_buy_no_when_observed_b
     assert len(result.execution_intents) == 1
     assert result.execution_intents[0].action is ExecutionIntentAction.EXIT
     assert result.execution_intents[0].token_id == "no-token-74-75"
-    assert result.execution_intents[0].reason == "passive_exit"
+    assert result.execution_intents[0].reason == "required_exit"
+    assert result.execution_intents[0].price == Decimal("0.94")
+
+
+def test_temperature_inventory_maintenance_latches_required_exit_after_exact_bucket_hit() -> None:
+    now = datetime.now(UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-c-hit-stop",
+        city_key="seoul",
+        display_name="Seoul",
+        timezone="Asia/Seoul",
+        target_date=date(2026, 4, 15),
+        event_id="evt-c-hit-stop",
+        event_slug="evt-c-hit-stop",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Asia/Seoul",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="RKSI",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-19",
+                token_id="yes-token-19",
+                yes_token_id="yes-token-19",
+                no_token_id="no-token-19",
+                condition_id="condition-19",
+                raw_label="19C",
+                bucket_label="19C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("19"),
+                upper_bound_c=Decimal("19"),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-20",
+                token_id="yes-token-20",
+                yes_token_id="yes-token-20",
+                no_token_id="no-token-20",
+                condition_id="condition-20",
+                raw_label="20C",
+                bucket_label="20C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("20"),
+                upper_bound_c=Decimal("20"),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-21-high",
+                token_id="yes-token-21-high",
+                yes_token_id="yes-token-21-high",
+                no_token_id="no-token-21-high",
+                condition_id="condition-21-high",
+                raw_label="21C or higher",
+                bucket_label="21C or higher",
+                bucket_shape=TemperatureBucketShape.OPEN_HIGH,
+                lower_bound_c=Decimal("21"),
+                best_bid=Decimal("0.91"),
+                best_ask=Decimal("0.93"),
+                no_best_bid=Decimal("0.07"),
+                no_best_ask=Decimal("0.09"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    ledger = PaperExecutionLedger(
+        positions={
+            "no-token-20": PositionThesis(
+                position_id="pos:no-token-20",
+                token_id="no-token-20",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("1"),
+                latest_fair_value=Decimal("1"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.95"),
+                current_price=Decimal("0.95"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+    service = TemperatureInventoryMaintenanceService()
+
+    hit_result = service.review_event(
+        event=event,
+        fair_values=[],
+        forecast_snapshot=_forecast_snapshot(
+            "forecast-c-hit-stop",
+            "seoul",
+            "20",
+            official_observation=OfficialObservationSnapshot(
+                observation_id="obs-c-hit-stop",
+                source_name="wunderground.com",
+                status="success",
+                target_date=event.target_date,
+                fetched_at=now,
+                reference_unit="C",
+                observed_high_c=Decimal("20"),
+                observed_high_ref=Decimal("68"),
+                observed_high_bucket_c=20,
+                latest_observed_temp_c=Decimal("20"),
+                latest_observed_temp_ref=Decimal("68"),
+                latest_observed_bucket_c=20,
+            ),
+        ),
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert ledger.positions["no-token-20"].exit_required is True
+    assert len(hit_result.execution_intents) == 1
+    assert hit_result.execution_intents[0].action is ExecutionIntentAction.EXIT
+    assert hit_result.execution_intents[0].reason == "required_exit"
+    assert hit_result.execution_intents[0].price == Decimal("0.94")
+
+    locked_result = service.review_event(
+        event=event,
+        fair_values=[],
+        forecast_snapshot=_forecast_snapshot(
+            "forecast-c-hit-stop-locked",
+            "seoul",
+            "21",
+            official_observation=OfficialObservationSnapshot(
+                observation_id="obs-c-hit-stop-locked",
+                source_name="wunderground.com",
+                status="success",
+                target_date=event.target_date,
+                fetched_at=now,
+                reference_unit="C",
+                observed_high_c=Decimal("21.111"),
+                observed_high_ref=Decimal("70"),
+                observed_high_bucket_c=21,
+                latest_observed_temp_c=Decimal("21.111"),
+                latest_observed_temp_ref=Decimal("70"),
+                latest_observed_bucket_c=21,
+            ),
+        ),
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert len(locked_result.execution_intents) == 1
+    assert locked_result.execution_intents[0].action is ExecutionIntentAction.EXIT
+    assert locked_result.execution_intents[0].reason == "required_exit"
+    assert locked_result.execution_intents[0].price == Decimal("0.94")
 
 
 def test_temperature_inventory_maintenance_does_not_list_exit_while_entry_order_is_still_open() -> None:

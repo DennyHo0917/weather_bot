@@ -60,7 +60,7 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_MIN_PROFIT = Decimal("0.05")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 2
-_SAME_DAY_NO_FORECAST_START_HOUR = 1
+_SAME_DAY_NO_FORECAST_START_HOUR = 4
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _NEXT_DAY_NO_BAND_REASON = "next_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"

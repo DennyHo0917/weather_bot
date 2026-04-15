@@ -16,6 +16,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
     _format_cycle_summary,
     _format_cycle_intent_telegram_table,
     _format_next_run_time,
+    _format_temperature_value,
     _should_print_intent,
     _seconds_until_next_forecast_cycle,
     _seconds_until_next_hour,
@@ -475,6 +476,12 @@ def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:
     assert "模型预测概率" in telegram_table
     assert "买YES" in telegram_table
     assert "已成交" in telegram_table
+
+
+def test_temperature_paper_daemon_formats_temperatures_with_strategy_bucket_rules() -> None:
+    assert _format_temperature_value(Decimal("21.667"), "C") == "21°C"
+    assert _format_temperature_value(Decimal("17.778"), "C") == "18°C"
+    assert _format_temperature_value(Decimal("21.667"), "F") == "71°F"
 
 
 def test_temperature_paper_daemon_summary_uses_approved_and_real_execution_counts() -> None:

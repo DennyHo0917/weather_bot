@@ -9,7 +9,10 @@ from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.config import TemperatureExecutionConfig
 from pm_path_arb.temperature.entry_sources import entry_source_from_order
 from pm_path_arb.temperature.execution import PaperExecutionLedger, TemperatureExecutionPlanner
-from pm_path_arb.temperature.market_semantics import round_temperature_bucket_for_unit
+from pm_path_arb.temperature.market_semantics import (
+    observed_high_bucket_for_unit,
+    round_temperature_bucket_for_unit,
+)
 from pm_path_arb.temperature.models import ForecastSnapshot
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.decisions import ExecutionIntent
@@ -36,7 +39,7 @@ def _to_celsius(value_f: Decimal) -> Decimal:
     return (value_f - Decimal("32")) * Decimal("5") / Decimal("9")
 
 
-def _latest_observed_bucket_for_market(
+def _risk_observed_bucket_for_market(
     *,
     forecast_snapshot: ForecastSnapshot | None,
     market_unit: str,
@@ -46,6 +49,10 @@ def _latest_observed_bucket_for_market(
         return None
 
     target_unit = str(market_unit or "C").upper()
+    observed_high_bucket = observed_high_bucket_for_unit(observation, unit=target_unit)
+    if observed_high_bucket is not None:
+        return observed_high_bucket
+
     source_unit = str(observation.reference_unit or "C").upper()
     if target_unit == "C":
         return observation.latest_observed_bucket_c
@@ -128,7 +135,7 @@ def _observed_bucket_adjacent_stop_loss_active(
         return False
 
     market_unit = str(event.buckets[0].reference_unit or "C").upper()
-    observed_bucket = _latest_observed_bucket_for_market(
+    observed_bucket = _risk_observed_bucket_for_market(
         forecast_snapshot=forecast_snapshot,
         market_unit=market_unit,
     )
@@ -146,7 +153,7 @@ def _observed_bucket_adjacent_stop_loss_active(
     )
     if observed_index is None or position_index is None:
         return False
-    return abs(position_index - observed_index) == 1
+    return observed_index in {position_index - 1, position_index}
 
 
 def _synthetic_buy_no_entry_fair_value(
@@ -259,6 +266,13 @@ class TemperatureInventoryMaintenanceService:
                 forecast_snapshot=forecast_snapshot,
             )
         }
+        for token_id in observed_stop_loss_tokens:
+            position = positions_by_token.get(token_id)
+            if position is None or position.exit_required:
+                continue
+            updated_position = position.model_copy(update={"exit_required": True})
+            positions_by_token[token_id] = updated_position
+            ledger.positions[token_id] = updated_position
 
         intents: list[ExecutionIntent] = []
         supplemental_fair_values: dict[str, BucketFairValue] = {}

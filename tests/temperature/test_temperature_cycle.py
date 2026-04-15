@@ -1108,9 +1108,9 @@ def test_temperature_entry_cycle_builds_next_day_band_buy_no_candidates() -> Non
     assert "no-token-18" not in planned_token_ids
 
 
-def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_local_one_am() -> None:
+def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_local_four_am() -> None:
     service = TemperatureEntryCycleService()
-    now = datetime(2026, 4, 2, 1, 30, tzinfo=UTC)
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
     event = TemperatureMarketEvent(
         market_event_id="event-same-day-no",
         city_key="london",
@@ -1260,7 +1260,7 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
 
 def test_temperature_entry_cycle_same_day_buy_no_anchors_to_higher_observed_high() -> None:
     service = TemperatureEntryCycleService()
-    now = datetime(2026, 4, 2, 1, 30, tzinfo=UTC)
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
     event = TemperatureMarketEvent(
         market_event_id="event-same-day-no-observed-anchor",
         city_key="lagos",
@@ -1394,7 +1394,7 @@ def test_temperature_entry_cycle_same_day_buy_no_anchors_to_higher_observed_high
 
 def test_temperature_entry_cycle_same_day_buy_no_keeps_predicted_band_after_observed_reanchor() -> None:
     service = TemperatureEntryCycleService()
-    now = datetime(2026, 4, 2, 1, 30, tzinfo=UTC)
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
     event = TemperatureMarketEvent(
         market_event_id="event-same-day-no-cumulative-band",
         city_key="lagos",
@@ -1547,7 +1547,7 @@ def test_temperature_entry_cycle_same_day_buy_no_keeps_predicted_band_after_obse
 
 def test_temperature_entry_cycle_same_day_buy_no_preserves_prior_predicted_band() -> None:
     service = TemperatureEntryCycleService()
-    now = datetime(2026, 4, 13, 18, 45, tzinfo=UTC)
+    now = datetime(2026, 4, 13, 19, 30, tzinfo=UTC)
     event = TemperatureMarketEvent(
         market_event_id="event-same-day-no-prior-band",
         city_key="seoul",
@@ -2607,17 +2607,17 @@ def test_temperature_entry_cycle_breakout_only_skips_shanghai_pullback_before_ci
     assert result.execution_intents == []
 
 
-def test_temperature_entry_cycle_skips_same_day_band_buy_no_before_local_one_am() -> None:
+def test_temperature_entry_cycle_skips_same_day_band_buy_no_before_local_four_am() -> None:
     service = TemperatureEntryCycleService()
-    now = datetime(2026, 4, 1, 23, 30, tzinfo=UTC)
+    now = datetime(2026, 4, 2, 2, 30, tzinfo=UTC)
     event = TemperatureMarketEvent(
-        market_event_id="event-same-day-pre1am",
+        market_event_id="event-same-day-pre4am",
         city_key="london",
         display_name="London",
         timezone="Europe/London",
         target_date=date(2026, 4, 2),
-        event_id="evt-same-day-pre1am",
-        event_slug="evt-same-day-pre1am",
+        event_id="evt-same-day-pre4am",
+        event_slug="evt-same-day-pre4am",
         metric=TemperatureMetric.DAILY_HIGH,
         resolution_source=ResolutionSource(
             source_name="wunderground.com",
@@ -2647,12 +2647,12 @@ def test_temperature_entry_cycle_skips_same_day_band_buy_no_before_local_one_am(
         ],
     )
     forecast_snapshot = ForecastSnapshot(
-        forecast_snapshot_id="forecast-same-day-pre1am",
+        forecast_snapshot_id="forecast-same-day-pre4am",
         city_key="london",
         target_date=date(2026, 4, 2),
         providers=[
             ProviderForecast(
-                provider_forecast_id="pf-same-day-pre1am",
+                provider_forecast_id="pf-same-day-pre4am",
                 provider_id="open_meteo",
                 provider_kind=ProviderKind.PRIMARY,
                 provider_name="Open-Meteo",
@@ -2665,7 +2665,7 @@ def test_temperature_entry_cycle_skips_same_day_band_buy_no_before_local_one_am(
             )
         ],
         official_forecast=OfficialForecastSnapshot(
-            forecast_id="official-forecast-same-day-pre1am",
+            forecast_id="official-forecast-same-day-pre4am",
             source_name="wunderground.com",
             source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
             target_date=date(2026, 4, 2),
@@ -2682,7 +2682,7 @@ def test_temperature_entry_cycle_skips_same_day_band_buy_no_before_local_one_am(
     result = service.evaluate_event(
         event=event,
         distribution=TemperatureDistribution(
-            distribution_id="dist-same-day-pre1am",
+            distribution_id="dist-same-day-pre4am",
             city_key="london",
             target_date=date(2026, 4, 2),
             probabilities_by_temp_c={32: Decimal("1")},
@@ -2702,7 +2702,7 @@ def test_temperature_entry_cycle_skips_same_day_band_buy_no_before_local_one_am(
     )
 
     assert all(
-        candidate.candidate_id != "event-same-day-pre1am:no-token-32:same-day-no"
+        candidate.candidate_id != "event-same-day-pre4am:no-token-32:same-day-no"
         for candidate in result.candidate_envelopes
     )
 
