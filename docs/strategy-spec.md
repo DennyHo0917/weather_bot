@@ -2,120 +2,49 @@
 
 ## Objective
 
-Trade only when the internal model-derived fair value for a city temperature bucket exceeds the market-implied price by a positive margin large enough to remain profitable after fees, quote placement constraints, and expected execution slippage.
+Price each temperature bucket from the internal forecast distribution and trade only when the modeled edge remains positive after execution assumptions and configured penalties.
 
-See also:
+## Universe
 
-- `profit-engine.md`
-- `probability-engine.md`
-- `execution-policy.md`
-- `data-flow.md`
-
-## Market Universe
-
-- Only events for cities listed in `.env`.
-- Only same-day city temperature events.
-- Only events with multiple temperature outcomes for the same city/date.
-- Only active, tradable markets with valid CLOB token ids and observable order books.
+- Discovery is global-scan driven.
+- `POLYMARKET_TEMPERATURE_TARGET_CITIES` is an optional filter, not the sole universe driver.
+- Active participation is limited to same-local-day events.
 
 ## Trade Direction
 
-- Entry: `BUY YES` only.
-- Exit: reduce or close existing `YES` positions by passive sell orders when exit conditions are met.
-- The system does not initiate `NO` positions.
+- Candidate generation can produce both `buy_yes` and `buy_no`.
+- Current scheduler behavior:
+  - `buy_no` entries can be executed.
+  - `buy_yes` entries are analyzed and logged but not submitted.
+- Exit logic manages filled positions through sell intents and cancel/replace maintenance.
 
-## Forecasting Inputs
+## Candidate Families
 
-- The pricing engine must use multiple forecast models.
-- Every provider must be normalized into a common internal schema.
-- All temperatures are converted to Celsius internally.
-- The system builds a probability distribution over the event's possible maximum temperature outcomes.
+- Ordinary same-day `buy_no`
+  - driven by forecast band exclusion against the event bucket set.
+- Breakout `buy_no`
+  - triggered from official observation invalidation of lower buckets.
+- Pullback `buy_no`
+  - triggered from the first official pullback that invalidates higher buckets.
+- `buy_yes`
+  - still priced and ranked, but not currently executed by the batch scheduler.
 
-## Minimum Forecasting Requirements
+## Forecast And Pricing
 
-- At least 3 forecast sources enabled in production.
-- Each source contributes:
-  - provider timestamp,
-  - forecasted daily high,
-  - optional hourly trajectory,
-  - optional confidence or ensemble spread,
-  - source freshness metadata.
-- The ensemble method must be deterministic and documented.
-- The phase-1 deterministic algorithm is defined in `probability-engine.md`.
+- Multi-provider forecast ensemble is required.
+- All temperatures are normalized to Celsius internally.
+- Fair values and EV are computed before ranking.
+- Risk approval uses the already-computed candidate EV; execution does not recompute fair value.
 
-## Fair Value Construction
+## Current Sizing Model
 
-1. Build a normalized city/day forecast set from all enabled sources.
-2. Convert forecast inputs into an internal probability distribution over integer Celsius outcomes.
-3. Map those probabilities into Polymarket bucket probabilities.
-4. Convert bucket probabilities into fair values.
-5. Compare fair values against observable maker entry prices.
-6. Trade only when `EV_net > entry_threshold`.
+- Ordinary `buy_no` size is driven by `POLYMARKET_TEMPERATURE_ORDER_SHARES`.
+- Breakout `buy_no` size is driven by `...BREAKOUT_ORDER_SHARES`.
+- Pullback `buy_no` size is driven by `...PULLBACK_ORDER_SHARES`.
+- Compatibility notional-cap fields still exist in config, but the active entry policy is share-count based.
 
-Important:
+## Exit Behavior
 
-- fair value must be computed independently from market ranking,
-- the strategy is not allowed to reuse market probability as a weighting signal,
-- early exit may improve realized returns, but entry approval must stand on resolution EV first.
-
-## Entry Formula
-
-The implementation must explicitly compute:
-
-- `p_model`: internal probability for a bucket
-- `p_entry`: expected maker fill price
-- `fee_cost`
-- `fill_penalty`
-- `ev_net = p_model * payout - p_entry - fee_cost - fill_penalty`
-
-The phase-1 formulas for `max_entry_price`, `min_exit_price`, and `fill_penalty` are defined in `probability-engine.md`.
-
-## Entry Rules
-
-- Only maker quotes are allowed.
-- The system never crosses the spread.
-- The system never posts if forecast freshness is stale.
-- The system never posts if order book depth is missing or invalid.
-- The system may open one or more adjacent bucket positions in the same event, but only if each candidate is positive EV and risk limits allow it.
-- Phase-1 adjacency is frozen at a maximum of 2 buckets per event.
-
-## Order Maintenance
-
-- `t0`: city-local strategy activation time, derived from configuration.
-- `t1`: fixed order maintenance interval.
-- At each `t1`, the system checks:
-  - whether the order filled,
-  - whether the book moved,
-  - whether the thesis changed,
-  - whether the remaining EV still justifies the quote.
-- If the order is not filled and EV remains positive, the quote may be raised passively according to the current book.
-- Repricing must stay maker-only.
-- Repricing must stop when the next passive price would violate EV or risk constraints.
-- Repricing logic is specified in `execution-policy.md`.
-
-## Exit Rules
-
-Early exit is allowed and expected.
-
-The system should attempt to reduce or close an existing `YES` position when one or more conditions are true:
-
-- updated fair value falls below the current market by more than the exit threshold,
-- the forecast distribution materially shifts away from the held bucket,
-- time-to-resolution becomes too short relative to remaining edge,
-- risk policy requires inventory reduction.
-
-Exit orders must also be maker-only.
-Exit policy is specified in `execution-policy.md`.
-
-## Non-Goals For The Rewrite
-
-- No discretionary/manual forecast interpretation inside the strategy engine.
-- No dependence on social sentiment or X-post summaries.
-- No single-source trading logic.
-
-## Open Strategy Parameters
-
-- paid-provider enablement by environment
-- city/month calibration table availability
-
-These parameters must be configured through the contract defined in `config-contract.md`.
+- Passive exits are preferred.
+- Required exits may use more aggressive pricing than passive exits.
+- Same-day observed-bucket adjacency can force a `buy_no` position into exit-required maintenance.

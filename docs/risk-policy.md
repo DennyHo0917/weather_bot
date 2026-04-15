@@ -1,121 +1,55 @@
 # Risk Policy
 
-## Principles
+## Batch-Level Gates
 
-- Preserve capital first.
-- Do not trade without a measurable edge.
-- Do not let one city/day dominate the portfolio.
-- Do not convert a maker-only system into hidden taker behavior via aggressive repricing.
+New entries are rejected for the whole batch when:
 
-## Hard Rules
+- the manual kill switch is active,
+- the forecast snapshot is not fresh,
+- provider disagreement exceeds `POLYMARKET_TEMPERATURE_FORECAST_MAX_DISAGREEMENT_C`.
 
-- Only configured cities may be traded.
-- Only positive-EV candidates may be traded.
-- Only maker orders may be submitted.
-- Only fixed-cap sizing is allowed in the first rewrite.
-- If market data or forecast data is stale, do not trade.
+## Candidate-Level Gates
 
-## Risk Buckets
+Each candidate is then checked for:
 
-The implementation must support fixed notional caps at all of the following levels:
+- strictly positive EV,
+- event not locked,
+- tradable expected entry price,
+- minimum order size after applying the configured share count.
 
-- per order
-- per bucket
-- per event
-- per city-day
-- global portfolio
+Additional `buy_no` rules:
 
-Phase-1 default caps:
+- ordinary `buy_no` is blocked when the live ask is below `buy_no_min_entry_price`,
+- ordinary `buy_no` cannot add if the token already has a pending exit order,
+- ordinary, breakout, and pullback positions each size against their own active source inventory,
+- breakout candidates require `BREAKOUT_ORDER_SHARES`,
+- pullback candidates require `PULLBACK_ORDER_SHARES`.
 
-- per order: `20 USD`
-- per bucket: `40 USD`
-- per event: `60 USD`
-- per city-day: `60 USD`
-- global portfolio: `120 USD`
+## Observation / Alignment Rules
 
-All caps remain independently configurable.
+- If a contract resolves against a named station, `buy_yes` requires at least one aligned provider.
+- `buy_no` is currently exempt from that station-alignment rejection path.
+- Same-day breakout and pullback `buy_no` require a successful official observation snapshot.
+- Ordinary same-day `buy_no` does not require that official observation snapshot.
 
-## Inventory Rules
+## Active Size Controls
 
-- Maximum number of simultaneously active buckets per event must be capped.
-- Maximum aged inventory before forced reevaluation must be capped.
-- Existing positions must be reevaluated every `t1`.
+- `POLYMARKET_TEMPERATURE_ORDER_SHARES`
+- `POLYMARKET_TEMPERATURE_BREAKOUT_ORDER_SHARES`
+- `POLYMARKET_TEMPERATURE_PULLBACK_ORDER_SHARES`
 
-Phase-1 defaults:
+These are the active entry-size controls used by the risk policy today.
 
-- maximum buckets per event: `2`
-- maximum position age before forced reduction review: `8 * t1`
-- new entry suppression begins as soon as an event reaches the `locked` state
+## Compatibility Fields
 
-## Market Integrity Rules
+The config still exposes:
 
-Do not trade when any of the following are true:
+- per-order notional cap,
+- per-bucket notional cap,
+- per-event notional cap,
+- per-city-day notional cap,
+- global notional cap,
+- max buckets per event,
+- daily loss limit.
 
-- order book is missing,
-- tick size or min order size is invalid,
-- market is near resolution and quote lifecycle is too short,
-- the event resolves to a specific station but no successful provider is aligned to that station-level contract,
-- forecast providers disagree beyond a configured tolerance,
-- provider timestamps exceed freshness limits.
-
-Phase-1 defaults:
-
-- max provider disagreement for new entries: `2.5C`
-- soft staleness threshold: `90 minutes`
-- hard staleness threshold: `180 minutes`
-
-Station-alignment rule:
-
-- if `resolution_source.station_id` or `resolution_source.station_name` is present, at least one successful or stale provider forecast must report a station-level `contract_alignment_mode`;
-- `city_coordinates_fallback`, `reference_surface_only`, `historical_reference_only`, and failed pre-alignment fetches are not sufficient for live or paper entry approval;
-- this gate sits before normal cap sizing and duplicate-inventory checks.
-
-## Kill Switches
-
-The new system must support:
-
-- manual global kill switch,
-- daily loss kill switch,
-- consecutive execution failure kill switch,
-- stale data kill switch,
-- excessive unfilled quote churn kill switch.
-
-Phase-1 defaults:
-
-- daily loss limit: `30 USD`
-- consecutive execution failure limit: `3`
-- maximum unfilled churn per event: `8`
-
-## Required Risk Metrics
-
-- gross notional at risk
-- event-level concentration
-- city-level concentration
-- open order reserved collateral
-- realized PnL
-- unrealized PnL
-- canceled/repriced order counts
-- forecast disagreement score
-
-## Open Items
-
-- production tuning based on replay/backtest evidence
-- calibration-table rollout by city and season
-- optional paid-provider enablement by environment
-
-## Forced Reduction Rules
-
-Forced reduction begins when any of the following is true:
-
-- daily loss kill switch has triggered,
-- city-day or global cap is breached due to fills,
-- the event is `locked` and inventory remains,
-- latest fair value drops at least `0.03` below the average entry price,
-- forecast freshness is beyond the hard staleness threshold.
-
-Forced reduction actions:
-
-1. cancel resting entry orders for the event,
-2. block new entries for the event,
-3. allow only passive exit intents,
-4. if no economically acceptable passive exit exists, keep holding but continue reevaluation on each `t1`.
+Those fields are retained for compatibility and future work, but the current risk approval path does not enforce them as hard entry blockers.

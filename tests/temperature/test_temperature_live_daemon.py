@@ -932,14 +932,14 @@ def test_env_driven_temperature_live_cycle_runner_builds_watchlist_from_all_filt
     )
 
 
-def test_env_driven_temperature_live_cycle_runner_blocks_next_day_watch_events_until_event_local_midnight() -> None:
+def test_env_driven_temperature_live_cycle_runner_blocks_future_day_watch_events_until_event_local_midnight() -> None:
     now = datetime(2026, 4, 3, 23, 0, 0, tzinfo=UTC)
     same_day_event = _maintenance_watch_event(now, "london:evt-same-day")
-    next_day_event = same_day_event.model_copy(
+    future_day_event = same_day_event.model_copy(
         update={
-            "market_event_id": "london:evt-next-day",
-            "event_id": "evt-london:evt-next-day",
-            "event_slug": "london:evt-next-day",
+            "market_event_id": "london:evt-future-day",
+            "event_id": "evt-london:evt-future-day",
+            "event_slug": "london:evt-future-day",
             "target_date": date(2026, 4, 5),
         }
     )
@@ -947,15 +947,16 @@ def test_env_driven_temperature_live_cycle_runner_blocks_next_day_watch_events_u
     stack = SimpleNamespace(
         strategy_config=_strategy_config().model_copy(
             update={
+                "universe": TemperatureUniverseConfig(target_cities=["london"], max_days_ahead=1),
                 "execution": TemperatureExecutionConfig(
                     t1_seconds=180,
-                    buy_yes=False,
+                    buy_yes=True,
                     buy_no=True,
                 )
             }
         ),
         automation_service=_FakeAutomationServiceWithMaintenanceWatch(
-            [same_day_event, next_day_event]
+            [same_day_event, future_day_event]
         ),
         forecast_cycle_builder=forecast_cycle_builder,
         live_reconciliation_service=_FakeLiveReconciliationService(),
@@ -987,9 +988,9 @@ def test_env_driven_temperature_live_cycle_runner_builds_breakout_watchlist_from
             ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
         }
     )
-    next_day_wu = same_day_wu.model_copy(
+    future_day_wu = same_day_wu.model_copy(
         update={
-            "market_event_id": "london:evt-next-day",
+            "market_event_id": "london:evt-future-day",
             "target_date": date(2026, 4, 5),
         }
     )
@@ -1012,7 +1013,7 @@ def test_env_driven_temperature_live_cycle_runner_builds_breakout_watchlist_from
             }
         ),
         automation_service=_FakeAutomationServiceWithMaintenanceWatch(
-            [same_day_wu, next_day_wu, same_day_non_wu]
+            [same_day_wu, future_day_wu, same_day_non_wu]
         ),
         forecast_cycle_builder=_FakeForecastCycleBuilder(),
         live_reconciliation_service=_FakeLiveReconciliationService(),

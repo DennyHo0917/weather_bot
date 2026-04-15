@@ -108,10 +108,6 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
     pullback_enabled: bool = True
     buy_no_min_entry_price: Decimal = Decimal("0.01")
     buy_no_max_entry_price: Decimal = Decimal("0.95")
-    next_day_shift_threshold_c: int = 2
-    next_day_shift_threshold_f: int = 3
-    next_day_shift_confirmations: int = 2
-    next_day_shift_min_hours_before_target_day: int = 2
     maker_tick_improvement: int = 1
     entry_buffer_ticks: int = 0
     exit_buffer_ticks: int = 1
@@ -123,8 +119,8 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
 
     @model_validator(mode="after")
     def validate_execution(self) -> Self:
-        if self.t1_seconds < 30:
-            raise ConfigurationError("t1_seconds must be >= 30")
+        if self.t1_seconds < 1:
+            raise ConfigurationError("t1_seconds must be >= 1")
         if self.max_quote_age_seconds <= self.t1_seconds:
             raise ConfigurationError("max_quote_age_seconds must be greater than t1_seconds")
         if self.min_quote_lifetime_seconds > self.t1_seconds:
@@ -137,14 +133,6 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
             raise ConfigurationError(
                 "buy_no_min_entry_price must be less than or equal to buy_no_max_entry_price"
             )
-        if self.next_day_shift_threshold_c < 1:
-            raise ConfigurationError("next_day_shift_threshold_c must be >= 1")
-        if self.next_day_shift_threshold_f < 1:
-            raise ConfigurationError("next_day_shift_threshold_f must be >= 1")
-        if self.next_day_shift_confirmations < 1:
-            raise ConfigurationError("next_day_shift_confirmations must be >= 1")
-        if self.next_day_shift_min_hours_before_target_day < 0:
-            raise ConfigurationError("next_day_shift_min_hours_before_target_day must be >= 0")
         return self
 
 
@@ -231,12 +219,6 @@ def load_temperature_strategy_config(
             pullback_enabled=settings.polymarket_temperature_pullback_enabled,
             buy_no_min_entry_price=settings.polymarket_temperature_buy_no_min_entry_price,
             buy_no_max_entry_price=settings.polymarket_temperature_buy_no_max_entry_price,
-            next_day_shift_threshold_c=settings.polymarket_temperature_next_day_shift_threshold_c,
-            next_day_shift_threshold_f=settings.polymarket_temperature_next_day_shift_threshold_f,
-            next_day_shift_confirmations=settings.polymarket_temperature_next_day_shift_confirmations,
-            next_day_shift_min_hours_before_target_day=(
-                settings.polymarket_temperature_next_day_shift_min_hours_before_target_day
-            ),
             maker_tick_improvement=settings.polymarket_temperature_maker_tick_improvement,
             entry_buffer_ticks=settings.polymarket_temperature_entry_buffer_ticks,
             exit_buffer_ticks=settings.polymarket_temperature_exit_buffer_ticks,

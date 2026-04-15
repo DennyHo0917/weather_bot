@@ -306,9 +306,9 @@ Outputs:
 
 Rules:
 
-- maker-only prices are chosen here,
+- entry and exit prices are chosen here,
 - repricing occurs only on `t1` boundaries,
-- quotes are canceled if EV or maker constraints fail.
+- quotes are canceled if EV or execution constraints fail.
 
 Persistence:
 

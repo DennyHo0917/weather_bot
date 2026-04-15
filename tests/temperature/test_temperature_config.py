@@ -25,10 +25,6 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_buy_yes=True,
         polymarket_temperature_buy_no=False,
         polymarket_temperature_buy_no_min_entry_price=Decimal("0.60"),
-        polymarket_temperature_next_day_shift_threshold_c=2,
-        polymarket_temperature_next_day_shift_threshold_f=3,
-        polymarket_temperature_next_day_shift_confirmations=2,
-        polymarket_temperature_next_day_shift_min_hours_before_target_day=2,
         polymarket_temperature_max_global_notional_usd=Decimal("120"),
     )
 
@@ -47,10 +43,6 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.execution.buy_yes is True
     assert config.execution.buy_no is False
     assert config.execution.buy_no_min_entry_price == Decimal("0.60")
-    assert config.execution.next_day_shift_threshold_c == 2
-    assert config.execution.next_day_shift_threshold_f == 3
-    assert config.execution.next_day_shift_confirmations == 2
-    assert config.execution.next_day_shift_min_hours_before_target_day == 2
     assert config.risk.max_global_notional_usd == Decimal("120")
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER
 
@@ -121,6 +113,21 @@ def test_load_temperature_strategy_config_reads_buy_no_toggle() -> None:
     assert config.execution.buy_no is True
 
 
+def test_load_temperature_strategy_config_accepts_five_second_t1() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_t1_seconds=5,
+        polymarket_temperature_min_quote_lifetime_seconds=5,
+        polymarket_temperature_max_quote_age_seconds=1800,
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.execution.t1_seconds == 5
+    assert config.execution.min_quote_lifetime_seconds == 5
+
+
 def test_load_temperature_strategy_config_reads_buy_yes_toggle() -> None:
     settings = EnvSettings(
         polymarket_temperature_mode="paper",
@@ -130,24 +137,6 @@ def test_load_temperature_strategy_config_reads_buy_yes_toggle() -> None:
     config = load_temperature_strategy_config(env_settings=settings)
 
     assert config.execution.buy_yes is False
-
-
-def test_load_temperature_strategy_config_reads_next_day_shift_controls() -> None:
-    settings = EnvSettings(
-        polymarket_temperature_mode="paper",
-        polymarket_temperature_buy_yes=True,
-        polymarket_temperature_next_day_shift_threshold_c=3,
-        polymarket_temperature_next_day_shift_threshold_f=4,
-        polymarket_temperature_next_day_shift_confirmations=3,
-        polymarket_temperature_next_day_shift_min_hours_before_target_day=1,
-    )
-
-    config = load_temperature_strategy_config(env_settings=settings)
-
-    assert config.execution.next_day_shift_threshold_c == 3
-    assert config.execution.next_day_shift_threshold_f == 4
-    assert config.execution.next_day_shift_confirmations == 3
-    assert config.execution.next_day_shift_min_hours_before_target_day == 1
 
 
 def test_load_temperature_strategy_config_reads_buy_no_min_entry_price() -> None:

@@ -500,7 +500,7 @@ Invariants:
   - `string`
 - `side`
   - `enum`
-  - phase-1 allowed: `buy_yes`
+  - current runtime values: `buy_yes`, `buy_no`
 - `fair_value`
   - `money_usd`
 - `market_price`

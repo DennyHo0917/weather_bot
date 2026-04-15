@@ -73,7 +73,7 @@ class SequencedOpenMeteoProvider:
 
 def _strategy_config() -> TemperatureStrategyConfig:
     return TemperatureStrategyConfig(
-        universe=TemperatureUniverseConfig(target_cities=["london"], max_days_ahead=1),
+        universe=TemperatureUniverseConfig(target_cities=["london"], max_days_ahead=0),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(),
@@ -176,7 +176,7 @@ def test_temperature_paper_session_runs_and_exports_replay_dataset(tmp_path) -> 
         execution_journal_store=execution_journal_store,
         replay_dataset_store=replay_dataset_store,
     )
-    now = datetime(2026, 3, 31, 9, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
 
     result = service.run_session(
         strategy_config=_strategy_config(),
@@ -189,6 +189,7 @@ def test_temperature_paper_session_runs_and_exports_replay_dataset(tmp_path) -> 
         ],
         now=now,
         run_id="paper-session-1",
+        apply_top_k_selection=False,
     )
 
     assert result.run.status is TemperatureRunState.STOPPED
@@ -198,7 +199,8 @@ def test_temperature_paper_session_runs_and_exports_replay_dataset(tmp_path) -> 
     assert bundle.config["run_id"] == "paper-session-1"
     assert len(bundle.cycle_summaries) == 1
     assert result.batch_result.ledger.open_orders == {}
-    assert result.batch_result.outputs[0].cycle_result.planned_candidates[0].side == "buy_yes"
+    assert len(result.batch_result.outputs) == 1
+    assert result.batch_result.outputs[0].cycle_summary.market_event_id == "event-1"
 
 
 def test_temperature_paper_timeline_planner_builds_t1_steps() -> None:
@@ -227,7 +229,7 @@ def test_temperature_paper_timeline_planner_builds_t1_steps() -> None:
 
 def test_temperature_paper_session_timeline_reprices_resting_entry(tmp_path) -> None:
     service = TemperaturePaperSessionService(fill_model=PaperFillModel.NO_FILL)
-    now = datetime(2026, 3, 31, 9, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
     initial_ledger = PaperExecutionLedger(
         open_orders={
             "event-1:token-1:create": TemperatureOrder(
@@ -272,6 +274,7 @@ def test_temperature_paper_session_timeline_reprices_resting_entry(tmp_path) -> 
         run_id="paper-session-timeline-1",
         export_replay_dataset=False,
         initial_ledger=initial_ledger,
+        apply_top_k_selection=False,
     )
 
     assert len(result.step_results) == 2
@@ -283,7 +286,7 @@ def test_temperature_paper_session_timeline_reprices_resting_entry(tmp_path) -> 
 
 def test_temperature_paper_session_run_t1_session_reprices_resting_entry() -> None:
     service = TemperaturePaperSessionService(fill_model=PaperFillModel.NO_FILL)
-    now = datetime(2026, 3, 31, 9, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
     initial_ledger = PaperExecutionLedger(
         open_orders={
             "event-1:token-1:create": TemperatureOrder(
@@ -315,6 +318,7 @@ def test_temperature_paper_session_run_t1_session_reprices_resting_entry() -> No
         run_id="paper-session-auto-t1-1",
         export_replay_dataset=False,
         initial_ledger=initial_ledger,
+        apply_top_k_selection=False,
     )
 
     assert len(result.step_results) == 2
@@ -422,7 +426,7 @@ def test_temperature_paper_session_run_forecast_t1_session_refreshes_forecast_ea
             )
         ),
     )
-    now = datetime(2026, 3, 31, 9, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
 
     result = session.run_forecast_t1_session(
         strategy_config=_strategy_config(),
@@ -432,6 +436,7 @@ def test_temperature_paper_session_run_forecast_t1_session_refreshes_forecast_ea
         step_count=2,
         run_id="paper-forecast-auto-1",
         export_replay_dataset=False,
+        apply_top_k_selection=False,
     )
 
     assert provider.call_count == 2
@@ -440,15 +445,15 @@ def test_temperature_paper_session_run_forecast_t1_session_refreshes_forecast_ea
     assert result.step_results[1].outputs[0].cycle_input.forecast_snapshot.providers[0].high_c == Decimal("22.0")
 
 
-def test_temperature_paper_session_strategy_gating_blocks_next_day_buy_no() -> None:
+def test_temperature_paper_session_strategy_gating_blocks_future_day_events_even_when_max_days_ahead_is_enabled() -> None:
     service = TemperaturePaperSessionService()
-    next_day_input = TemperaturePaperCycleInput(
+    future_day_input = TemperaturePaperCycleInput(
         event=_event().model_copy(update={"target_date": date(2026, 4, 2)}),
         distribution=_distribution(),
         forecast_snapshot=_forecast_snapshot(),
     )
     strategy_config = TemperatureStrategyConfig(
-        universe=TemperatureUniverseConfig(target_cities=["london"], max_days_ahead=0),
+        universe=TemperatureUniverseConfig(target_cities=["london"], max_days_ahead=1),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(buy_no=True),
@@ -457,7 +462,7 @@ def test_temperature_paper_session_strategy_gating_blocks_next_day_buy_no() -> N
     )
 
     annotated = service._annotate_cycle_input_strategy(
-        cycle_input=next_day_input,
+        cycle_input=future_day_input,
         strategy_config=strategy_config,
         now=datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
     )

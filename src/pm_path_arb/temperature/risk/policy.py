@@ -39,7 +39,6 @@ _STATION_ALIGNED_MODES = {
     "official_station_aligned",
 }
 _SAME_DAY_BAND_NO_REASON = "same_day_prediction_outside_range_no"
-_NEXT_DAY_BAND_NO_REASON = "next_day_prediction_outside_range_no"
 _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 _PULLBACK_BREAKOUT_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
 _SAME_DAY_BREAKOUT_NO_REASONS = {
@@ -82,10 +81,7 @@ def _is_same_local_day(*, event: TemperatureMarketEvent, now: datetime) -> bool:
 
 
 def _is_ordinary_band_no_candidate(candidate: TradeCandidate) -> bool:
-    return candidate.side == "buy_no" and candidate.decision_reason in {
-        _SAME_DAY_BAND_NO_REASON,
-        _NEXT_DAY_BAND_NO_REASON,
-    }
+    return candidate.side == "buy_no" and candidate.decision_reason == _SAME_DAY_BAND_NO_REASON
 
 
 def _is_same_day_breakout_no_candidate(candidate: TradeCandidate) -> bool:

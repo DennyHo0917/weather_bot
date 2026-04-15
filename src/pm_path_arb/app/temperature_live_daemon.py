@@ -131,14 +131,13 @@ def _filter_maintenance_watch_events(
     now: datetime,
     strategy_config,
 ) -> list[TemperatureMarketEvent]:
-    max_days_ahead = strategy_config.universe.max_days_ahead
     filtered_events: list[TemperatureMarketEvent] = []
     for event in events:
         local_today = now.astimezone(ZoneInfo(event.timezone)).date()
         days_ahead = (event.target_date - local_today).days
-        if days_ahead < 0:
+        if days_ahead != 0:
             continue
-        allow_buy_yes = strategy_config.execution.buy_yes and days_ahead <= max_days_ahead
+        allow_buy_yes = strategy_config.execution.buy_yes
         allow_buy_no = strategy_config.execution.buy_no and days_ahead == 0
         if not allow_buy_yes and not allow_buy_no:
             continue

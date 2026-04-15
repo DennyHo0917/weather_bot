@@ -22,7 +22,6 @@ from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExpla
 from pm_path_arb.temperature.types import ExecutionIntentAction, TemperatureBucketShape, TemperatureEntrySource
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
-_BUY_NO_NEXT_DAY_BAND_ENTRY_REASON = "buy_no_next_day_band_entry"
 _OBSERVED_BUCKET_ADJACENT_STOP_LOSS_REASON = "observed_bucket_adjacent_stop_loss"
 
 
@@ -156,38 +155,6 @@ def _observed_bucket_adjacent_stop_loss_active(
     return observed_index in {position_index - 1, position_index}
 
 
-def _synthetic_buy_no_entry_fair_value(
-    *,
-    token_id: str,
-    current_ask: Decimal,
-    tick_size: Decimal,
-    execution: TemperatureExecutionConfig,
-) -> BucketFairValue:
-    target_exit = max(
-        Decimal("0"),
-        _BUY_NO_EXIT_PRICE - (Decimal(execution.exit_buffer_ticks) * tick_size),
-    )
-    return BucketFairValue(
-        pricing_id=f"synthetic-entry:{token_id}",
-        token_id=token_id,
-        bucket_probability=Decimal("1"),
-        fair_value=Decimal("1"),
-        entry_price_target=current_ask,
-        exit_price_target=target_exit,
-        ev_net_entry=max(Decimal("0"), _BUY_NO_EXIT_PRICE - current_ask),
-        ev_net_exit=Decimal("1"),
-        explanation=PricingExplanation(
-            provider_ids=[],
-            fee_cost=Decimal("0"),
-            fill_penalty=Decimal("0"),
-            stale_penalty=Decimal("0"),
-            formula_version="buy_no_order_maintenance_v1",
-            entry_price_assumption=current_ask,
-            exit_price_assumption=_BUY_NO_EXIT_PRICE,
-        ),
-    )
-
-
 def _synthetic_buy_no_exit_fair_value(
     *,
     token_id: str,
@@ -235,7 +202,6 @@ class TemperatureInventoryMaintenanceService:
         now: datetime,
         configured_order_shares: Decimal | None = None,
         remaining_t1_cycles: int | None = None,
-        cancel_stale_next_day_buy_no_orders: bool = False,
     ) -> TemperatureMaintenanceCycleResult:
         fair_values_by_token = {fair_value.token_id: fair_value for fair_value in fair_values}
         buckets_by_token = build_tradable_bucket_map(event.buckets)
@@ -282,10 +248,6 @@ class TemperatureInventoryMaintenanceService:
         for order in sorted(open_orders, key=lambda item: (item.token_id, item.order_id)):
             fair_value = fair_values_by_token.get(order.token_id)
             bucket = buckets_by_token.get(order.token_id)
-            is_next_day_buy_no_entry = (
-                order.position_id is None
-                and order.rationale == _BUY_NO_NEXT_DAY_BAND_ENTRY_REASON
-            )
             if order.position_id is None:
                 if (
                     order.token_id in observed_stop_loss_tokens
@@ -306,37 +268,6 @@ class TemperatureInventoryMaintenanceService:
                     )
                     continue
                 open_entry_tokens.add(order.token_id)
-            if (
-                cancel_stale_next_day_buy_no_orders
-                and is_next_day_buy_no_entry
-                and fair_value is None
-            ):
-                intents.append(
-                    ExecutionIntent(
-                        intent_id=f"{order.order_id}:cancel",
-                        action=ExecutionIntentAction.CANCEL,
-                        token_id=order.token_id,
-                        order_id=order.order_id,
-                        candidate_id=order.candidate_id,
-                        position_id=order.position_id,
-                        reason="forecast_anchor_shifted",
-                        created_at=now,
-                    )
-                )
-                continue
-            if (
-                fair_value is None
-                and bucket is not None
-                and is_next_day_buy_no_entry
-                and bucket.best_ask is not None
-            ):
-                fair_value = _synthetic_buy_no_entry_fair_value(
-                    token_id=order.token_id,
-                    current_ask=bucket.best_ask,
-                    tick_size=bucket.tick_size,
-                    execution=execution,
-                )
-                supplemental_fair_values[order.token_id] = fair_value
             if (
                 fair_value is None
                 and bucket is not None

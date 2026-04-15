@@ -2873,13 +2873,13 @@ def test_temperature_entry_cycle_respects_configured_buy_no_max_entry_price() ->
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
     event = TemperatureMarketEvent(
-        market_event_id="event-next-day-no-cap",
+        market_event_id="event-same-day-no-cap",
         city_key="london",
         display_name="London",
         timezone="Europe/London",
-        target_date=date(2026, 4, 3),
-        event_id="evt-next-day-no-cap",
-        event_slug="evt-next-day-no-cap",
+        target_date=date(2026, 4, 2),
+        event_id="evt-same-day-no-cap",
+        event_slug="evt-same-day-no-cap",
         metric=TemperatureMetric.DAILY_HIGH,
         resolution_source=ResolutionSource(
             source_name="wunderground.com",
@@ -2910,21 +2910,21 @@ def test_temperature_entry_cycle_respects_configured_buy_no_max_entry_price() ->
         ],
     )
     distribution = TemperatureDistribution(
-        distribution_id="dist-next-day-no-cap",
+        distribution_id="dist-same-day-no-cap",
         city_key="london",
-        target_date=date(2026, 4, 3),
+        target_date=date(2026, 4, 2),
         probabilities_by_temp_c={16: Decimal("1.0")},
         support_min_c=16,
         support_max_c=16,
         generated_at=now,
     )
     forecast_snapshot = ForecastSnapshot(
-        forecast_snapshot_id="forecast-next-day-no-cap",
+        forecast_snapshot_id="forecast-same-day-no-cap",
         city_key="london",
-        target_date=date(2026, 4, 3),
+        target_date=date(2026, 4, 2),
         providers=[
             ProviderForecast(
-                provider_forecast_id="pf-next-day-no-cap",
+                provider_forecast_id="pf-same-day-no-cap",
                 provider_id="open_meteo",
                 provider_kind=ProviderKind.PRIMARY,
                 provider_name="Open-Meteo",
@@ -2937,10 +2937,10 @@ def test_temperature_entry_cycle_respects_configured_buy_no_max_entry_price() ->
             )
         ],
         official_forecast=OfficialForecastSnapshot(
-            forecast_id="official-forecast-next-day-no-cap",
+            forecast_id="official-forecast-same-day-no-cap",
             source_name="wunderground.com",
             source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
-            target_date=date(2026, 4, 3),
+            target_date=date(2026, 4, 2),
             fetched_at=now,
             predicted_high_c=Decimal("16"),
             predicted_high_ref=Decimal("16"),
@@ -2977,13 +2977,13 @@ def test_temperature_entry_cycle_respects_configured_buy_no_min_entry_price() ->
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
     event = TemperatureMarketEvent(
-        market_event_id="event-next-day-no-floor",
+        market_event_id="event-same-day-no-floor",
         city_key="london",
         display_name="London",
         timezone="Europe/London",
-        target_date=date(2026, 4, 3),
-        event_id="evt-next-day-no-floor",
-        event_slug="evt-next-day-no-floor",
+        target_date=date(2026, 4, 2),
+        event_id="evt-same-day-no-floor",
+        event_slug="evt-same-day-no-floor",
         metric=TemperatureMetric.DAILY_HIGH,
         resolution_source=ResolutionSource(
             source_name="wunderground.com",
@@ -3014,21 +3014,21 @@ def test_temperature_entry_cycle_respects_configured_buy_no_min_entry_price() ->
         ],
     )
     distribution = TemperatureDistribution(
-        distribution_id="dist-next-day-no-floor",
+        distribution_id="dist-same-day-no-floor",
         city_key="london",
-        target_date=date(2026, 4, 3),
+        target_date=date(2026, 4, 2),
         probabilities_by_temp_c={16: Decimal("1.0")},
         support_min_c=16,
         support_max_c=16,
         generated_at=now,
     )
     forecast_snapshot = ForecastSnapshot(
-        forecast_snapshot_id="forecast-next-day-no-floor",
+        forecast_snapshot_id="forecast-same-day-no-floor",
         city_key="london",
-        target_date=date(2026, 4, 3),
+        target_date=date(2026, 4, 2),
         providers=[
             ProviderForecast(
-                provider_forecast_id="pf-next-day-no-floor",
+                provider_forecast_id="pf-same-day-no-floor",
                 provider_id="open_meteo",
                 provider_kind=ProviderKind.PRIMARY,
                 provider_name="Open-Meteo",
@@ -3041,10 +3041,10 @@ def test_temperature_entry_cycle_respects_configured_buy_no_min_entry_price() ->
             )
         ],
         official_forecast=OfficialForecastSnapshot(
-            forecast_id="official-forecast-next-day-no-floor",
+            forecast_id="official-forecast-same-day-no-floor",
             source_name="wunderground.com",
             source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
-            target_date=date(2026, 4, 3),
+            target_date=date(2026, 4, 2),
             fetched_at=now,
             predicted_high_c=Decimal("16"),
             predicted_high_ref=Decimal("16"),
@@ -3335,17 +3335,17 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_by_bucke
     assert "no-token-54-55" not in same_day_no_tokens
 
 
-def test_temperature_entry_cycle_requires_official_next_day_forecast_for_buy_no() -> None:
+def test_temperature_entry_cycle_requires_official_same_day_forecast_for_buy_no() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
     event = TemperatureMarketEvent(
-        market_event_id="event-next-day-no-missing-official",
+        market_event_id="event-same-day-no-missing-official",
         city_key="london",
         display_name="London",
         timezone="Europe/London",
-        target_date=date(2026, 4, 3),
-        event_id="evt-next-day-no-missing-official",
-        event_slug="evt-next-day-no-missing-official",
+        target_date=date(2026, 4, 2),
+        event_id="evt-same-day-no-missing-official",
+        event_slug="evt-same-day-no-missing-official",
         metric=TemperatureMetric.DAILY_HIGH,
         resolution_source=ResolutionSource(
             source_name="wunderground.com",
@@ -3376,21 +3376,21 @@ def test_temperature_entry_cycle_requires_official_next_day_forecast_for_buy_no(
         ],
     )
     distribution = TemperatureDistribution(
-        distribution_id="dist-next-day-no-missing-official",
+        distribution_id="dist-same-day-no-missing-official",
         city_key="london",
-        target_date=date(2026, 4, 3),
+        target_date=date(2026, 4, 2),
         probabilities_by_temp_c={16: Decimal("1.0")},
         support_min_c=16,
         support_max_c=16,
         generated_at=now,
     )
     forecast_snapshot = ForecastSnapshot(
-        forecast_snapshot_id="forecast-next-day-no-missing-official",
+        forecast_snapshot_id="forecast-same-day-no-missing-official",
         city_key="london",
-        target_date=date(2026, 4, 3),
+        target_date=date(2026, 4, 2),
         providers=[
             ProviderForecast(
-                provider_forecast_id="pf-next-day-no-missing-official",
+                provider_forecast_id="pf-same-day-no-missing-official",
                 provider_id="open_meteo",
                 provider_kind=ProviderKind.PRIMARY,
                 provider_name="Open-Meteo",

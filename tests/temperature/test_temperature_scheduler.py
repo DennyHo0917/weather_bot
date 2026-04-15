@@ -184,116 +184,6 @@ def test_temperature_paper_scheduler_runs_deterministic_batch_and_updates_ledger
     assert batch.exposure.global_notional_usd == Decimal("0")
 
 
-def test_temperature_inventory_maintenance_cancels_stale_next_day_buy_no_orders_after_anchor_shift() -> None:
-    event = TemperatureMarketEvent(
-        market_event_id="event-next-day-no-maintenance",
-        city_key="london",
-        display_name="London",
-        timezone="Europe/London",
-        target_date=date(2026, 4, 3),
-        event_id="evt-next-day-no-maintenance",
-        event_slug="evt-next-day-no-maintenance",
-        metric=TemperatureMetric.DAILY_HIGH,
-        resolution_source=ResolutionSource(
-            source_name="wunderground.com",
-            timezone="Europe/London",
-            metric=TemperatureMetric.DAILY_HIGH,
-            station_id="EGLC",
-        ),
-        state=TemperatureMarketState.ELIGIBLE,
-        buckets=[
-            TemperatureBucketMarket(
-                bucket_market_id="bucket-14",
-                token_id="yes-token-14",
-                yes_token_id="yes-token-14",
-                no_token_id="no-token-14",
-                condition_id="condition-14",
-                raw_label="14C",
-                bucket_label="14C",
-                bucket_shape=TemperatureBucketShape.EXACT,
-                lower_bound_c=Decimal("14"),
-                upper_bound_c=Decimal("14"),
-                best_bid=Decimal("0.03"),
-                best_ask=Decimal("0.05"),
-                no_best_bid=Decimal("0.94"),
-                no_best_ask=Decimal("0.95"),
-                tick_size=Decimal("0.01"),
-                min_order_size=Decimal("1"),
-            ),
-            TemperatureBucketMarket(
-                bucket_market_id="bucket-19",
-                token_id="yes-token-19",
-                yes_token_id="yes-token-19",
-                no_token_id="no-token-19",
-                condition_id="condition-19",
-                raw_label="19C",
-                bucket_label="19C",
-                bucket_shape=TemperatureBucketShape.EXACT,
-                lower_bound_c=Decimal("19"),
-                upper_bound_c=Decimal("19"),
-                best_bid=Decimal("0.03"),
-                best_ask=Decimal("0.05"),
-                no_best_bid=Decimal("0.94"),
-                no_best_ask=Decimal("0.95"),
-                tick_size=Decimal("0.01"),
-                min_order_size=Decimal("1"),
-            ),
-        ],
-    )
-    now = datetime.now(UTC)
-    ledger = PaperExecutionLedger(
-        open_orders={
-            "order-next-day-no-19": TemperatureOrder(
-                order_id="order-next-day-no-19",
-                token_id="no-token-19",
-                side=Side.BUY,
-                status=TemperatureOrderState.RESTING,
-                candidate_id="cand-next-day-no-19",
-                rationale="buy_no_next_day_band_entry",
-                price=Decimal("0.95"),
-                original_size=Decimal("5"),
-                open_size=Decimal("5"),
-                created_at=now,
-                updated_at=now,
-            )
-        }
-    )
-    fair_values = [
-        BucketFairValue(
-            pricing_id="pricing-next-day-no-14",
-            token_id="no-token-14",
-            bucket_probability=Decimal("1"),
-            fair_value=Decimal("1"),
-            entry_price_target=Decimal("0.95"),
-            exit_price_target=Decimal("0.98"),
-            ev_net_entry=Decimal("0.04"),
-            ev_net_exit=Decimal("1"),
-            explanation=PricingExplanation(
-                provider_ids=[],
-                fee_cost=Decimal("0"),
-                fill_penalty=Decimal("0"),
-                stale_penalty=Decimal("0"),
-                formula_version="buy_no_next_day_band_v1",
-                entry_price_assumption=Decimal("0.95"),
-                exit_price_assumption=Decimal("0.99"),
-            ),
-        )
-    ]
-
-    result = TemperatureInventoryMaintenanceService().review_event(
-        event=event,
-        fair_values=fair_values,
-        ledger=ledger,
-        execution=TemperatureExecutionConfig(buy_no=True),
-        now=now,
-        cancel_stale_next_day_buy_no_orders=True,
-    )
-
-    assert len(result.execution_intents) == 1
-    assert result.execution_intents[0].action.value == "cancel"
-    assert result.execution_intents[0].reason == "forecast_anchor_shifted"
-
-
 def test_temperature_inventory_maintenance_lists_passive_exit_when_position_nears_order_shares() -> None:
     now = datetime.now(UTC)
     ledger = PaperExecutionLedger(
@@ -725,7 +615,7 @@ def test_temperature_inventory_maintenance_latches_required_exit_after_exact_buc
     assert locked_result.execution_intents[0].price == Decimal("0.94")
 
 
-def test_temperature_inventory_maintenance_does_not_list_exit_while_entry_order_is_still_open() -> None:
+def test_temperature_inventory_maintenance_skips_exit_while_entry_order_is_still_open() -> None:
     now = datetime.now(UTC)
     event = TemperatureMarketEvent(
         market_event_id="event-no-entry-inflight",
@@ -772,7 +662,7 @@ def test_temperature_inventory_maintenance_does_not_list_exit_while_entry_order_
                 side=Side.BUY,
                 status=TemperatureOrderState.PARTIAL_FILL,
                 candidate_id="cand-no-token-31",
-                rationale="buy_no_next_day_band_entry",
+                rationale="buy_no_same_day_band_entry",
                 price=Decimal("0.94"),
                 original_size=Decimal("15"),
                 open_size=Decimal("5"),
@@ -808,9 +698,7 @@ def test_temperature_inventory_maintenance_does_not_list_exit_while_entry_order_
         configured_order_shares=Decimal("15"),
     )
 
-    assert len(result.execution_intents) == 1
-    assert result.execution_intents[0].action is ExecutionIntentAction.HOLD
-    assert result.execution_intents[0].reason == "ordinary_next_day_buy_no_reprice_disabled"
+    assert result.execution_intents == []
 
 
 class _FakeRuntime:
@@ -1503,88 +1391,6 @@ def test_temperature_scheduler_executes_ordinary_buy_no_entries_during_maintenan
 
     assert batch.outputs[0].execution_result is not None
     assert batch.outputs[0].cycle_result.execution_intents[0].reason == "buy_no_same_day_band_entry"
-    assert backend.seen_actions == ["create"]
-
-
-def test_temperature_scheduler_executes_next_day_buy_no_entries_during_maintenance_when_enabled() -> None:
-    now = datetime.now(UTC)
-    backend = _RecordingExecutionBackend()
-    scheduler = TemperaturePaperScheduler(
-        runtime=_MaintenanceOnlyRuntime(
-            candidate_decision_reason="next_day_prediction_outside_range_no",
-            intent_reason="buy_no_next_day_band_entry",
-        ),
-        execution_backend=backend,
-        maintenance_service=TemperatureInventoryMaintenanceService(),
-    )
-    event = TemperatureMarketEvent(
-        market_event_id="event-maintenance-next-day",
-        city_key="chicago",
-        display_name="Chicago",
-        timezone="America/Chicago",
-        target_date=date(2026, 4, 4),
-        event_id="evt-maintenance-next-day",
-        event_slug="evt-maintenance-next-day",
-        metric=TemperatureMetric.DAILY_HIGH,
-        resolution_source=ResolutionSource(
-            source_name="wunderground.com",
-            timezone="America/Chicago",
-            metric=TemperatureMetric.DAILY_HIGH,
-            station_id="KORD",
-        ),
-        state=TemperatureMarketState.ELIGIBLE,
-        buckets=[
-            TemperatureBucketMarket(
-                bucket_market_id="bucket-17",
-                token_id="yes-token-17",
-                yes_token_id="yes-token-17",
-                no_token_id="no-token-17",
-                condition_id="condition-17",
-                raw_label="17C",
-                bucket_label="17C",
-                bucket_shape=TemperatureBucketShape.EXACT,
-                lower_bound_c=Decimal("17"),
-                upper_bound_c=Decimal("17"),
-                best_bid=Decimal("0.20"),
-                best_ask=Decimal("0.24"),
-                no_best_bid=Decimal("0.76"),
-                no_best_ask=Decimal("0.80"),
-                tick_size=Decimal("0.01"),
-                min_order_size=Decimal("1"),
-            )
-        ],
-    )
-    run = TemperatureRun(
-        run_id="scheduler-maintenance-next-day-test",
-        mode=TemperatureRuntimeMode.PAPER,
-        status=TemperatureRunState.READY,
-        started_at=now,
-        updated_at=now,
-    )
-
-    batch = scheduler.run_batch(
-        run=run,
-        cycle_inputs=[
-            TemperaturePaperCycleInput(
-                event=event,
-                distribution=_distribution("dist-maintenance-next-day", "chicago", 17),
-                forecast_snapshot=_forecast_snapshot("forecast-maintenance-next-day", "chicago", "17"),
-                maintenance_only=True,
-                allow_ordinary_buy_no_entry_during_maintenance=True,
-            )
-        ],
-        exposure=TemperatureExposureSnapshot(),
-        kill_switch=TemperatureKillSwitchState(),
-        pricing=TemperaturePricingConfig(),
-        execution=TemperatureExecutionConfig(buy_no=True),
-        risk=TemperatureRiskConfig(order_shares=Decimal("15")),
-        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
-        now=now,
-        ledger=PaperExecutionLedger(),
-    )
-
-    assert batch.outputs[0].execution_result is not None
-    assert batch.outputs[0].cycle_result.execution_intents[0].reason == "buy_no_next_day_band_entry"
     assert backend.seen_actions == ["create"]
 
 

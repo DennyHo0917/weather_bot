@@ -25,7 +25,7 @@ Allowed transitions:
 - `degraded -> ready`
   - required health recovers.
 - `ready -> paused`
-  - risk breach, lost quorum, parser drift, or reconciliation mismatch.
+  - operator pause, kill switch, or fatal trading-safety failure.
 - `degraded -> paused`
   - degradation crosses the safe-trading boundary.
 - `paused -> ready`

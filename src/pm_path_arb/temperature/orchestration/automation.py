@@ -284,14 +284,13 @@ class TemperaturePaperAutomationService:
         now: datetime,
         strategy_config: TemperatureStrategyConfig,
     ) -> list:
-        max_days_ahead = strategy_config.universe.max_days_ahead
         filtered_events = []
         for event in eligible_events:
             local_today = now.astimezone(ZoneInfo(event.timezone)).date()
             days_ahead = (event.target_date - local_today).days
-            if days_ahead < 0:
+            if days_ahead != 0:
                 continue
-            allow_buy_yes = strategy_config.execution.buy_yes and days_ahead <= max_days_ahead
+            allow_buy_yes = strategy_config.execution.buy_yes
             allow_buy_no = strategy_config.execution.buy_no and days_ahead == 0
             if not allow_buy_yes and not allow_buy_no:
                 continue

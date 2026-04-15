@@ -6,7 +6,6 @@ from pm_path_arb.temperature.models.orders import TemperatureOrder
 from pm_path_arb.temperature.types import TemperatureEntrySource
 
 _SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS = {"same_day_prediction_outside_range_no"}
-_NEXT_DAY_ORDINARY_BUY_NO_DECISION_REASONS = {"next_day_prediction_outside_range_no"}
 _NEW_HIGH_BREAKOUT_BUY_NO_DECISION_REASONS = {
     "official_new_high_invalidated_lower_exact_bucket",
 }
@@ -16,7 +15,6 @@ _PULLBACK_BREAKOUT_BUY_NO_DECISION_REASONS = {
 
 _ORDINARY_BUY_NO_ENTRY_REASONS = {
     "buy_no_same_day_band_entry",
-    "buy_no_next_day_band_entry",
 }
 _NEW_HIGH_BREAKOUT_BUY_NO_ENTRY_REASONS = {
     "buy_no_same_day_new_high_breakout_entry",
@@ -30,10 +28,7 @@ _PULLBACK_BREAKOUT_BUY_NO_ENTRY_REASONS = {
 def entry_source_from_candidate(candidate: TradeCandidate) -> TemperatureEntrySource | None:
     if candidate.side != "buy_no":
         return None
-    if candidate.decision_reason in (
-        _SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS
-        | _NEXT_DAY_ORDINARY_BUY_NO_DECISION_REASONS
-    ):
+    if candidate.decision_reason in _SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS:
         return TemperatureEntrySource.ORDINARY
     if candidate.decision_reason in _NEW_HIGH_BREAKOUT_BUY_NO_DECISION_REASONS:
         return TemperatureEntrySource.BREAKOUT

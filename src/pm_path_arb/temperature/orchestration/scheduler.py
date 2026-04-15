@@ -163,7 +163,6 @@ class TemperaturePaperScheduler:
                     now=now,
                     configured_order_shares=risk.order_shares,
                     remaining_t1_cycles=cycle_input.remaining_t1_cycles,
-                    cancel_stale_next_day_buy_no_orders=False,
                 )
             )
             execution_result = None

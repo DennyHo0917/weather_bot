@@ -920,7 +920,7 @@ def test_temperature_risk_policy_ignores_duplicate_inventory_for_entries() -> No
     assert len(result.approved) == 1
 
 
-def test_temperature_risk_policy_allows_next_day_band_buy_no_beyond_bucket_count_cap() -> None:
+def test_temperature_risk_policy_allows_ordinary_buy_no_beyond_bucket_count_cap() -> None:
     event = _event()
     bucket = event.buckets[0].model_copy(update={"token_id": "no-token-1"})
     fair_value = BucketFairValue(
@@ -943,7 +943,7 @@ def test_temperature_risk_policy_allows_next_day_band_buy_no_beyond_bucket_count
     )
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
-            candidate_id="cand-next-day-band-no",
+            candidate_id="cand-ordinary-band-no",
             city_key=event.city_key,
             target_date=event.target_date,
             token_id="no-token-1",
@@ -953,7 +953,7 @@ def test_temperature_risk_policy_allows_next_day_band_buy_no_beyond_bucket_count
             edge=Decimal("0.05"),
             ev_net=Decimal("0.04"),
             forecast_snapshot_id="forecast-1",
-            decision_reason="next_day_prediction_outside_range_no",
+            decision_reason="same_day_prediction_outside_range_no",
         ),
         event=event,
         bucket=bucket,
@@ -977,12 +977,12 @@ def test_temperature_risk_policy_allows_next_day_band_buy_no_beyond_bucket_count
     assert len(result.approved) == 1
 
 
-def test_temperature_risk_policy_rejects_next_day_buy_no_after_reaching_order_shares() -> None:
+def test_temperature_risk_policy_rejects_ordinary_buy_no_after_reaching_order_shares() -> None:
     event = _event()
-    bucket = event.buckets[0].model_copy(update={"token_id": "no-token-next-day"})
+    bucket = event.buckets[0].model_copy(update={"token_id": "no-token-ordinary"})
     fair_value = BucketFairValue(
-        pricing_id="pricing-no-token-next-day",
-        token_id="no-token-next-day",
+        pricing_id="pricing-no-token-ordinary",
+        token_id="no-token-ordinary",
         bucket_probability=Decimal("1"),
         fair_value=Decimal("1"),
         entry_price_target=Decimal("0.80"),
@@ -1000,17 +1000,17 @@ def test_temperature_risk_policy_rejects_next_day_buy_no_after_reaching_order_sh
     )
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
-            candidate_id="cand-next-day-size-cap",
+            candidate_id="cand-ordinary-size-cap",
             city_key=event.city_key,
             target_date=event.target_date,
-            token_id="no-token-next-day",
+            token_id="no-token-ordinary",
             side="buy_no",
             fair_value=Decimal("1"),
             market_price=Decimal("0.80"),
             edge=Decimal("0.20"),
             ev_net=Decimal("0.19"),
             forecast_snapshot_id="forecast-1",
-            decision_reason="next_day_prediction_outside_range_no",
+            decision_reason="same_day_prediction_outside_range_no",
         ),
         event=event,
         bucket=bucket,
@@ -1023,9 +1023,9 @@ def test_temperature_risk_policy_rejects_next_day_buy_no_after_reaching_order_sh
     result = TemperatureRiskPolicyService().evaluate_candidates(
         candidates=[envelope],
         exposure=TemperatureExposureSnapshot(
-            open_position_token_ids={"no-token-next-day"},
-            open_position_sizes_by_token={"no-token-next-day": Decimal("10")},
-            ordinary_open_position_sizes_by_token={"no-token-next-day": Decimal("10")},
+            open_position_token_ids={"no-token-ordinary"},
+            open_position_sizes_by_token={"no-token-ordinary": Decimal("10")},
+            ordinary_open_position_sizes_by_token={"no-token-ordinary": Decimal("10")},
         ),
         risk=TemperatureRiskConfig(order_shares=Decimal("10")),
         execution=TemperatureExecutionConfig(),

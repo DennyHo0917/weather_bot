@@ -28,7 +28,6 @@ from pm_path_arb.temperature.models.system import (
     CycleSummaryRecord,
     PricingSnapshot,
     TemperatureSameDayNoAnchorState,
-    TemperatureNextDayNoAnchorState,
     TemperatureRun,
 )
 
@@ -60,7 +59,6 @@ __all__ = [
     "TemperatureCityProfile",
     "TemperatureDistribution",
     "TemperatureMarketEvent",
-    "TemperatureNextDayNoAnchorState",
     "TemperatureOrder",
     "TemperatureSameDayNoAnchorState",
     "TemperatureRun",

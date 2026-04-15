@@ -22,7 +22,6 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_SAME_DAY_BAND_REASON = "buy_no_same_day_band_entry"
 _BUY_NO_SAME_DAY_NEW_HIGH_BREAKOUT_REASON = "buy_no_same_day_new_high_breakout_entry"
 _BUY_NO_SAME_DAY_PULLBACK_BREAKOUT_REASON = "buy_no_same_day_pullback_breakout_entry"
-_BUY_NO_NEXT_DAY_BAND_REASON = "buy_no_next_day_band_entry"
 _REQUIRED_EXIT_REASON = "required_exit"
 _EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
 _EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
@@ -30,7 +29,6 @@ _PASSIVE_EXIT_THRESHOLD_QUOTE = Decimal("0.99")
 _ORDINARY_BUY_NO_MAX_QUOTE_AGE_SECONDS = 180
 _ORDINARY_BUY_NO_WIDE_SPREAD_THRESHOLD_TICKS = Decimal("5")
 _SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS = {"same_day_prediction_outside_range_no"}
-_NEXT_DAY_ORDINARY_BUY_NO_DECISION_REASONS = {"next_day_prediction_outside_range_no"}
 _BREAKOUT_BUY_NO_DECISION_REASONS = {
     "official_new_high_invalidated_lower_exact_bucket",
     "official_first_pullback_invalidated_higher_bucket",
@@ -55,14 +53,6 @@ def _book_is_invalid(bucket: TemperatureBucketMarket) -> bool:
     if bucket.tick_size <= 0 or bucket.min_order_size <= 0:
         return True
     return False
-
-
-def _is_next_day_buy_no_order(order: TemperatureOrder) -> bool:
-    return (
-        order.side is Side.BUY
-        and order.position_id is None
-        and order.rationale == _BUY_NO_NEXT_DAY_BAND_REASON
-    )
 
 
 def _is_ordinary_buy_no_order(order: TemperatureOrder) -> bool:
@@ -253,8 +243,6 @@ class TemperatureExecutionPlanner:
             size = approved.decision.proposed_size or Decimal("0")
             if candidate.decision_reason in _SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS:
                 intent_reason = _BUY_NO_SAME_DAY_BAND_REASON
-            elif candidate.decision_reason in _NEXT_DAY_ORDINARY_BUY_NO_DECISION_REASONS:
-                intent_reason = _BUY_NO_NEXT_DAY_BAND_REASON
             elif candidate.decision_reason == "official_first_pullback_invalidated_higher_bucket":
                 intent_reason = _BUY_NO_SAME_DAY_PULLBACK_BREAKOUT_REASON
             else:
@@ -534,11 +522,7 @@ class TemperatureExecutionPlanner:
                     order_id=order.order_id,
                     candidate_id=order.candidate_id,
                     position_id=order.position_id,
-                    reason=(
-                        "ordinary_next_day_buy_no_reprice_disabled"
-                        if _is_next_day_buy_no_order(order)
-                        else "ordinary_buy_no_recheck_pending"
-                    ),
+                    reason="ordinary_buy_no_recheck_pending",
                     created_at=now,
                 )
 

@@ -492,8 +492,7 @@ def _bucket_intersects_band(
         return bucket_upper is not None and bucket_upper >= lower_bound
     if bucket_upper is None:
         return bucket_lower <= upper_bound
-    # For next-day buy_no, skip a bucket as soon as it contains any discrete
-    # temperature inside the protected band.
+    # Skip a bucket as soon as it contains any discrete temperature inside the protected band.
     return any(
         bucket_lower <= temperature <= bucket_upper
         for temperature in range(lower_bound, upper_bound + 1)

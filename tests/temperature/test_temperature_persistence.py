@@ -12,7 +12,6 @@ from pm_path_arb.temperature.models import (
     PortfolioReconciliationSnapshot,
     PositionSizeMismatch,
     ResolutionJournalRecord,
-    TemperatureNextDayNoAnchorState,
     TemperatureSameDayNoAnchorState,
     TemperatureOrder,
 )
@@ -247,32 +246,6 @@ def test_file_execution_journal_store_loads_latest_order_identity_by_order_id(tm
     assert latest["order-1"].pricing_id == "pricing-2"
     assert latest["order-1"].entry_source is TemperatureEntrySource.BREAKOUT
     assert latest["order-1"].repricing_count == 2
-
-
-def test_file_temperature_run_state_store_round_trips_next_day_anchor_states(tmp_path) -> None:
-    store = FileTemperatureRunStateStore(tmp_path / "state")
-    now = datetime.now(UTC)
-    anchor_state = TemperatureNextDayNoAnchorState(
-        market_event_id="event-1",
-        city_key="london",
-        timezone="Europe/London",
-        target_date=now.date(),
-        reference_unit="C",
-        anchor_predicted_bucket=16,
-        anchored_at=now,
-        source_name="wunderground.com",
-        source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
-        forecast_id="official-1",
-        last_seen_predicted_bucket=18,
-        last_seen_at=now,
-        pending_predicted_bucket=18,
-        pending_started_at=now,
-        pending_confirmation_count=1,
-    )
-
-    store.save_next_day_no_anchor_states({"event-1": anchor_state})
-
-    assert store.load_next_day_no_anchor_states() == {"event-1": anchor_state}
 
 
 def test_file_temperature_run_state_store_round_trips_same_day_anchor_states(tmp_path) -> None:
