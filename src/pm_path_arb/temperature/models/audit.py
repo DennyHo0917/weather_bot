@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -8,7 +9,12 @@ from pydantic import Field
 
 from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
-from pm_path_arb.temperature.types import PositionState, TemperatureEntrySource, TemperatureOrderState
+from pm_path_arb.temperature.types import (
+    PositionState,
+    ResolutionState,
+    TemperatureEntrySource,
+    TemperatureOrderState,
+)
 
 
 class OrderJournalRecord(TemperatureBaseModel):
@@ -91,3 +97,70 @@ class ReconciledPositionState(TemperatureBaseModel):
     token_id: str
     status: PositionState
     open_size: Decimal
+
+
+class PortfolioPositionPerformanceRecord(TemperatureBaseModel):
+    portfolio_bucket: str
+    proxy_wallet: str | None = None
+    token_id: str | None = None
+    event_id: str | None = None
+    condition_id: str | None = None
+    event_slug: str | None = None
+    title: str | None = None
+    outcome: str | None = None
+    outcome_index: int | None = None
+    size: Decimal
+    avg_price: Decimal | None = None
+    initial_value: Decimal | None = None
+    current_value: Decimal | None = None
+    cash_pnl: Decimal | None = None
+    percent_pnl: Decimal | None = None
+    total_bought: Decimal | None = None
+    realized_pnl: Decimal | None = None
+    percent_realized_pnl: Decimal | None = None
+    cur_price: Decimal | None = None
+    redeemable: bool = False
+    mergeable: bool = False
+    negative_risk: bool = False
+    end_time: datetime | None = None
+
+
+class PortfolioPerformanceSnapshot(TemperatureBaseModel):
+    snapshot_id: str
+    funder_address: str
+    api_credentials_loaded: bool
+    total_value_usd: Decimal | None = None
+    current_position_count: int
+    closed_position_count: int
+    open_order_count: int
+    observed_open_order_count: int
+    reconciliation_healthy: bool
+    reconciliation_actions: list[str] = Field(default_factory=list)
+    current_market_value_usd: Decimal = Decimal("0")
+    closed_market_value_usd: Decimal = Decimal("0")
+    current_cash_pnl_usd: Decimal = Decimal("0")
+    current_realized_pnl_usd: Decimal = Decimal("0")
+    closed_realized_pnl_usd: Decimal = Decimal("0")
+    current_positions: list[PortfolioPositionPerformanceRecord] = Field(default_factory=list)
+    closed_positions: list[PortfolioPositionPerformanceRecord] = Field(default_factory=list)
+    generated_at: datetime
+
+
+class ResolutionJournalRecord(TemperatureBaseModel):
+    journal_id: str
+    source: str
+    token_id: str
+    position_id: str | None = None
+    market_event_id: str | None = None
+    event_id: str | None = None
+    event_slug: str | None = None
+    city_key: str | None = None
+    target_date: date | None = None
+    outcome: str
+    resolution_state: ResolutionState | None = None
+    payout_per_share: Decimal | None = None
+    observation_id: str | None = None
+    observed_high_bucket: int | None = None
+    reference_unit: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime

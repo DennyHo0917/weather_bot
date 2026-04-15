@@ -439,6 +439,22 @@ class EnvDrivenTemperatureLiveCycleRunner:
             )
         return report
 
+    def _apply_official_observation_resolutions(
+        self,
+        *,
+        cycle_outputs,
+        now: datetime,
+    ) -> None:
+        resolution_service = getattr(self._stack, "observation_resolution_service", None)
+        if resolution_service is None:
+            return
+        resolution_result = resolution_service.apply(
+            ledger=self._ledger,
+            cycle_outputs=list(cycle_outputs),
+            now=now,
+        )
+        self._ledger = resolution_result.ledger
+
     def _run_forecast_cycle(
         self,
         *,
@@ -495,6 +511,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
             ]
             for event in current_events:
                 self._tracked_events_by_id[event.market_event_id] = event
+            self._apply_official_observation_resolutions(
+                cycle_outputs=result.session_result.batch_result.outputs,
+                now=started_at,
+            )
             self._maintenance_cycle_inputs = self._build_maintenance_watch_inputs(
                 automation_result=result,
                 started_at=started_at,
@@ -626,6 +646,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
         }
         for output in session_result.batch_result.outputs:
             self._tracked_events_by_id[output.cycle_input.event.market_event_id] = output.cycle_input.event
+        self._apply_official_observation_resolutions(
+            cycle_outputs=session_result.batch_result.outputs,
+            now=started_at,
+        )
         self._maintenance_cycle_inputs = _as_maintenance_watch_cycle_inputs(maintenance_inputs)
         reconciliation = self._stack.live_reconciliation_service.reconcile(
             ledger=self._ledger,
@@ -1063,6 +1087,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._tracked_events_by_id[output.cycle_input.event.market_event_id] = (
                 output.cycle_input.event
             )
+        self._apply_official_observation_resolutions(
+            cycle_outputs=session_result.batch_result.outputs,
+            now=started_at,
+        )
         self._breakout_processed_signal_times.update(breakout_signal_times)
         self._last_breakout_poll_at = started_at
         self._persist_same_day_no_anchor_states()

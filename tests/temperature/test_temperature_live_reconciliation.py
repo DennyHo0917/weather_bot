@@ -127,6 +127,9 @@ def test_temperature_live_reconciliation_restores_ambiguous_order_from_observed_
     assert result.reconciliation.snapshot.healthy is True
     order_records = journal_store.load_order_records()
     assert order_records[0].trigger == "reconciled_live_order"
+    performance_snapshots = journal_store.load_performance_snapshots()
+    assert performance_snapshots[0].current_position_count == 0
+    assert performance_snapshots[0].open_order_count == 1
 
 
 def test_temperature_live_reconciliation_claims_observed_order_and_backfills_partial_fill(

@@ -12,8 +12,10 @@ from pm_path_arb.temperature.models import (
     DecisionLogRecord,
     FillJournalRecord,
     OrderJournalRecord,
+    PortfolioPerformanceSnapshot,
     PortfolioReconciliationSnapshot,
     PositionThesis,
+    ResolutionJournalRecord,
     TemperatureOrder,
 )
 
@@ -80,6 +82,14 @@ class FileExecutionJournalStore:
             root / "reconciliation.jsonl",
             PortfolioReconciliationSnapshot,
         )
+        self._performance_store = JsonlModelStore(
+            root / "performance_journal.jsonl",
+            PortfolioPerformanceSnapshot,
+        )
+        self._resolution_store = JsonlModelStore(
+            root / "resolution_journal.jsonl",
+            ResolutionJournalRecord,
+        )
 
     @property
     def order_journal_path(self) -> Path:
@@ -93,6 +103,14 @@ class FileExecutionJournalStore:
     def reconciliation_path(self) -> Path:
         return self._reconciliation_store.path
 
+    @property
+    def performance_journal_path(self) -> Path:
+        return self._performance_store.path
+
+    @property
+    def resolution_journal_path(self) -> Path:
+        return self._resolution_store.path
+
     def append_order_record(self, record: OrderJournalRecord) -> None:
         self._order_store.append(record)
 
@@ -101,6 +119,12 @@ class FileExecutionJournalStore:
 
     def append_reconciliation_snapshot(self, snapshot: PortfolioReconciliationSnapshot) -> None:
         self._reconciliation_store.append(snapshot)
+
+    def append_performance_snapshot(self, snapshot: PortfolioPerformanceSnapshot) -> None:
+        self._performance_store.append(snapshot)
+
+    def append_resolution_record(self, record: ResolutionJournalRecord) -> None:
+        self._resolution_store.append(record)
 
     def load_order_records(self) -> list[OrderJournalRecord]:
         return self._order_store.load_all()
@@ -119,6 +143,12 @@ class FileExecutionJournalStore:
 
     def load_reconciliation_snapshots(self) -> list[PortfolioReconciliationSnapshot]:
         return self._reconciliation_store.load_all()
+
+    def load_performance_snapshots(self) -> list[PortfolioPerformanceSnapshot]:
+        return self._performance_store.load_all()
+
+    def load_resolution_records(self) -> list[ResolutionJournalRecord]:
+        return self._resolution_store.load_all()
 
     def append_order_transition(
         self,

@@ -5,6 +5,7 @@ from pm_path_arb.common.types import RedemptionTaskStatus, SettlementActionType
 from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.models import PositionThesis
+from pm_path_arb.temperature.persistence import FileExecutionJournalStore
 from pm_path_arb.temperature.portfolio import TemperatureSettlementFeedbackService
 from pm_path_arb.temperature.types import PositionState, ResolutionState
 
@@ -96,3 +97,21 @@ def test_settlement_feedback_marks_position_redeemed_and_settled_on_success() ->
     assert position.status is PositionState.SETTLED
     assert position.resolution_state is ResolutionState.REDEEMED
     assert position.open_size == Decimal("0")
+
+
+def test_settlement_feedback_appends_resolution_journal_records(tmp_path) -> None:
+    journal_store = FileExecutionJournalStore(tmp_path / "execution")
+    service = TemperatureSettlementFeedbackService(execution_journal_store=journal_store)
+    now = datetime(2026, 4, 1, 0, 5, tzinfo=UTC)
+    ledger = PaperExecutionLedger(positions={"token-1": _position()})
+
+    service.apply(
+        ledger=ledger,
+        settlement=_settlement_report(RedemptionTaskStatus.SUCCEEDED),
+        now=now,
+    )
+
+    records = journal_store.load_resolution_records()
+    assert [record.outcome for record in records] == ["won", "redeem_pending", "redeemed"]
+    assert records[-1].resolution_state is ResolutionState.REDEEMED
+    assert records[-1].payload["settlement_status"] == RedemptionTaskStatus.SUCCEEDED.value

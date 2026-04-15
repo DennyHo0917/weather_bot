@@ -223,6 +223,11 @@ class FileTemperatureReplayDataset:
         reconciliation_records = (
             execution_journal_store.load_reconciliation_snapshots() if execution_journal_store is not None else []
         )
+        journal_resolution_records = (
+            [record.model_dump(mode="json") for record in execution_journal_store.load_resolution_records()]
+            if execution_journal_store is not None
+            else []
+        )
         decision_logs = decision_log_store.load_all() if decision_log_store is not None else []
         self._write_jsonl(
             dataset_dir / "decision_log.jsonl",
@@ -251,7 +256,10 @@ class FileTemperatureReplayDataset:
             dataset_dir / "reconciliation.jsonl",
             (record.model_dump(mode="json") for record in reconciliation_records),
         )
-        self._write_jsonl(dataset_dir / "resolutions.jsonl", resolution_records or ())
+        self._write_jsonl(
+            dataset_dir / "resolutions.jsonl",
+            resolution_records if resolution_records is not None else journal_resolution_records,
+        )
         return dataset_dir
 
     def load(self, *, run_id: str) -> TemperatureReplayDatasetBundle:

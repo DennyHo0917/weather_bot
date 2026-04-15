@@ -3,9 +3,12 @@ from pm_path_arb.temperature.models.audit import (
     ObservedOpenOrder,
     ObservedPortfolioState,
     OrderJournalRecord,
+    PortfolioPerformanceSnapshot,
+    PortfolioPositionPerformanceRecord,
     PortfolioReconciliationSnapshot,
     PositionSizeMismatch,
     ReconciledPositionState,
+    ResolutionJournalRecord,
 )
 from pm_path_arb.temperature.models.cities import TemperatureCityProfile
 from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, ResolutionSource
@@ -42,6 +45,8 @@ __all__ = [
     "ObservedOpenOrder",
     "ObservedPortfolioState",
     "OrderJournalRecord",
+    "PortfolioPerformanceSnapshot",
+    "PortfolioPositionPerformanceRecord",
     "PositionThesis",
     "PortfolioReconciliationSnapshot",
     "PositionSizeMismatch",
@@ -49,6 +54,7 @@ __all__ = [
     "PricingSnapshot",
     "ProviderForecast",
     "ReconciledPositionState",
+    "ResolutionJournalRecord",
     "ResolutionSource",
     "TemperatureBucketMarket",
     "TemperatureCityProfile",

@@ -7,8 +7,11 @@ from pm_path_arb.temperature.models import (
     DecisionLogRecord,
     FillJournalRecord,
     OrderJournalRecord,
+    PortfolioPerformanceSnapshot,
+    PortfolioPositionPerformanceRecord,
     PortfolioReconciliationSnapshot,
     PositionSizeMismatch,
+    ResolutionJournalRecord,
     TemperatureNextDayNoAnchorState,
     TemperatureSameDayNoAnchorState,
     TemperatureOrder,
@@ -18,7 +21,7 @@ from pm_path_arb.temperature.persistence import (
     FileExecutionJournalStore,
     FileTemperatureRunStateStore,
 )
-from pm_path_arb.temperature.types import TemperatureEntrySource, TemperatureOrderState
+from pm_path_arb.temperature.types import ResolutionState, TemperatureEntrySource, TemperatureOrderState
 
 
 def test_file_decision_log_store_round_trips_records(tmp_path) -> None:
@@ -92,14 +95,72 @@ def test_file_execution_journal_store_round_trips_records(tmp_path) -> None:
         actions=["pause_trading"],
         created_at=now,
     )
+    performance = PortfolioPerformanceSnapshot(
+        snapshot_id="portfolio-1",
+        funder_address="0xabc",
+        api_credentials_loaded=True,
+        total_value_usd=Decimal("123.45"),
+        current_position_count=1,
+        closed_position_count=1,
+        open_order_count=1,
+        observed_open_order_count=1,
+        reconciliation_healthy=False,
+        reconciliation_actions=["pause_trading"],
+        current_market_value_usd=Decimal("80"),
+        closed_market_value_usd=Decimal("10"),
+        current_cash_pnl_usd=Decimal("5"),
+        current_realized_pnl_usd=Decimal("2"),
+        closed_realized_pnl_usd=Decimal("4"),
+        current_positions=[
+            PortfolioPositionPerformanceRecord(
+                portfolio_bucket="current",
+                token_id="token-1",
+                size=Decimal("10"),
+                current_value=Decimal("80"),
+                cash_pnl=Decimal("5"),
+            )
+        ],
+        closed_positions=[
+            PortfolioPositionPerformanceRecord(
+                portfolio_bucket="closed",
+                token_id="token-2",
+                size=Decimal("0"),
+                realized_pnl=Decimal("4"),
+            )
+        ],
+        generated_at=now,
+    )
+    resolution = ResolutionJournalRecord(
+        journal_id="resolution-1",
+        source="official_observation",
+        token_id="token-1",
+        position_id="pos:token-1",
+        market_event_id="event-1",
+        event_id="evt-1",
+        event_slug="event-1",
+        city_key="london",
+        target_date=now.date(),
+        outcome="won",
+        resolution_state=ResolutionState.RESOLVED_YES,
+        payout_per_share=Decimal("1"),
+        observation_id="obs-1",
+        observed_high_bucket=21,
+        reference_unit="C",
+        payload={"source_name": "wunderground.com"},
+        created_at=now,
+    )
 
     store.append_order_record(order_record)
     store.append_fill_record(fill_record)
     store.append_reconciliation_snapshot(reconciliation)
+    store.append_performance_snapshot(performance)
+    store.append_resolution_record(resolution)
 
     assert store.load_order_records() == [order_record]
     assert store.load_fill_records() == [fill_record]
     assert store.load_reconciliation_snapshots() == [reconciliation]
+    assert store.load_performance_snapshots() == [performance]
+    assert store.load_resolution_records() == [resolution]
 
 
 def test_file_execution_journal_store_generates_distinct_journal_ids_per_transition(tmp_path) -> None:

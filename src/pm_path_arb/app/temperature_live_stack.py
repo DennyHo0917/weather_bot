@@ -37,6 +37,7 @@ from pm_path_arb.temperature.persistence import (
 )
 from pm_path_arb.temperature.portfolio import (
     TemperatureLivePortfolioReconciliationService,
+    TemperatureObservationResolutionService,
     TemperatureSettlementFeedbackService,
 )
 from pm_path_arb.temperature.replay import FileTemperatureReplayDataset
@@ -78,6 +79,7 @@ class TemperatureLiveStack:
     runtime: TemperatureLiveRuntime
     execution_backend: TemperatureLiveExecutionExecutor
     live_reconciliation_service: TemperatureLivePortfolioReconciliationService
+    observation_resolution_service: TemperatureObservationResolutionService
     settlement_feedback_service: TemperatureSettlementFeedbackService
     session_service: TemperaturePaperSessionService
     automation_service: TemperaturePaperAutomationService
@@ -207,7 +209,12 @@ def build_temperature_live_stack(
         portfolio_service=portfolio_service,
         execution_journal_store=execution_journal_store,
     )
-    settlement_feedback_service = TemperatureSettlementFeedbackService()
+    observation_resolution_service = TemperatureObservationResolutionService(
+        execution_journal_store=execution_journal_store,
+    )
+    settlement_feedback_service = TemperatureSettlementFeedbackService(
+        execution_journal_store=execution_journal_store,
+    )
     session_service = TemperaturePaperSessionService(
         runtime=runtime,
         replay_dataset_store=replay_dataset_store,
@@ -245,6 +252,7 @@ def build_temperature_live_stack(
         runtime=runtime,
         execution_backend=execution_backend,
         live_reconciliation_service=live_reconciliation_service,
+        observation_resolution_service=observation_resolution_service,
         settlement_feedback_service=settlement_feedback_service,
         session_service=session_service,
         automation_service=automation_service,

@@ -17,6 +17,8 @@ from pm_path_arb.temperature.models import (
     ObservedOpenOrder,
     ObservedPortfolioState,
     OrderJournalRecord,
+    PortfolioPerformanceSnapshot,
+    PortfolioPositionPerformanceRecord,
     PositionThesis,
     TemperatureOrder,
 )
@@ -63,6 +65,88 @@ def _parse_side_or_none(value: Any) -> Side | None:
     if normalized == "sell":
         return Side.SELL
     return None
+
+
+def _sum_optional_decimals(values: list[Decimal | None]) -> Decimal:
+    return sum((value for value in values if value is not None), start=Decimal("0"))
+
+
+def _build_position_performance_record(
+    *,
+    bucket: str,
+    position,
+) -> PortfolioPositionPerformanceRecord:
+    return PortfolioPositionPerformanceRecord(
+        portfolio_bucket=bucket,
+        proxy_wallet=position.proxy_wallet,
+        token_id=position.asset,
+        event_id=position.event_id,
+        condition_id=position.condition_id,
+        event_slug=position.event_slug or position.slug,
+        title=position.title,
+        outcome=position.outcome,
+        outcome_index=position.outcome_index,
+        size=position.size,
+        avg_price=position.avg_price,
+        initial_value=position.initial_value,
+        current_value=position.current_value,
+        cash_pnl=position.cash_pnl,
+        percent_pnl=position.percent_pnl,
+        total_bought=position.total_bought,
+        realized_pnl=position.realized_pnl,
+        percent_realized_pnl=position.percent_realized_pnl,
+        cur_price=position.cur_price,
+        redeemable=position.redeemable,
+        mergeable=position.mergeable,
+        negative_risk=position.negative_risk,
+        end_time=position.end_time,
+    )
+
+
+def _build_portfolio_performance_snapshot(
+    *,
+    snapshot: LivePortfolioSnapshot,
+    observed: ObservedPortfolioState,
+    reconciliation: PortfolioReconciliationResult,
+) -> PortfolioPerformanceSnapshot:
+    current_positions = [
+        _build_position_performance_record(bucket="current", position=position)
+        for position in snapshot.current_positions
+    ]
+    closed_positions = [
+        _build_position_performance_record(bucket="closed", position=position)
+        for position in snapshot.closed_positions
+    ]
+    return PortfolioPerformanceSnapshot(
+        snapshot_id=f"portfolio:{snapshot.generated_at.isoformat()}",
+        funder_address=snapshot.funder_address,
+        api_credentials_loaded=snapshot.api_credentials_loaded,
+        total_value_usd=snapshot.total_value_usd,
+        current_position_count=len(snapshot.current_positions),
+        closed_position_count=len(snapshot.closed_positions),
+        open_order_count=len(snapshot.open_orders),
+        observed_open_order_count=len(observed.open_orders),
+        reconciliation_healthy=reconciliation.snapshot.healthy,
+        reconciliation_actions=list(reconciliation.snapshot.actions),
+        current_market_value_usd=_sum_optional_decimals(
+            [position.current_value for position in snapshot.current_positions]
+        ),
+        closed_market_value_usd=_sum_optional_decimals(
+            [position.current_value for position in snapshot.closed_positions]
+        ),
+        current_cash_pnl_usd=_sum_optional_decimals(
+            [position.cash_pnl for position in snapshot.current_positions]
+        ),
+        current_realized_pnl_usd=_sum_optional_decimals(
+            [position.realized_pnl for position in snapshot.current_positions]
+        ),
+        closed_realized_pnl_usd=_sum_optional_decimals(
+            [position.realized_pnl for position in snapshot.closed_positions]
+        ),
+        current_positions=current_positions,
+        closed_positions=closed_positions,
+        generated_at=snapshot.generated_at,
+    )
 
 
 class TemperatureLivePortfolioObserver:
@@ -176,7 +260,7 @@ class TemperatureLivePortfolioReconciliationService:
         now: datetime,
         tracked_token_ids: set[str] | None = None,
     ) -> TemperatureLivePortfolioReconciliationResult:
-        snapshot = self._portfolio_service.snapshot(include_closed_positions=False, include_activity=False)
+        snapshot = self._portfolio_service.snapshot(include_closed_positions=True, include_activity=False)
         effective_tracked_token_ids = tracked_token_ids or {
             order.token_id for order in ledger.open_orders.values()
         } | set(ledger.positions)
@@ -207,6 +291,13 @@ class TemperatureLivePortfolioReconciliationService:
         )
         if self._execution_journal_store is not None:
             self._execution_journal_store.append_reconciliation_snapshot(reconciliation.snapshot)
+            self._execution_journal_store.append_performance_snapshot(
+                _build_portfolio_performance_snapshot(
+                    snapshot=snapshot,
+                    observed=observed,
+                    reconciliation=reconciliation,
+                )
+            )
 
         updated_ledger = ledger.model_copy(deep=True)
         updated_ledger.open_orders = {order.order_id: order for order in updated_orders}

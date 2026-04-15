@@ -3,6 +3,8 @@ from pm_path_arb.temperature.portfolio.reconciliation import (
     TemperaturePortfolioReconciliationService,
 )
 from pm_path_arb.temperature.portfolio.settlement import (
+    TemperatureObservationResolutionResult,
+    TemperatureObservationResolutionService,
     TemperatureSettlementFeedbackResult,
     TemperatureSettlementFeedbackService,
 )
@@ -17,6 +19,8 @@ __all__ = [
     "TemperatureLivePortfolioObserver",
     "TemperatureLivePortfolioReconciliationResult",
     "TemperatureLivePortfolioReconciliationService",
+    "TemperatureObservationResolutionResult",
+    "TemperatureObservationResolutionService",
     "TemperaturePortfolioReconciliationService",
     "TemperatureSettlementFeedbackResult",
     "TemperatureSettlementFeedbackService",
