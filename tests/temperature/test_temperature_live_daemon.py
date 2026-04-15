@@ -1,5 +1,7 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+import threading
+import time
 from types import SimpleNamespace
 
 from pm_path_arb.common.types import RedemptionTaskStatus, SettlementActionType, Side
@@ -12,9 +14,16 @@ from pm_path_arb.app.temperature_live_daemon import (
 from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperCycleReport
 from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
+from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.catalog import CatalogSnapshot, MarketRejectionReason, MarketRejectionRecord
-from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.execution import (
+    PaperExecutionBatchResult,
+    PaperExecutionIntentResult,
+    PaperExecutionLedger,
+)
+from pm_path_arb.temperature.execution.lifecycle import OrderLifecycleUpdate
 from pm_path_arb.temperature.models import (
+    ExecutionIntent,
     ForecastSnapshot,
     OfficialObservationSnapshot,
     ObservedOpenOrder,
@@ -29,7 +38,7 @@ from pm_path_arb.temperature.models import (
     TemperatureOrder,
     TemperatureRun,
 )
-from pm_path_arb.temperature.models.common import ResolutionSource
+from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, ResolutionSource
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
@@ -41,6 +50,7 @@ from pm_path_arb.temperature.config import (
 )
 from pm_path_arb.temperature.orchestration import (
     TemperatureAutomationCityResult,
+    TemperaturePaperDiscoveryResult,
     TemperaturePaperAutomationResult,
     TemperaturePaperBatchResult,
     TemperaturePaperCycleInput,
@@ -57,6 +67,7 @@ from pm_path_arb.temperature.types import (
     TemperatureMetric,
     TemperatureOrderState,
     TemperatureRuntimeMode,
+    ExecutionIntentAction,
 )
 
 
@@ -70,6 +81,7 @@ class _FakeLiveRunner:
             failure_backoff_max_seconds=30,
             max_consecutive_failures=2,
             step_count=1,
+            breakout_universe_refresh_seconds=60,
             align_start_to_hour=True,
         )
         self._stop_reason = stop_reason
@@ -122,6 +134,19 @@ class _FakeStructuredLiveRunner(_FakeLiveRunner):
             session_run_id="temperature-live-daemon-1",
             warnings=[],
         )
+
+
+class _FakeBackgroundBreakoutRunner(_FakeLiveRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.background_calls = 0
+
+    def run_background_breakout_poll(self) -> None:
+        self.background_calls += 1
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        time.sleep(0.05)
+        return super().run_cycle(cycle_number)
 
 
 class _FakeStopEvent:
@@ -472,6 +497,40 @@ def _maintenance_watch_event(now: datetime, market_event_id: str) -> Temperature
     )
 
 
+def _multi_bucket_breakout_event(now: datetime, market_event_id: str) -> TemperatureMarketEvent:
+    event = _maintenance_watch_event(now, market_event_id)
+    event = event.model_copy(
+        update={
+            "resolution_source": event.resolution_source.model_copy(
+                update={"source_name": "wunderground.com"}
+            )
+        }
+    )
+    buckets: list[TemperatureBucketMarket] = []
+    for temperature in (20, 21, 22, 23):
+        buckets.append(
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{temperature}",
+                token_id=f"token-{temperature}",
+                yes_token_id=f"token-{temperature}",
+                no_token_id=f"token-{temperature}-no",
+                condition_id=f"condition-{temperature}",
+                raw_label=f"{temperature}C",
+                bucket_label=f"{temperature}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(str(temperature)),
+                upper_bound_c=Decimal(str(temperature)),
+                best_bid=Decimal("0.10"),
+                best_ask=Decimal("0.20"),
+                no_best_bid=Decimal("0.80"),
+                no_best_ask=Decimal("0.90"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        )
+    return event.model_copy(update={"buckets": buckets})
+
+
 class _FakeForecastCycleBuilder:
     def __init__(self) -> None:
         self.calls = []
@@ -543,6 +602,64 @@ class _FakeBreakoutForecastCycleBuilder:
         )
 
 
+class _ConcurrentBreakoutForecastCycleBuilder(_FakeBreakoutForecastCycleBuilder):
+    def __init__(self, *, observation_by_event_id: dict[str, OfficialObservationSnapshot | None]) -> None:
+        super().__init__(observation_by_event_id=observation_by_event_id)
+        self.concurrent_hits = 0
+        self._active_calls = 0
+        self._lock = threading.Lock()
+
+    def build_cycle_input(self, **kwargs) -> TemperaturePaperCycleInput:
+        with self._lock:
+            self._active_calls += 1
+            if self._active_calls >= 2:
+                self.concurrent_hits += 1
+        try:
+            time.sleep(0.05)
+            return super().build_cycle_input(**kwargs)
+        finally:
+            with self._lock:
+                self._active_calls -= 1
+
+
+class _PartiallyBlockingBreakoutForecastCycleBuilder(_FakeBreakoutForecastCycleBuilder):
+    def __init__(
+        self,
+        *,
+        observation_by_event_id: dict[str, OfficialObservationSnapshot | None],
+        blocked_event_id: str,
+    ) -> None:
+        super().__init__(observation_by_event_id=observation_by_event_id)
+        self._blocked_event_id = blocked_event_id
+        self.release = threading.Event()
+
+    def build_cycle_input(self, **kwargs) -> TemperaturePaperCycleInput:
+        event = kwargs["event"]
+        if event.market_event_id == self._blocked_event_id:
+            self.release.wait(timeout=0.5)
+        return super().build_cycle_input(**kwargs)
+
+
+class _FakeOrderBookCache:
+    def __init__(self, books_by_token_id: dict[str, tuple[Decimal | None, Decimal | None]]) -> None:
+        self.prefetch_calls: list[dict[str, object]] = []
+        self.get_calls: list[str] = []
+        self._books_by_token_id = books_by_token_id
+
+    def prefetch(self, token_ids, *, refresh: bool = False) -> None:
+        self.prefetch_calls.append(
+            {
+                "token_ids": list(token_ids),
+                "refresh": refresh,
+            }
+        )
+
+    def get(self, token_id: str):
+        self.get_calls.append(token_id)
+        best_bid, best_ask = self._books_by_token_id[token_id]
+        return SimpleNamespace(best_bid=best_bid, best_ask=best_ask)
+
+
 class _FailingMaintenanceForecastCycleBuilder:
     def __init__(self) -> None:
         self.calls = []
@@ -593,6 +710,87 @@ class _FakeAutomationServiceWithMaintenanceWatch:
         )
 
 
+class _FakeAutomationServiceWithGlobalBreakoutDiscovery:
+    def __init__(self, events: list[TemperatureMarketEvent]) -> None:
+        self.global_discovery_calls = 0
+        self._events = events
+
+    def run_once(self, **kwargs) -> TemperaturePaperAutomationResult:
+        raise AssertionError("run_once should not be called during breakout-only polling")
+
+    def _run_global_discovery(self):
+        self.global_discovery_calls += 1
+        city_profile = _city_profile()
+        city_result = TemperatureAutomationCityResult(
+            requested_name=city_profile.requested_name or city_profile.display_name,
+            status="resolved",
+            city_profile=city_profile,
+        )
+        snapshot = CatalogSnapshot(
+            city_key=city_profile.city_key,
+            eligible_events=list(self._events),
+        )
+        return [city_result], {city_profile.city_key: city_profile}, [snapshot], list(self._events)
+
+
+class _FakeAutomationServiceWithLightBreakoutDiscovery:
+    def __init__(self, events: list[TemperatureMarketEvent]) -> None:
+        self.breakout_discovery_calls = 0
+        self.global_discovery_calls = 0
+        self._events = events
+
+    def discover_breakout_universe(self, **kwargs) -> TemperaturePaperDiscoveryResult:
+        del kwargs
+        self.breakout_discovery_calls += 1
+        city_profile = _city_profile()
+        city_result = TemperatureAutomationCityResult(
+            requested_name=city_profile.requested_name or city_profile.display_name,
+            status="resolved",
+            city_profile=city_profile,
+        )
+        snapshot = CatalogSnapshot(
+            city_key=city_profile.city_key,
+            eligible_events=list(self._events),
+        )
+        return TemperaturePaperDiscoveryResult(
+            city_results=[city_result],
+            cities_by_key={city_profile.city_key: city_profile},
+            catalog_snapshots=[snapshot],
+            eligible_events=list(self._events),
+        )
+
+    def _run_global_discovery(self):
+        self.global_discovery_calls += 1
+        raise AssertionError("global discovery should not be used when breakout discovery is available")
+
+
+class _FailingBreakoutDiscoveryAutomationService:
+    def __init__(self) -> None:
+        self.breakout_discovery_calls = 0
+        self.global_discovery_calls = 0
+
+    def discover_breakout_universe(self, **kwargs) -> TemperaturePaperDiscoveryResult:
+        del kwargs
+        self.breakout_discovery_calls += 1
+        raise RuntimeError("discovery_unavailable")
+
+    def _run_global_discovery(self):
+        self.global_discovery_calls += 1
+        raise AssertionError("global discovery should not be used when breakout discovery is available")
+
+
+class _BlockingDiscoveryAutomationService:
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def discover_once(self, **kwargs) -> TemperaturePaperDiscoveryResult:
+        del kwargs
+        self.entered.set()
+        assert self.release.wait(timeout=2)
+        return TemperaturePaperDiscoveryResult()
+
+
 class _FakeCatalogService:
     def refresh_event(self, event: TemperatureMarketEvent) -> TemperatureMarketEvent:
         return event
@@ -605,6 +803,113 @@ class _FakeMaintenanceSessionService:
     def run_session(self, **kwargs) -> TemperaturePaperSessionResult:
         self.calls.append(kwargs)
         now = kwargs["now"]
+        initial_ledger = kwargs["initial_ledger"]
+        initial_exposure = kwargs["initial_exposure"]
+        return TemperaturePaperSessionResult(
+            run=TemperatureRun(
+                run_id=kwargs["run_id"],
+                mode=TemperatureRuntimeMode.LIVE,
+                started_at=now,
+                updated_at=now,
+            ),
+            batch_result=TemperaturePaperBatchResult(
+                outputs=[],
+                ledger=initial_ledger.model_copy(deep=True),
+                exposure=initial_exposure.model_copy(deep=True),
+            ),
+        )
+
+
+class _FakeBreakoutExecutionSessionService(_FakeMaintenanceSessionService):
+    def __init__(self, *, submit_entry: bool) -> None:
+        super().__init__()
+        self.submit_entry = submit_entry
+
+    def run_session(self, **kwargs):
+        self.calls.append(kwargs)
+        now = kwargs["now"]
+        initial_ledger = kwargs["initial_ledger"]
+        initial_exposure = kwargs["initial_exposure"]
+        outputs = []
+        for cycle_input in kwargs["cycle_inputs"]:
+            execution_result = PaperExecutionBatchResult(
+                ledger=initial_ledger.model_copy(deep=True),
+                intent_results=[],
+            )
+            if self.submit_entry:
+                token_id = cycle_input.event.buckets[0].no_token_id or cycle_input.event.buckets[0].primary_yes_token_id
+                intent = ExecutionIntent(
+                    intent_id=f"{cycle_input.event.market_event_id}:breakout:create",
+                    action=ExecutionIntentAction.CREATE,
+                    token_id=token_id,
+                    side=Side.BUY,
+                    candidate_id=f"{cycle_input.event.market_event_id}:candidate",
+                    price=Decimal("0.91"),
+                    size=Decimal("5"),
+                    reason="buy_no_same_day_new_high_breakout_entry",
+                    created_at=now,
+                )
+                order = TemperatureOrder(
+                    order_id=intent.intent_id,
+                    token_id=token_id,
+                    side=Side.BUY,
+                    status=TemperatureOrderState.RESTING,
+                    candidate_id=intent.candidate_id,
+                    price=Decimal("0.91"),
+                    original_size=Decimal("5"),
+                    open_size=Decimal("5"),
+                    created_at=now,
+                    updated_at=now,
+                )
+                transitions = [
+                    OrderLifecycleUpdate(
+                        order=order,
+                        transitions=[
+                            StateTransitionRecord(
+                                entity_type="temperature_order",
+                                entity_id=order.order_id,
+                                from_state="submitting",
+                                to_state="resting",
+                                trigger="acknowledge_resting",
+                                ts_utc=now,
+                            )
+                        ],
+                    )
+                ]
+                execution_result = PaperExecutionBatchResult(
+                    ledger=initial_ledger.model_copy(deep=True),
+                    intent_results=[
+                        PaperExecutionIntentResult(
+                            intent=intent,
+                            order=order,
+                            order_transitions=transitions,
+                            filled=False,
+                        )
+                    ],
+                )
+            outputs.append(
+                SimpleNamespace(
+                    cycle_input=cycle_input,
+                    execution_result=execution_result,
+                )
+            )
+        return SimpleNamespace(
+            batch_result=SimpleNamespace(
+                outputs=outputs,
+                ledger=initial_ledger.model_copy(deep=True),
+                exposure=initial_exposure.model_copy(deep=True),
+            ),
+            same_day_no_anchor_states={},
+        )
+
+
+class _FakeSplitForecastSessionService(_FakeMaintenanceSessionService):
+    def build_forecast_t1_steps(self, **kwargs):
+        del kwargs
+        return []
+
+    def run_timeline(self, **kwargs) -> TemperaturePaperSessionResult:
+        now = kwargs["steps"][0].at if kwargs["steps"] else datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
         initial_ledger = kwargs["initial_ledger"]
         initial_exposure = kwargs["initial_exposure"]
         return TemperaturePaperSessionResult(
@@ -665,6 +970,26 @@ def test_temperature_live_daemon_supports_live_report_model(monkeypatch) -> None
     assert report.cycle_count == 1
 
 
+def test_temperature_live_daemon_starts_background_breakout_watcher(monkeypatch) -> None:
+    monkeypatch.setattr(
+        TemperatureLiveDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 0,
+    )
+    monkeypatch.setattr(
+        TemperatureLiveDaemonService,
+        "_initial_start_wait_seconds",
+        lambda self: 0,
+    )
+    runner = _FakeBackgroundBreakoutRunner()
+    daemon = TemperatureLiveDaemonService(cycle_runner=runner, stop_event=threading.Event())
+
+    report = daemon.run(max_cycles=1)
+
+    assert report.cycle_count == 1
+    assert runner.background_calls >= 1
+
+
 def test_temperature_live_daemon_waits_for_next_hour_on_start(monkeypatch) -> None:
     from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperDaemonService
 
@@ -699,7 +1024,10 @@ def test_env_driven_temperature_live_cycle_runner_uses_ten_minute_interval() -> 
         settlement_feedback_service=TemperatureSettlementFeedbackService(),
     )
     context = SimpleNamespace(
-        env_settings=EnvSettings(polymarket_automation_enabled=True),
+        env_settings=EnvSettings(
+            polymarket_automation_enabled=True,
+            polymarket_temperature_breakout_universe_refresh_seconds=60,
+        ),
     )
 
     runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
@@ -728,7 +1056,10 @@ def test_env_driven_temperature_live_cycle_runner_surfaces_non_wu_rejection_warn
         settlement_feedback_service=TemperatureSettlementFeedbackService(),
     )
     context = SimpleNamespace(
-        env_settings=EnvSettings(polymarket_automation_enabled=True),
+        env_settings=EnvSettings(
+            polymarket_automation_enabled=True,
+            polymarket_temperature_breakout_universe_refresh_seconds=60,
+        ),
     )
 
     runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
@@ -1089,7 +1420,325 @@ def test_env_driven_temperature_live_cycle_runner_runs_breakout_poll_without_top
         new_high_detected=True,
         new_high_at=signal_at,
     )
-    session_service = _FakeMaintenanceSessionService()
+    session_service = _FakeBreakoutExecutionSessionService(submit_entry=True)
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=event, city_profile=city_profile)
+    ]
+
+    runner._run_breakout_cycle(cycle_number=2, started_at=now)
+
+    assert stack.forecast_cycle_builder.calls[0]["official_observation_only"] is True
+    assert len(session_service.calls) == 1
+    assert session_service.calls[0]["apply_top_k_selection"] is False
+    assert len(session_service.calls[0]["cycle_inputs"]) == 1
+    assert session_service.calls[0]["cycle_inputs"][0].allow_buy_yes is False
+    assert session_service.calls[0]["cycle_inputs"][0].breakout_only is True
+    assert session_service.calls[0]["cycle_inputs"][0].breakout_signal_types == ("new_high",)
+    assert session_service.calls[0]["cycle_inputs"][0].skip_inventory_maintenance is True
+    assert runner._breakout_processed_signal_times[f"{event.market_event_id}::new_high"] == signal_at
+    assert runner._last_breakout_poll_at == now
+
+
+def test_env_driven_temperature_live_cycle_runner_logs_new_breakout_observation_once() -> None:
+    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-observation-log")
+    city_profile = _city_profile()
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-log",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_ref=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_temp_ref=Decimal("22"),
+        latest_observed_bucket_c=22,
+        new_high_detected=True,
+        new_high_at=datetime(2026, 4, 4, 15, 34, 0, tzinfo=UTC),
+        hourly_points=[
+            HourlyTemperaturePoint(
+                ts_utc=datetime(2026, 4, 4, 15, 34, 0, tzinfo=UTC),
+                temp_c=Decimal("22"),
+                temp_ref=Decimal("22"),
+                reference_unit="C",
+            )
+        ],
+    )
+    logger = _FakeLogger()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+        logger=logger,
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=city_profile)]
+
+    assert runner._prepare_breakout_session(started_at=now) is not None
+    assert runner._prepare_breakout_session(started_at=now + timedelta(seconds=1)) is not None
+    assert [
+        message for message in logger.messages if message.startswith("breakout 观测更新：")
+    ] == [
+        "breakout 观测更新：London 2026-04-04 最新=22°C 最高=22°C 最新点=2026-04-04T15:34:00+00:00"
+    ]
+
+
+def test_env_driven_temperature_live_cycle_runner_logs_breakout_submission_bucket() -> None:
+    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-log-order")
+    city_profile = _city_profile()
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-log-order",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=datetime(2026, 4, 4, 15, 34, 0, tzinfo=UTC),
+    )
+    logger = _FakeLogger()
+    session_service = _FakeBreakoutExecutionSessionService(submit_entry=True)
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+        logger=logger,
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=city_profile)]
+    prepared = runner._prepare_breakout_session(started_at=now)
+
+    assert prepared is not None
+    assert runner._execute_prepared_breakout_session(
+        prepared_session=prepared,
+        started_at=now,
+    ) is not None
+    assert any(
+        message.startswith("breakout 下单：London 2026-04-04 bucket=21°C")
+        for message in logger.messages
+    )
+
+
+def test_env_driven_temperature_live_cycle_runner_does_not_wait_for_slow_breakout_city() -> None:
+    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
+    fast_event = _maintenance_watch_event(now, "london:evt-breakout-fast")
+    slow_event = _maintenance_watch_event(now, "jakarta:evt-breakout-slow").model_copy(
+        update={
+            "city_key": "jakarta",
+            "display_name": "Jakarta",
+            "timezone": "Asia/Jakarta",
+        }
+    )
+    signal_at = datetime(2026, 4, 4, 15, 34, 0, tzinfo=UTC)
+    observation_by_event_id = {
+        fast_event.market_event_id: OfficialObservationSnapshot(
+            observation_id="obs-breakout-fast",
+            source_name="wunderground.com",
+            status="success",
+            target_date=fast_event.target_date,
+            fetched_at=now,
+            observed_high_c=Decimal("22"),
+            observed_high_bucket_c=22,
+            latest_observed_temp_c=Decimal("22"),
+            latest_observed_bucket_c=22,
+            prior_observed_high_bucket_c=21,
+            new_high_detected=True,
+            new_high_at=signal_at,
+        ),
+        slow_event.market_event_id: OfficialObservationSnapshot(
+            observation_id="obs-breakout-slow",
+            source_name="wunderground.com",
+            status="success",
+            target_date=slow_event.target_date,
+            fetched_at=now,
+            observed_high_c=Decimal("22"),
+            observed_high_bucket_c=22,
+            latest_observed_temp_c=Decimal("22"),
+            latest_observed_bucket_c=22,
+            prior_observed_high_bucket_c=21,
+            new_high_detected=True,
+            new_high_at=signal_at,
+        ),
+    }
+    forecast_cycle_builder = _PartiallyBlockingBreakoutForecastCycleBuilder(
+        observation_by_event_id=observation_by_event_id,
+        blocked_event_id=slow_event.market_event_id,
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=forecast_cycle_builder,
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+        logger=_FakeLogger(),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=fast_event, city_profile=_city_profile()),
+        SimpleNamespace(
+            event=slow_event,
+            city_profile=_city_profile().model_copy(
+                update={
+                    "city_key": "jakarta",
+                    "display_name": "Jakarta",
+                    "timezone": "Asia/Jakarta",
+                }
+            ),
+        ),
+    ]
+
+    prepared_fast_only = runner._prepare_breakout_session(started_at=now)
+
+    assert prepared_fast_only is not None
+    assert [cycle_input.event.market_event_id for cycle_input in prepared_fast_only.cycle_inputs] == [
+        fast_event.market_event_id
+    ]
+    runner._breakout_processed_signal_times[f"{fast_event.market_event_id}::new_high"] = signal_at
+
+    forecast_cycle_builder.release.set()
+    prepared_slow_later = runner._prepare_breakout_session(started_at=now + timedelta(seconds=1))
+
+    assert prepared_slow_later is not None
+    assert [cycle_input.event.market_event_id for cycle_input in prepared_slow_later.cycle_inputs] == [
+        slow_event.market_event_id
+    ]
+
+
+def test_env_driven_temperature_live_cycle_runner_backs_off_failed_breakout_observation_fetches() -> None:
+    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "jakarta:evt-breakout-backoff")
+    city_profile = _city_profile().model_copy(
+        update={
+            "city_key": event.city_key,
+            "display_name": event.display_name,
+            "timezone": event.timezone,
+        }
+    )
+    failed_observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-failed",
+        source_name="wunderground.com",
+        status="failed",
+        target_date=event.target_date,
+        fetched_at=now,
+        metadata={"reason": "wunderground_observation_not_yet_available"},
+    )
+    forecast_cycle_builder = _FakeBreakoutForecastCycleBuilder(
+        observation_by_event_id={event.market_event_id: failed_observation}
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=forecast_cycle_builder,
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+        logger=_FakeLogger(),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=city_profile)]
+
+    assert runner._prepare_breakout_session(started_at=now) is None
+    assert runner._prepare_breakout_session(started_at=now + timedelta(seconds=1)) is None
+    assert runner._prepare_breakout_session(started_at=now + timedelta(seconds=31)) is None
+    assert len(forecast_cycle_builder.calls) == 2
+
+
+def test_env_driven_temperature_live_cycle_runner_only_consumes_breakout_signal_after_submission() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-no-submit")
+    city_profile = _city_profile()
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-no-submit",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=signal_at,
+    )
+    session_service = _FakeBreakoutExecutionSessionService(submit_entry=False)
     stack = SimpleNamespace(
         strategy_config=_strategy_config().model_copy(
             update={
@@ -1119,38 +1768,31 @@ def test_env_driven_temperature_live_cycle_runner_runs_breakout_poll_without_top
     runner._run_breakout_cycle(cycle_number=2, started_at=now)
 
     assert len(session_service.calls) == 1
-    assert session_service.calls[0]["apply_top_k_selection"] is False
-    assert len(session_service.calls[0]["cycle_inputs"]) == 1
-    assert session_service.calls[0]["cycle_inputs"][0].breakout_only is True
-    assert session_service.calls[0]["cycle_inputs"][0].breakout_signal_types == ("new_high",)
-    assert session_service.calls[0]["cycle_inputs"][0].skip_inventory_maintenance is True
-    assert runner._breakout_processed_signal_times[f"{event.market_event_id}::new_high"] == signal_at
+    assert f"{event.market_event_id}::new_high" not in runner._breakout_processed_signal_times
+    assert runner._maintenance_cycle_inputs == []
     assert runner._last_breakout_poll_at == now
 
 
-def test_env_driven_temperature_live_cycle_runner_runs_pullback_breakout_as_separate_signal() -> None:
-    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
-    event = _maintenance_watch_event(now, "london:evt-breakout")
+def test_env_driven_temperature_live_cycle_runner_promotes_submitted_breakout_to_maintenance() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-maintenance")
     city_profile = _city_profile()
-    new_high_at = datetime(2026, 4, 4, 14, 0, 0, tzinfo=UTC)
-    pullback_at = datetime(2026, 4, 4, 15, 30, 0, tzinfo=UTC)
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
     observation = OfficialObservationSnapshot(
-        observation_id="obs-breakout-pullback",
+        observation_id="obs-breakout-maintenance",
         source_name="wunderground.com",
         status="success",
         target_date=event.target_date,
         fetched_at=now,
         observed_high_c=Decimal("22"),
         observed_high_bucket_c=22,
-        latest_observed_temp_c=Decimal("21"),
-        latest_observed_bucket_c=21,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
         prior_observed_high_bucket_c=21,
         new_high_detected=True,
-        new_high_at=new_high_at,
-        first_pullback_seen=True,
-        first_pullback_at=pullback_at,
+        new_high_at=signal_at,
     )
-    session_service = _FakeMaintenanceSessionService()
+    session_service = _FakeBreakoutExecutionSessionService(submit_entry=True)
     stack = SimpleNamespace(
         strategy_config=_strategy_config().model_copy(
             update={
@@ -1176,29 +1818,737 @@ def test_env_driven_temperature_live_cycle_runner_runs_pullback_breakout_as_sepa
     runner._breakout_watch_inputs = [
         SimpleNamespace(event=event, city_profile=city_profile)
     ]
-    runner._breakout_processed_signal_times = {
-        f"{event.market_event_id}::new_high": new_high_at
+
+    runner._run_breakout_cycle(cycle_number=2, started_at=now)
+
+    assert len(session_service.calls) == 1
+    assert runner._breakout_processed_signal_times[f"{event.market_event_id}::new_high"] == signal_at
+    assert len(runner._maintenance_cycle_inputs) == 1
+    assert runner._maintenance_cycle_inputs[0].event.market_event_id == event.market_event_id
+    assert runner._maintenance_cycle_inputs[0].maintenance_only is True
+    assert runner._maintenance_cycle_inputs[0].allow_ordinary_buy_no_entry_during_maintenance is False
+    assert runner._maintenance_cycle_inputs[0].skip_inventory_maintenance is False
+    assert runner._next_cycle_mode == "t1_maintenance"
+    assert runner._last_forecast_cycle_at == now
+    assert runner._maintenance_hour_start == now.astimezone().replace(
+        minute=(now.astimezone().minute // 10) * 10,
+        second=0,
+        microsecond=0,
+    )
+
+
+def test_env_driven_temperature_live_cycle_runner_runs_background_breakout_poll() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-background",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=signal_at,
+    )
+    automation_service = _FakeAutomationServiceWithGlobalBreakoutDiscovery([event])
+    session_service = _FakeBreakoutExecutionSessionService(submit_entry=True)
+    reconciliation_service = _FakeLiveReconciliationService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=reconciliation_service,
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+
+    from pm_path_arb.app import temperature_live_daemon as live_daemon_module
+
+    original_utc_now = live_daemon_module.utc_now
+    live_daemon_module.utc_now = lambda: now
+    try:
+        runner.run_background_breakout_poll()
+    finally:
+        live_daemon_module.utc_now = original_utc_now
+
+    assert automation_service.global_discovery_calls == 1
+    assert len(session_service.calls) == 1
+    assert session_service.calls[0]["cycle_inputs"][0].breakout_only is True
+    assert runner._breakout_processed_signal_times[f"{event.market_event_id}::new_high"] == signal_at
+    assert runner._last_breakout_poll_at == now
+    assert len(reconciliation_service.calls) == 1
+
+
+def test_env_driven_temperature_live_cycle_runner_builds_breakout_observations_concurrently() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    first_event = _maintenance_watch_event(now, "london:evt-breakout-1").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout-1",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    second_event = _maintenance_watch_event(now, "london:evt-breakout-2").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout-2",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    observation_by_event_id = {
+        first_event.market_event_id: OfficialObservationSnapshot(
+            observation_id="obs-breakout-1",
+            source_name="wunderground.com",
+            status="success",
+            target_date=first_event.target_date,
+            fetched_at=now,
+            observed_high_c=Decimal("22"),
+            observed_high_bucket_c=22,
+            latest_observed_temp_c=Decimal("22"),
+            latest_observed_bucket_c=22,
+            prior_observed_high_bucket_c=21,
+            new_high_detected=True,
+            new_high_at=signal_at,
+        ),
+        second_event.market_event_id: OfficialObservationSnapshot(
+            observation_id="obs-breakout-2",
+            source_name="wunderground.com",
+            status="success",
+            target_date=second_event.target_date,
+            fetched_at=now,
+            observed_high_c=Decimal("22"),
+            observed_high_bucket_c=22,
+            latest_observed_temp_c=Decimal("22"),
+            latest_observed_bucket_c=22,
+            prior_observed_high_bucket_c=21,
+            new_high_detected=True,
+            new_high_at=signal_at,
+        ),
     }
+    forecast_cycle_builder = _ConcurrentBreakoutForecastCycleBuilder(
+        observation_by_event_id=observation_by_event_id
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=forecast_cycle_builder,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=first_event, city_profile=_city_profile()),
+        SimpleNamespace(event=second_event, city_profile=_city_profile()),
+    ]
+
+    prepared_session = runner._prepare_breakout_session(started_at=now)
+
+    assert prepared_session is not None
+    assert len(prepared_session.cycle_inputs) == 2
+    assert [cycle_input.event.market_event_id for cycle_input in prepared_session.cycle_inputs] == [
+        first_event.market_event_id,
+        second_event.market_event_id,
+    ]
+    assert forecast_cycle_builder.concurrent_hits >= 1
+
+
+def test_env_driven_temperature_live_cycle_runner_reuses_breakout_watchlist_between_universe_refreshes() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-cached-watchlist").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout-cached-watchlist",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-cached-watchlist",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=signal_at,
+    )
+    automation_service = _FakeAutomationServiceWithGlobalBreakoutDiscovery([event])
+    session_service = _FakeBreakoutExecutionSessionService(submit_entry=True)
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(
+            polymarket_automation_enabled=True,
+            polymarket_temperature_breakout_universe_refresh_seconds=60,
+        ),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=_city_profile())]
+    runner._last_breakout_universe_refresh_at = now - timedelta(seconds=30)
+    runner._last_breakout_poll_at = now - timedelta(seconds=runner.config.breakout_poll_seconds)
+
+    from pm_path_arb.app import temperature_live_daemon as live_daemon_module
+
+    original_utc_now = live_daemon_module.utc_now
+    live_daemon_module.utc_now = lambda: now
+    try:
+        runner.run_background_breakout_poll()
+    finally:
+        live_daemon_module.utc_now = original_utc_now
+
+    assert automation_service.global_discovery_calls == 0
+    assert len(session_service.calls) == 1
+    assert session_service.calls[0]["cycle_inputs"][0].breakout_only is True
+
+
+def test_env_driven_temperature_live_cycle_runner_refreshes_breakout_universe_even_when_poll_not_due() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-refresh-only").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout-refresh-only",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    automation_service = _FakeAutomationServiceWithGlobalBreakoutDiscovery([event])
+    session_service = _FakeMaintenanceSessionService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(observation_by_event_id={}),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(
+            polymarket_automation_enabled=True,
+            polymarket_temperature_breakout_poll_seconds=300,
+        ),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._last_breakout_universe_refresh_at = now - timedelta(seconds=61)
+    runner._last_breakout_poll_at = now - timedelta(seconds=10)
+
+    from pm_path_arb.app import temperature_live_daemon as live_daemon_module
+
+    original_utc_now = live_daemon_module.utc_now
+    live_daemon_module.utc_now = lambda: now
+    try:
+        runner.run_background_breakout_poll()
+    finally:
+        live_daemon_module.utc_now = original_utc_now
+
+    assert automation_service.global_discovery_calls == 1
+    assert [watch.event.market_event_id for watch in runner._breakout_watch_inputs] == [
+        event.market_event_id
+    ]
+    assert session_service.calls == []
+
+
+def test_env_driven_temperature_live_cycle_runner_preserves_breakout_signal_state_when_watchlist_temporarily_empties() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-dedupe").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout-dedupe",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-dedupe",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=signal_at,
+    )
+    automation_service = _FakeAutomationServiceWithLightBreakoutDiscovery([])
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=_city_profile())]
+    runner._breakout_processed_signal_times = {
+        f"{event.market_event_id}::new_high": signal_at
+    }
+
+    runner._refresh_breakout_watch_inputs(started_at=now)
+
+    assert runner._breakout_watch_inputs == []
+    assert runner._breakout_processed_signal_times == {
+        f"{event.market_event_id}::new_high": signal_at
+    }
+
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=_city_profile())]
+
+    prepared_session = runner._prepare_breakout_session(started_at=now)
+
+    assert prepared_session is None
+
+
+def test_env_driven_temperature_live_cycle_runner_does_not_advance_universe_refresh_on_failure() -> None:
+    previous_refresh_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-refresh-failure")
+    automation_service = _FailingBreakoutDiscoveryAutomationService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=_city_profile())]
+    runner._last_breakout_universe_refresh_at = previous_refresh_at
+
+    runner._refresh_breakout_watch_inputs(started_at=now)
+
+    assert automation_service.breakout_discovery_calls == 1
+    assert runner._last_breakout_universe_refresh_at == previous_refresh_at
+    assert [watch.event.market_event_id for watch in runner._breakout_watch_inputs] == [
+        event.market_event_id
+    ]
+
+
+def test_env_driven_temperature_live_cycle_runner_prefers_light_breakout_discovery_when_available() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-light-discovery").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout-light-discovery",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-light-discovery",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=signal_at,
+    )
+    automation_service = _FakeAutomationServiceWithLightBreakoutDiscovery([event])
+    session_service = _FakeMaintenanceSessionService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+
+    from pm_path_arb.app import temperature_live_daemon as live_daemon_module
+
+    original_utc_now = live_daemon_module.utc_now
+    live_daemon_module.utc_now = lambda: now
+    try:
+        runner.run_background_breakout_poll()
+    finally:
+        live_daemon_module.utc_now = original_utc_now
+
+    assert automation_service.breakout_discovery_calls == 1
+    assert automation_service.global_discovery_calls == 0
+    assert len(session_service.calls) == 1
+    assert session_service.calls[0]["cycle_inputs"][0].breakout_only is True
+
+
+def test_env_driven_temperature_live_cycle_runner_skips_background_breakout_during_global_scan() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    automation_service = _FakeAutomationServiceWithGlobalBreakoutDiscovery([event])
+    session_service = _FakeMaintenanceSessionService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(observation_by_event_id={}),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._global_scan_inflight = True
+
+    from pm_path_arb.app import temperature_live_daemon as live_daemon_module
+
+    original_utc_now = live_daemon_module.utc_now
+    live_daemon_module.utc_now = lambda: now
+    try:
+        runner.run_background_breakout_poll()
+    finally:
+        live_daemon_module.utc_now = original_utc_now
+
+    assert automation_service.global_discovery_calls == 0
+    assert session_service.calls == []
+    assert runner._last_breakout_poll_at is None
+
+
+def test_env_driven_temperature_live_cycle_runner_allows_background_breakout_during_global_discovery() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout")
+    city_profile = _city_profile()
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-during-discovery",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=signal_at,
+    )
+    automation_service = _BlockingDiscoveryAutomationService()
+    session_service = _FakeSplitForecastSessionService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=city_profile)]
+    reports: list[TemperatureLiveCycleReport] = []
+
+    def _run_forecast_cycle() -> None:
+        reports.append(runner._run_forecast_cycle(cycle_number=1, started_at=now))
+
+    forecast_thread = threading.Thread(target=_run_forecast_cycle)
+    forecast_thread.start()
+    assert automation_service.entered.wait(timeout=2)
+
+    from pm_path_arb.app import temperature_live_daemon as live_daemon_module
+
+    original_utc_now = live_daemon_module.utc_now
+    live_daemon_module.utc_now = lambda: now
+    try:
+        runner.run_background_breakout_poll()
+    finally:
+        live_daemon_module.utc_now = original_utc_now
+
+    assert len(session_service.calls) == 1
+    assert session_service.calls[0]["cycle_inputs"][0].breakout_only is True
+
+    automation_service.release.set()
+    forecast_thread.join(timeout=2)
+
+    assert len(reports) == 1
+    assert reports[0].discovery_mode == "global_scan"
+
+
+def test_env_driven_temperature_live_cycle_runner_ignores_pullback_only_observations() -> None:
+    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-pullback-ignored")
+    city_profile = _city_profile()
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-pullback-ignored",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("21"),
+        latest_observed_bucket_c=21,
+        prior_observed_high_bucket_c=21,
+        first_pullback_seen=True,
+        first_pullback_at=datetime(2026, 4, 4, 15, 30, 0, tzinfo=UTC),
+    )
+    session_service = _FakeBreakoutExecutionSessionService(submit_entry=True)
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=event, city_profile=city_profile)
+    ]
 
     runner._run_breakout_cycle(cycle_number=3, started_at=now)
 
-    assert len(session_service.calls) == 1
-    assert session_service.calls[0]["cycle_inputs"][0].breakout_signal_types == ("first_pullback",)
-    assert runner._breakout_processed_signal_times[
-        f"{event.market_event_id}::first_pullback"
-    ] == pullback_at
+    assert stack.forecast_cycle_builder.calls[0]["official_observation_only"] is True
+    assert session_service.calls == []
+    assert runner._breakout_processed_signal_times == {}
 
 
-def test_env_driven_temperature_live_cycle_runner_ignores_listed_wu_pullback_before_local_three_pm() -> None:
-    pullback_at = datetime(2026, 4, 4, 13, 59, 0, tzinfo=UTC)
+def test_env_driven_temperature_live_cycle_runner_limits_breakout_orderbook_refresh_to_target_no_buckets() -> None:
+    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
+    event = _multi_bucket_breakout_event(now, "london:evt-breakout-targeted-books")
+    city_profile = _city_profile()
+    new_high_at = datetime(2026, 4, 4, 14, 0, 0, tzinfo=UTC)
     observation = OfficialObservationSnapshot(
-        observation_id="obs-breakout-pullback-before-3pm",
+        observation_id="obs-breakout-targeted-books",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("21"),
+        latest_observed_bucket_c=21,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=new_high_at,
+    )
+    session_service = _FakeMaintenanceSessionService()
+    orderbook_cache = _FakeOrderBookCache(
+        {
+            "token-20-no": (Decimal("0.97"), Decimal("0.98")),
+            "token-21-no": (Decimal("0.95"), Decimal("0.96")),
+            "token-23-no": (Decimal("0.93"), Decimal("0.94")),
+        }
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._orderbook_cache = orderbook_cache
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=city_profile)]
+
+    runner._run_breakout_cycle(cycle_number=4, started_at=now)
+
+    assert orderbook_cache.prefetch_calls == [
+        {
+            "token_ids": ["token-20-no", "token-21-no"],
+            "refresh": True,
+        }
+    ]
+    assert orderbook_cache.get_calls == ["token-20-no", "token-21-no"]
+    cycle_event = session_service.calls[0]["cycle_inputs"][0].event
+    buckets_by_no_token_id = {
+        bucket.no_token_id: bucket
+        for bucket in cycle_event.buckets
+        if bucket.no_token_id is not None
+    }
+    assert buckets_by_no_token_id["token-20-no"].no_best_ask == Decimal("0.98")
+    assert buckets_by_no_token_id["token-21-no"].no_best_ask == Decimal("0.96")
+    assert buckets_by_no_token_id["token-23-no"].no_best_ask == Decimal("0.90")
+    assert buckets_by_no_token_id["token-22-no"].no_best_ask == Decimal("0.90")
+
+
+def test_env_driven_temperature_live_cycle_runner_collect_breakout_signals_ignores_pullback() -> None:
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-signals-ignore-pullback",
         source_name="wunderground.com",
         status="success",
         target_date=date(2026, 4, 4),
-        fetched_at=datetime(2026, 4, 4, 14, 5, 0, tzinfo=UTC),
+        fetched_at=datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC),
+        new_high_detected=True,
+        new_high_at=signal_at,
         first_pullback_seen=True,
-        first_pullback_at=pullback_at,
+        first_pullback_at=datetime(2026, 4, 4, 15, 30, 0, tzinfo=UTC),
     )
 
     signals = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
@@ -1207,54 +2557,11 @@ def test_env_driven_temperature_live_cycle_runner_ignores_listed_wu_pullback_bef
         timezone_name="Europe/London",
     )
 
-    assert "first_pullback" not in signals
+    assert signals == {"new_high": signal_at}
 
 
-def test_env_driven_temperature_live_cycle_runner_uses_shanghai_specific_pullback_gate() -> None:
-    pullback_at = datetime(2026, 4, 4, 6, 30, 0, tzinfo=UTC)
-    observation = OfficialObservationSnapshot(
-        observation_id="obs-breakout-pullback-shanghai",
-        source_name="wunderground.com",
-        status="success",
-        target_date=date(2026, 4, 4),
-        fetched_at=datetime(2026, 4, 4, 6, 35, 0, tzinfo=UTC),
-        first_pullback_seen=True,
-        first_pullback_at=pullback_at,
-    )
-
-    signals = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
-        observation=observation,
-        city_key="shanghai",
-        timezone_name="Asia/Shanghai",
-    )
-
-    assert signals["first_pullback"] == pullback_at
-
-
-def test_env_driven_temperature_live_cycle_runner_keeps_default_pullback_gate_for_unlisted_wu_city() -> None:
-    pullback_at = datetime(2026, 4, 4, 21, 0, 0, tzinfo=UTC)
-    observation = OfficialObservationSnapshot(
-        observation_id="obs-breakout-pullback-unlisted-city",
-        source_name="wunderground.com",
-        status="success",
-        target_date=date(2026, 4, 4),
-        fetched_at=datetime(2026, 4, 4, 21, 5, 0, tzinfo=UTC),
-        first_pullback_seen=True,
-        first_pullback_at=pullback_at,
-    )
-
-    signals = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
-        observation=observation,
-        city_key="phoenix",
-        timezone_name="America/Phoenix",
-    )
-
-    assert signals["first_pullback"] == pullback_at
-
-
-def test_env_driven_temperature_live_cycle_runner_collect_breakout_signals_respects_signal_toggles() -> None:
+def test_env_driven_temperature_live_cycle_runner_collect_breakout_signals_respects_breakout_toggle() -> None:
     signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
-    pullback_at = datetime(2026, 4, 4, 15, 30, 0, tzinfo=UTC)
     observation = OfficialObservationSnapshot(
         observation_id="obs-breakout-toggle",
         source_name="wunderground.com",
@@ -1264,24 +2571,17 @@ def test_env_driven_temperature_live_cycle_runner_collect_breakout_signals_respe
         new_high_detected=True,
         new_high_at=signal_at,
         first_pullback_seen=True,
-        first_pullback_at=pullback_at,
+        first_pullback_at=datetime(2026, 4, 4, 15, 30, 0, tzinfo=UTC),
     )
 
-    breakout_disabled = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
+    signals = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
         observation=observation,
         city_key="london",
         timezone_name="Europe/London",
         breakout_enabled=False,
     )
-    pullback_disabled = EnvDrivenTemperatureLiveCycleRunner._collect_breakout_signals(
-        observation=observation,
-        city_key="london",
-        timezone_name="Europe/London",
-        pullback_enabled=False,
-    )
 
-    assert breakout_disabled == {"first_pullback": pullback_at}
-    assert pullback_disabled == {"new_high": signal_at}
+    assert signals == {}
 
 
 def test_env_driven_temperature_live_cycle_runner_uses_breakout_poll_interval_inside_maintenance() -> None:
@@ -1330,6 +2630,290 @@ def test_env_driven_temperature_live_cycle_runner_uses_breakout_poll_interval_in
     runner._next_cycle_mode = "t1_maintenance"
 
     assert runner.next_wait_seconds(datetime(2026, 4, 4, 15, 4, 0, tzinfo=UTC)) == 60
+
+
+def test_env_driven_temperature_live_cycle_runner_uses_breakout_poll_interval_outside_maintenance() -> None:
+    now = datetime(2026, 4, 4, 15, 4, 0, tzinfo=UTC)
+    same_day_wu = _maintenance_watch_event(now, "london:evt-breakout").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    automation_service = _FakeAutomationServiceWithGlobalBreakoutDiscovery([same_day_wu])
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(
+            polymarket_automation_enabled=True,
+            polymarket_temperature_breakout_poll_seconds=300,
+        ),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=same_day_wu, city_profile=_city_profile())
+    ]
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._last_breakout_universe_refresh_at = now
+    runner._last_breakout_poll_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+
+    assert runner.planned_discovery_mode(now) == "breakout_poll"
+    assert runner.next_wait_seconds(now) == 60
+
+
+def test_env_driven_temperature_live_cycle_runner_can_disable_main_loop_breakout_polling() -> None:
+    now = datetime(2026, 4, 4, 15, 4, 0, tzinfo=UTC)
+    same_day_wu = _maintenance_watch_event(now, "london:evt-breakout-disabled").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout-disabled",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    automation_service = _FakeAutomationServiceWithGlobalBreakoutDiscovery([same_day_wu])
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(
+            polymarket_automation_enabled=True,
+            polymarket_temperature_breakout_poll_seconds=5,
+        ),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=same_day_wu, city_profile=_city_profile())
+    ]
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._last_breakout_universe_refresh_at = now
+    runner._last_breakout_poll_at = datetime(2026, 4, 4, 15, 3, 56, tzinfo=UTC)
+    runner.set_main_loop_breakout_poll_enabled(False)
+
+    assert runner.planned_discovery_mode(now) == "global_scan"
+    assert runner.next_wait_seconds(now) == 360
+
+
+def test_env_driven_temperature_live_cycle_runner_preserves_five_second_breakout_poll_interval() -> None:
+    now = datetime(2026, 4, 4, 15, 4, 0, tzinfo=UTC)
+    same_day_wu = _maintenance_watch_event(now, "london:evt-breakout").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=5,
+                    min_quote_lifetime_seconds=5,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=_FakeAutomationServiceWithGlobalBreakoutDiscovery([same_day_wu]),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(
+            polymarket_automation_enabled=True,
+            polymarket_temperature_breakout_poll_seconds=5,
+            polymarket_temperature_breakout_universe_refresh_seconds=60,
+        ),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=same_day_wu, city_profile=_city_profile())
+    ]
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._last_breakout_universe_refresh_at = now
+    runner._last_breakout_poll_at = datetime(2026, 4, 4, 15, 3, 56, tzinfo=UTC)
+
+    assert runner.config.breakout_poll_seconds == 5
+    assert runner.planned_discovery_mode(now) == "breakout_poll"
+    assert runner.next_wait_seconds(now) == 1
+
+
+def test_env_driven_temperature_live_cycle_runner_uses_universe_refresh_interval_when_breakout_watchlist_empty() -> None:
+    now = datetime(2026, 4, 4, 15, 4, 0, tzinfo=UTC)
+    same_day_wu = _maintenance_watch_event(now, "london:evt-breakout").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=5,
+                    min_quote_lifetime_seconds=5,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=_FakeAutomationServiceWithGlobalBreakoutDiscovery([same_day_wu]),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(
+            polymarket_automation_enabled=True,
+            polymarket_temperature_breakout_poll_seconds=5,
+            polymarket_temperature_breakout_universe_refresh_seconds=60,
+        ),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = []
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._last_breakout_universe_refresh_at = datetime(2026, 4, 4, 15, 3, 35, tzinfo=UTC)
+    runner._last_breakout_poll_at = datetime(2026, 4, 4, 15, 3, 59, tzinfo=UTC)
+
+    assert runner.planned_discovery_mode(now) == "breakout_poll"
+    assert runner.next_wait_seconds(now) == 35
+
+
+def test_env_driven_temperature_live_cycle_runner_uses_configured_universe_refresh_interval() -> None:
+    now = datetime(2026, 4, 4, 15, 4, 0, tzinfo=UTC)
+    same_day_wu = _maintenance_watch_event(now, "london:evt-breakout").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=5,
+                    min_quote_lifetime_seconds=5,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=_FakeAutomationServiceWithGlobalBreakoutDiscovery([same_day_wu]),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(
+            polymarket_automation_enabled=True,
+            polymarket_temperature_breakout_poll_seconds=5,
+            polymarket_temperature_breakout_universe_refresh_seconds=10,
+        ),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = []
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._last_breakout_universe_refresh_at = datetime(2026, 4, 4, 15, 3, 53, tzinfo=UTC)
+    runner._last_breakout_poll_at = datetime(2026, 4, 4, 15, 3, 59, tzinfo=UTC)
+
+    assert runner.config.breakout_universe_refresh_seconds == 10
+    assert runner.planned_discovery_mode(now) == "breakout_poll"
+    assert runner.next_wait_seconds(now) == 3
+
+
+def test_env_driven_temperature_live_cycle_runner_refreshes_breakout_universe_before_polling() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-refresh",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=signal_at,
+    )
+    automation_service = _FakeAutomationServiceWithGlobalBreakoutDiscovery([event])
+    session_service = _FakeMaintenanceSessionService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=automation_service,
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+
+    report = runner._run_breakout_poll_only_cycle(cycle_number=2, started_at=now)
+
+    assert report.discovery_mode == "breakout_poll"
+    assert automation_service.global_discovery_calls == 1
+    assert [watch.event.market_event_id for watch in runner._breakout_watch_inputs] == [
+        event.market_event_id
+    ]
+    assert len(session_service.calls) == 1
+    assert session_service.calls[0]["cycle_inputs"][0].breakout_only is True
 
 
 def test_env_driven_temperature_live_cycle_runner_preserves_watchlist_across_maintenance_cycles() -> None:
@@ -1593,6 +3177,47 @@ def test_env_driven_temperature_live_cycle_runner_runs_global_scan_immediately_a
     assert runner.next_wait_seconds(datetime(2026, 4, 4, 15, 10, 5, tzinfo=UTC)) == 0
 
 
+def test_env_driven_temperature_live_cycle_runner_runs_global_scan_immediately_after_crossing_cycle_boundary_with_breakout_support() -> None:
+    now = datetime(2026, 4, 4, 15, 10, 5, tzinfo=UTC)
+    same_day_wu = _maintenance_watch_event(now, "london:evt-breakout-boundary").model_copy(
+        update={
+            "resolution_source": _maintenance_watch_event(
+                now,
+                "london:evt-breakout-boundary",
+            ).resolution_source.model_copy(update={"source_name": "wunderground.com"})
+        }
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=_FakeAutomationServiceWithGlobalBreakoutDiscovery([same_day_wu]),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._last_forecast_cycle_at = datetime(2026, 4, 4, 15, 0, 0, tzinfo=UTC)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=same_day_wu, city_profile=_city_profile())
+    ]
+    runner._last_breakout_universe_refresh_at = datetime(2026, 4, 4, 15, 4, 0, tzinfo=UTC)
+    runner._last_breakout_poll_at = datetime(2026, 4, 4, 15, 9, 59, tzinfo=UTC)
+
+    assert runner.planned_discovery_mode(now) == "global_scan"
+    assert runner.next_wait_seconds(now) == 0
+
+
 def test_env_driven_temperature_live_cycle_runner_skips_breakout_when_global_scan_is_overdue(
     monkeypatch,
 ) -> None:
@@ -1657,7 +3282,7 @@ def test_env_driven_temperature_live_cycle_runner_skips_breakout_when_global_sca
     assert seen["breakout_called"] is False
 
 
-def test_env_driven_temperature_live_cycle_runner_carries_forward_same_day_anchor_states() -> None:
+def test_env_driven_temperature_live_cycle_runner_carries_forward_same_day_anchor_states(monkeypatch) -> None:
     automation_service = _FakeAutomationServiceWithSameDayAnchor()
     settlement_service = _FakeSettlementService()
     stack = SimpleNamespace(
@@ -1670,6 +3295,8 @@ def test_env_driven_temperature_live_cycle_runner_carries_forward_same_day_ancho
     context = SimpleNamespace(
         env_settings=EnvSettings(polymarket_automation_enabled=True),
     )
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr("pm_path_arb.app.temperature_live_daemon.utc_now", lambda: now)
 
     runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
     runner.run_cycle(1)

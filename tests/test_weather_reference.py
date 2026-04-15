@@ -341,6 +341,94 @@ def test_wunderground_provider_fetches_observation_timeseries_for_same_day_histo
     assert client.urls == [dated_daily_url, api_url]
 
 
+def test_wunderground_provider_reuses_history_api_context_across_observation_fetches() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
+    dated_daily_url = f"{daily_url}/date/2026-04-06"
+    station_api_url = (
+        "https://api.weather.com/v1/location/KLAX%3A9%3AUS/observations/timeseries.json"
+        "?language=en-US&units=e&hours=23&apiKey=test-key"
+    )
+    site_api_url = (
+        "https://api.weather.com/v1/geocode/33.9425/-118.4081/observations.json"
+        "?language=en-US&units=e&apiKey=test-key"
+    )
+    page_html = '"SUN_API_KEY":"test-key"'
+    timeseries_payload = json.dumps(
+        {
+            "observations": [
+                {
+                    "obs_id": "KLAX",
+                    "key": "KLAX",
+                    "valid_time_gmt": 1775497980,
+                    "temp": 75,
+                    "feels_like": 75,
+                    "wx_phrase": "Mostly Cloudy",
+                },
+                {
+                    "obs_id": "KLAX",
+                    "key": "KLAX",
+                    "valid_time_gmt": 1775501580,
+                    "temp": 77,
+                    "feels_like": 77,
+                    "wx_phrase": "Mostly Cloudy",
+                },
+            ]
+        }
+    )
+    site_payload = json.dumps(
+        {
+            "observation": {
+                "key": "KLAX",
+                "valid_time_gmt": 1775501580,
+                "temp": 77,
+                "feels_like": 77,
+                "wx_phrase": "Mostly Cloudy",
+            }
+        }
+    )
+    client = _MappedHttpClient(
+        {
+            dated_daily_url: page_html,
+            daily_url: page_html,
+            station_api_url: timeseries_payload,
+            site_api_url: site_payload,
+        }
+    )
+    provider = WundergroundTemperatureProvider(http_client=client)  # type: ignore[arg-type]
+    city = ResolvedCity(
+        city_key="Los Angeles",
+        requested_name="Los Angeles",
+        display_name="Los Angeles, California, United States",
+        timezone="America/Los_Angeles",
+        latitude=33.9425,
+        longitude=-118.4081,
+        country_code="US",
+        country="United States",
+        admin1="California",
+        reference_unit="F",
+        wunderground_url=daily_url,
+        market_terms=("los angeles",),
+    )
+
+    timeseries_reference = provider.fetch_observation_timeseries(
+        city=city,
+        target_date=date(2026, 4, 6),
+        source_url=daily_url,
+    )
+    site_reference = provider.fetch_site_observation(
+        city=city,
+        target_date=date(2026, 4, 6),
+        source_url=daily_url,
+        latitude=33.9425,
+        longitude=-118.4081,
+        expected_station_code="KLAX",
+    )
+
+    assert timeseries_reference.hourly_source_url == station_api_url
+    assert site_reference.hourly_source_url == site_api_url
+    assert client.urls == [dated_daily_url, station_api_url, site_api_url]
+
+
 def test_wunderground_provider_fetches_historical_observations_for_same_day_history() -> None:
     daily_url = "https://www.wunderground.com/history/daily/kr/incheon/RKSI"
     dated_daily_url = f"{daily_url}/date/2026-04-13"
@@ -629,4 +717,4 @@ def test_wunderground_provider_falls_back_to_hourly_history_when_station_timeser
     assert round(float(reference.high_c), 3) == 22.222
     assert len(reference.hourly_points) == 2
     assert reference.hourly_points[1].local_time.isoformat() == "2026-04-08T12:53:00-04:00"
-    assert client.urls == [dated_daily_url, station_api_url, dated_daily_url, history_api_url]
+    assert client.urls == [dated_daily_url, station_api_url, history_api_url]

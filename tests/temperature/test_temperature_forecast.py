@@ -667,6 +667,59 @@ def test_forecast_pipeline_logs_not_yet_available_official_observation_reason() 
     ]
 
 
+def test_forecast_pipeline_can_suppress_official_observation_warning_logging() -> None:
+    logger = _FakeLogger()
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_FailingObservationService("wunderground_observation_not_yet_available"),
+        official_forecast_service=_NullOfficialForecastService(),
+        logger=logger,
+    )
+
+    service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        require_primary_ensemble=False,
+        log_official_warnings=False,
+    )
+
+    assert logger.messages == []
+
+
+def test_forecast_pipeline_throttles_repeated_official_observation_warnings() -> None:
+    logger = _FakeLogger()
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_FailingObservationService("wunderground_observation_not_yet_available"),
+        official_forecast_service=_NullOfficialForecastService(),
+        logger=logger,
+    )
+
+    service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        built_at=datetime(2026, 4, 1, 0, 0, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+    service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        built_at=datetime(2026, 4, 1, 0, 0, 30, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+    service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        built_at=datetime(2026, 4, 1, 0, 5, 1, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+
+    assert logger.messages == [
+        "官方观测暂不可用，跳过城市：london 2026-04-01，原因：history 返回空数据，官方数据尚未发布",
+        "官方观测暂不可用，跳过城市：london 2026-04-01，原因：history 返回空数据，官方数据尚未发布",
+    ]
+
+
 def test_forecast_pipeline_logs_chinese_official_forecast_mismatch_warning() -> None:
     logger = _FakeLogger()
     service = TemperatureForecastPipelineService(

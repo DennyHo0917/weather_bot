@@ -615,7 +615,7 @@ def test_temperature_inventory_maintenance_latches_required_exit_after_exact_buc
     assert locked_result.execution_intents[0].price == Decimal("0.94")
 
 
-def test_temperature_inventory_maintenance_skips_exit_while_entry_order_is_still_open() -> None:
+def test_temperature_inventory_maintenance_cancels_entry_when_fair_value_disappears() -> None:
     now = datetime.now(UTC)
     event = TemperatureMarketEvent(
         market_event_id="event-no-entry-inflight",
@@ -698,7 +698,103 @@ def test_temperature_inventory_maintenance_skips_exit_while_entry_order_is_still
         configured_order_shares=Decimal("15"),
     )
 
-    assert result.execution_intents == []
+    assert len(result.execution_intents) == 1
+    assert result.execution_intents[0].action is ExecutionIntentAction.CANCEL
+    assert result.execution_intents[0].token_id == "no-token-31"
+    assert result.execution_intents[0].reason == "thesis_broken"
+
+
+def test_temperature_inventory_maintenance_cancels_entry_when_no_book_ask_disappears() -> None:
+    now = datetime.now(UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-no-empty-book",
+        city_key="toronto",
+        display_name="Toronto",
+        timezone="America/Toronto",
+        target_date=date(2026, 4, 4),
+        event_id="evt-no-empty-book",
+        event_slug="evt-no-empty-book",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Toronto",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="CYYZ",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-31",
+                token_id="yes-token-31",
+                yes_token_id="yes-token-31",
+                no_token_id="no-token-31",
+                condition_id="condition-31",
+                raw_label="31C",
+                bucket_label="31C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("31"),
+                upper_bound_c=Decimal("31"),
+                best_bid=Decimal("0.02"),
+                best_ask=Decimal("0.04"),
+                no_best_bid=Decimal("0.93"),
+                no_best_ask=None,
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "order-no-token-31": TemperatureOrder(
+                order_id="order-no-token-31",
+                token_id="no-token-31",
+                side=Side.BUY,
+                status=TemperatureOrderState.RESTING,
+                candidate_id="cand-no-token-31",
+                rationale="buy_no_same_day_new_high_breakout_entry",
+                price=Decimal("0.94"),
+                original_size=Decimal("15"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+    fair_values = [
+        BucketFairValue(
+            pricing_id="pricing-no-token-31",
+            token_id="no-token-31",
+            bucket_probability=Decimal("1"),
+            fair_value=Decimal("1"),
+            entry_price_target=Decimal("0.94"),
+            exit_price_target=Decimal("0.98"),
+            ev_net_entry=Decimal("0.04"),
+            ev_net_exit=Decimal("1"),
+            explanation=PricingExplanation(
+                provider_ids=[],
+                fee_cost=Decimal("0"),
+                fill_penalty=Decimal("0"),
+                stale_penalty=Decimal("0"),
+                formula_version="buy_no_breakout_v1",
+                entry_price_assumption=Decimal("0.94"),
+                exit_price_assumption=Decimal("0.99"),
+            ),
+        )
+    ]
+
+    result = TemperatureInventoryMaintenanceService().review_event(
+        event=event,
+        fair_values=fair_values,
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(buy_no=True),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert len(result.execution_intents) == 1
+    assert result.execution_intents[0].action is ExecutionIntentAction.CANCEL
+    assert result.execution_intents[0].token_id == "no-token-31"
+    assert result.execution_intents[0].reason == "invalid_book"
 
 
 class _FakeRuntime:

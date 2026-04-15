@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import math
+import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -23,6 +26,7 @@ _DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=12, minute=30)
 _DEFAULT_PULLBACK_BREAKOUT_START_LOCAL_TIME = time(hour=13)
 _DEFAULT_WUNDERGROUND_PULLBACK_LOCAL_TIME = time(hour=15)
 _NEW_HIGH_SIGNAL_MAX_AGE_MINUTES = 15
+_WUNDERGROUND_SITE_OBSERVATION_REFRESH_SECONDS = 10
 _WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON = "wunderground_observation_not_yet_available"
 _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT = "historical_json"
 _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY = {
@@ -160,6 +164,7 @@ class TemperatureOfficialObservationService:
         *,
         wunderground_provider: WundergroundTemperatureProvider | None = None,
         http_client: httpx.Client | None = None,
+        cache_path: str | Path | None = None,
     ) -> None:
         self._client = http_client or httpx.Client(
             timeout=20.0,
@@ -168,7 +173,71 @@ class TemperatureOfficialObservationService:
         self._wunderground_provider = wunderground_provider or WundergroundTemperatureProvider(
             http_client=self._client
         )
-        self._wunderground_same_day_cache: dict[tuple[str, str, date, str], list[HourlyTemperaturePoint]] = {}
+        self._cache_path = None if cache_path is None else Path(cache_path)
+        self._cache_lock = threading.RLock()
+        self._wunderground_same_day_cache = self._load_wunderground_same_day_cache()
+        self._wunderground_same_day_site_refresh_at: dict[
+            tuple[str, str, date, str], datetime
+        ] = {}
+
+    def _load_wunderground_same_day_cache(
+        self,
+    ) -> dict[tuple[str, str, date, str], list[HourlyTemperaturePoint]]:
+        from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
+
+        if self._cache_path is None or not self._cache_path.exists():
+            return {}
+        try:
+            payload = json.loads(self._cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        if not isinstance(payload, list):
+            return {}
+
+        cache: dict[tuple[str, str, date, str], list[HourlyTemperaturePoint]] = {}
+        for raw_entry in payload:
+            if not isinstance(raw_entry, dict):
+                continue
+            raw_points = raw_entry.get("hourly_points")
+            if not isinstance(raw_points, list):
+                continue
+            try:
+                cache_key = (
+                    _normalize_city_key_for_mapping(raw_entry["city_key"]),
+                    str(raw_entry["timezone"]),
+                    date.fromisoformat(str(raw_entry["target_date"])),
+                    str(raw_entry.get("station_key") or ""),
+                )
+                points = [
+                    HourlyTemperaturePoint.model_validate(raw_point)
+                    for raw_point in raw_points
+                    if isinstance(raw_point, dict)
+                ]
+            except Exception:
+                continue
+            if not points:
+                continue
+            cache[cache_key] = _merge_same_day_hourly_points(points)
+        return cache
+
+    def _persist_wunderground_same_day_cache(self) -> None:
+        if self._cache_path is None:
+            return
+        with self._cache_lock:
+            payload = []
+            for cache_key, points in sorted(self._wunderground_same_day_cache.items()):
+                city_key, timezone_name, target_date, station_key = cache_key
+                payload.append(
+                    {
+                        "city_key": city_key,
+                        "timezone": timezone_name,
+                        "target_date": target_date.isoformat(),
+                        "station_key": station_key,
+                        "hourly_points": [point.model_dump(mode="json") for point in points],
+                    }
+                )
+        self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self._cache_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     def fetch(
         self,
@@ -370,7 +439,8 @@ class TemperatureOfficialObservationService:
     ) -> tuple[list[HourlyTemperaturePoint], dict[str, object], str | None]:
         timezone = ZoneInfo(request.timezone)
         cache_key = _wunderground_same_day_cache_key(request=request)
-        cached_points = list(self._wunderground_same_day_cache.get(cache_key, ()))
+        with self._cache_lock:
+            cached_points = list(self._wunderground_same_day_cache.get(cache_key, ()))
         history_points = _filter_same_day_hourly_points(
             points=cached_points,
             timezone=timezone,
@@ -422,7 +492,17 @@ class TemperatureOfficialObservationService:
             "fetch_site_observation",
             None,
         )
-        if callable(fetch_site_observation):
+        with self._cache_lock:
+            last_site_refresh_at = self._wunderground_same_day_site_refresh_at.get(cache_key)
+        latest_cached_point_age_seconds = None if last_site_refresh_at is None else max(
+            0.0,
+            (built_at - last_site_refresh_at).total_seconds(),
+        )
+        should_refresh_site_observation = (
+            latest_cached_point_age_seconds is None
+            or latest_cached_point_age_seconds > _WUNDERGROUND_SITE_OBSERVATION_REFRESH_SECONDS
+        )
+        if callable(fetch_site_observation) and should_refresh_site_observation:
             try:
                 resolved_latitude = (
                     request.resolution_source.latitude
@@ -442,6 +522,8 @@ class TemperatureOfficialObservationService:
                     longitude=resolved_longitude,
                     expected_station_code=request.resolution_source.station_id,
                 )
+                with self._cache_lock:
+                    self._wunderground_same_day_site_refresh_at[cache_key] = built_at
             except Exception:
                 site_reference = None
 
@@ -462,7 +544,9 @@ class TemperatureOfficialObservationService:
                 ),
             )
 
-        self._wunderground_same_day_cache[cache_key] = merged_points
+        with self._cache_lock:
+            self._wunderground_same_day_cache[cache_key] = merged_points
+        self._persist_wunderground_same_day_cache()
         return (
             merged_points,
             {
@@ -481,6 +565,7 @@ class TemperatureOfficialObservationService:
                 "site_observation_point_count": (
                     0 if site_reference is None else len(site_reference.hourly_points)
                 ),
+                "site_observation_refresh_age_seconds": latest_cached_point_age_seconds,
                 "source_unit": "F",
             },
             None,

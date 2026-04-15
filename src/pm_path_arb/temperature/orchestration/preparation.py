@@ -34,6 +34,8 @@ class TemperatureForecastCycleBuilder:
         remaining_t1_cycles: int | None = None,
         fee_rate_bps: Decimal = Decimal("0"),
         require_primary_ensemble: bool = True,
+        official_observation_only: bool = False,
+        log_official_warnings: bool = True,
     ) -> TemperaturePaperCycleInput:
         self._validate_city_alignment(event=event, city=city)
         alignment = self._alignment_service.resolve(
@@ -59,6 +61,8 @@ class TemperatureForecastCycleBuilder:
             config=forecast,
             built_at=now,
             require_primary_ensemble=require_primary_ensemble,
+            official_observation_only=official_observation_only,
+            log_official_warnings=log_official_warnings,
         )
         return TemperaturePaperCycleInput(
             event=event,
@@ -79,6 +83,8 @@ class TemperatureForecastCycleBuilder:
         remaining_t1_cycles_by_event: dict[str, int] | None = None,
         fee_rate_bps_by_event: dict[str, Decimal] | None = None,
         require_primary_ensemble: bool = True,
+        official_observation_only: bool = False,
+        log_official_warnings: bool = True,
     ) -> list[TemperaturePaperCycleInput]:
         cycle_inputs: list[TemperaturePaperCycleInput] = []
         for event in events:
@@ -103,6 +109,8 @@ class TemperatureForecastCycleBuilder:
                         else fee_rate_bps_by_event.get(event.market_event_id, Decimal("0"))
                     ),
                     require_primary_ensemble=require_primary_ensemble,
+                    official_observation_only=official_observation_only,
+                    log_official_warnings=log_official_warnings,
                 )
             )
         return cycle_inputs

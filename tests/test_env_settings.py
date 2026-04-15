@@ -34,6 +34,7 @@ def test_env_settings_parse_temperature_runtime_fields() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="London, Shanghai, London",
         polymarket_temperature_local_start_time="7:30",
+        polymarket_temperature_breakout_universe_refresh_seconds=10,
         polymarket_temperature_buy_yes=False,
         polymarket_temperature_buy_no=True,
         polymarket_temperature_breakout_enabled=False,
@@ -51,6 +52,7 @@ def test_env_settings_parse_temperature_runtime_fields() -> None:
 
     assert settings.polymarket_temperature_target_city_names == ["London", "Shanghai"]
     assert settings.polymarket_temperature_local_start_time_value == time(hour=7, minute=30)
+    assert settings.polymarket_temperature_breakout_universe_refresh_seconds == 10
     assert settings.polymarket_temperature_buy_yes is False
     assert settings.polymarket_temperature_buy_no is True
     assert settings.polymarket_temperature_breakout_enabled is False

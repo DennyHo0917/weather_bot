@@ -164,6 +164,17 @@ class _MaintenanceRunner(_IntentRunner):
         )
 
 
+class _BreakoutPollRunner(_IntentRunner):
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        return super().run_cycle(cycle_number).model_copy(
+            update={
+                "discovery_mode": "breakout_poll",
+                "resolved_city_count": 0,
+                "eligible_event_count": 40,
+            }
+        )
+
+
 class _MaintenanceThenGlobalRunner(_IntentRunner):
     def __init__(self) -> None:
         super().__init__()
@@ -184,6 +195,21 @@ class _MaintenanceThenGlobalRunner(_IntentRunner):
                 }
             )
         return report
+
+
+class _BreakoutThenGlobalRunner(_IntentRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self._calls = 0
+
+    def stop_reason(self) -> str | None:
+        return "test_stop" if self._calls >= 2 else None
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        self._calls += 1
+        if self._calls == 1:
+            return _BreakoutPollRunner().run_cycle(cycle_number)
+        return super().run_cycle(cycle_number)
 
 
 class _AlwaysFailRunner(_FakeRunner):
@@ -827,6 +853,26 @@ def test_temperature_paper_daemon_numbers_surface_messages_by_global_scan_only()
     assert len(telegram.calls) == 1
     assert telegram.calls[0][0].startswith("第 1 轮完成：")
     assert any("第 1 轮完成：" in message for message in logger.messages)
+
+
+def test_temperature_paper_daemon_suppresses_breakout_poll_telegram_noise() -> None:
+    logger = _FakeLogger()
+    telegram = _FakeTelegramNotifier()
+    stop_event = _FakeStopEvent()
+    daemon = TemperaturePaperDaemonService(
+        cycle_runner=_BreakoutThenGlobalRunner(),
+        logger=logger,
+        stop_event=stop_event,
+        telegram_notifier=telegram,
+    )
+
+    report = daemon.run(max_cycles=2)
+
+    assert report.stop_reason == "max_cycles_reached"
+    assert len(telegram.calls) == 1
+    assert telegram.calls[0][0].startswith("第 1 轮完成：")
+    assert all("解析城市 0 个，可交易事件 40 个" not in summary for summary, _ in telegram.calls)
+    assert all("解析城市 0 个，可交易事件 40 个" not in message for message in logger.messages)
 
 
 def test_temperature_paper_daemon_suppresses_next_run_log_for_background_maintenance(monkeypatch) -> None:

@@ -1,23 +1,26 @@
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from pm_path_arb.app.bootstrap import BootstrapContext
 from pm_path_arb.app.temperature_live_stack import TemperatureLiveStack, build_temperature_live_stack
-from pm_path_arb.app.temperature_paper_daemon import (
-    TemperaturePaperDaemonService as TemperatureLiveDaemonService,
-)
+from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperDaemonService
 from pm_path_arb.app.temperature_paper_daemon import (
     _FORECAST_CYCLE_INTERVAL_SECONDS,
     _HOURLY_CYCLE_INTERVAL_SECONDS,
+    _is_entry_intent,
+    _was_order_filled,
+    _was_order_submitted,
     _build_catalog_warnings,
     _local_forecast_cycle_start,
     _build_maintenance_cycle_inputs,
@@ -27,6 +30,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
     TemperatureIntentLogRow,
     build_temperature_execution_summary,
     daemon_report_json,
+    _render_bucket_label,
 )
 from pm_path_arb.common.errors import CycleStopRequestedError
 from pm_path_arb.common.time import utc_now
@@ -35,8 +39,8 @@ from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.marketdata.orderbooks import LocalOrderBookCache
 from pm_path_arb.temperature.execution import PaperExecutionLedger
-from pm_path_arb.temperature.forecast.observations import (
-    _official_pullback_breakout_start_local_time,
+from pm_path_arb.temperature.market_semantics import (
+    bucket_invalidated_by_observed_high,
 )
 from pm_path_arb.temperature.models import (
     OfficialObservationSnapshot,
@@ -46,12 +50,16 @@ from pm_path_arb.temperature.models import (
 )
 from pm_path_arb.temperature.orchestration import (
     TemperatureAutomationCityResult,
+    TemperaturePaperAutomationResult,
     TemperaturePaperCycleInput,
 )
 from pm_path_arb.temperature.risk import TemperatureExposureBuilder, TemperatureExposureSnapshot
 
 _USDC_SCALE = Decimal("1000000")
 _TOP_OF_FORECAST_CYCLE_GUARD_SECONDS = 60
+_BREAKOUT_BUILD_MAX_WORKERS = 8
+_BREAKOUT_OBSERVATION_FAILURE_RETRY_SECONDS = 30
+_BREAKOUT_BUILD_HARVEST_BUDGET_SECONDS = 0.05
 
 
 def _resume_requested() -> bool:
@@ -125,6 +133,78 @@ def _as_maintenance_watch_cycle_inputs(
     ]
 
 
+def _as_breakout_maintenance_watch_cycle_inputs(
+    cycle_inputs: list[TemperaturePaperCycleInput],
+) -> list[TemperaturePaperCycleInput]:
+    return [
+        cycle_input.model_copy(
+            deep=True,
+            update={
+                "maintenance_only": True,
+                "allow_ordinary_buy_no_entry_during_maintenance": False,
+                "skip_inventory_maintenance": False,
+            },
+        )
+        for cycle_input in cycle_inputs
+    ]
+
+
+def _merge_maintenance_watch_cycle_inputs(
+    *,
+    existing: list[TemperaturePaperCycleInput],
+    additional: list[TemperaturePaperCycleInput],
+) -> list[TemperaturePaperCycleInput]:
+    merged: dict[tuple[str, str, str], TemperaturePaperCycleInput] = {
+        (
+            cycle_input.event.city_key,
+            cycle_input.event.target_date.isoformat(),
+            cycle_input.event.market_event_id,
+        ): cycle_input.model_copy(deep=True)
+        for cycle_input in existing
+    }
+    for cycle_input in additional:
+        key = (
+            cycle_input.event.city_key,
+            cycle_input.event.target_date.isoformat(),
+            cycle_input.event.market_event_id,
+        )
+        merged.setdefault(key, cycle_input.model_copy(deep=True))
+    return [merged[key] for key in sorted(merged)]
+
+
+def _breakout_output_has_submitted_entry(output) -> bool:
+    execution_result = getattr(output, "execution_result", None)
+    if execution_result is None:
+        return False
+    for intent_result in getattr(execution_result, "intent_results", []) or []:
+        intent = getattr(intent_result, "intent", None)
+        if intent is None or not _is_entry_intent(intent):
+            continue
+        if _was_order_submitted(intent_result) or _was_order_filled(intent_result):
+            return True
+    return False
+
+
+def _successful_breakout_signal_keys(output) -> set[str]:
+    execution_result = getattr(output, "execution_result", None)
+    if execution_result is None:
+        return set()
+    event = getattr(getattr(output, "cycle_input", None), "event", None)
+    market_event_id = None if event is None else getattr(event, "market_event_id", None)
+    if not market_event_id:
+        return set()
+    successful_signal_keys: set[str] = set()
+    for intent_result in getattr(execution_result, "intent_results", []) or []:
+        intent = getattr(intent_result, "intent", None)
+        if intent is None or not _is_entry_intent(intent):
+            continue
+        if not (_was_order_submitted(intent_result) or _was_order_filled(intent_result)):
+            continue
+        if getattr(intent, "reason", None) == "buy_no_same_day_new_high_breakout_entry":
+            successful_signal_keys.add(_breakout_signal_key(market_event_id, "new_high"))
+    return successful_signal_keys
+
+
 def _filter_maintenance_watch_events(
     *,
     events: list[TemperatureMarketEvent],
@@ -179,6 +259,36 @@ def _breakout_signal_key(market_event_id: str, signal_type: str) -> str:
     return f"{market_event_id}::{signal_type}"
 
 
+def _format_breakout_temperature(
+    *,
+    event: TemperatureMarketEvent,
+    value_c: Decimal | None,
+    value_ref: Decimal | None,
+) -> str:
+    if not event.buckets:
+        return "" if value_c is None else str(value_c.normalize())
+    reference_unit = (event.buckets[0].reference_unit or "C").upper()
+    value = value_ref if reference_unit == "F" else value_c
+    if value is None:
+        return ""
+    normalized = value.normalize()
+    rendered = str(int(normalized)) if normalized == normalized.to_integral_value() else format(normalized, "f")
+    return f"{rendered}°{reference_unit}"
+
+
+def _breakout_observation_signature(observation: OfficialObservationSnapshot | None) -> tuple[str, ...] | None:
+    if observation is None or observation.status != "success":
+        return None
+    latest_point = observation.hourly_points[-1] if observation.hourly_points else None
+    return (
+        "" if latest_point is None else latest_point.ts_utc.isoformat(),
+        "" if observation.latest_observed_temp_c is None else str(observation.latest_observed_temp_c),
+        "" if observation.observed_high_c is None else str(observation.observed_high_c),
+        "" if observation.observed_high_bucket_c is None else str(observation.observed_high_bucket_c),
+        "" if observation.new_high_at is None else observation.new_high_at.isoformat(),
+    )
+
+
 class TemperatureLiveDaemonReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -221,7 +331,14 @@ class TemperatureLiveDaemonConfig:
     step_count: int
     auto_redeem: bool
     breakout_poll_seconds: int
+    breakout_universe_refresh_seconds: int
     align_start_to_hour: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedBreakoutSession:
+    cycle_inputs: tuple[TemperaturePaperCycleInput, ...]
+    breakout_signal_times: dict[str, datetime]
 
 
 class EnvDrivenTemperatureLiveCycleRunner:
@@ -242,10 +359,25 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._maintenance_cycle_inputs: list[TemperaturePaperCycleInput] = []
         self._breakout_watch_inputs: list[_PersistedLiveBreakoutWatchInput] = []
         self._last_breakout_poll_at: datetime | None = None
+        self._last_breakout_universe_refresh_at: datetime | None = None
         self._breakout_processed_signal_times: dict[str, datetime] = {}
+        self._breakout_observation_retry_after: dict[str, datetime] = {}
+        self._breakout_observation_signatures: dict[str, tuple[str, ...]] = {}
+        self._breakout_build_executor = ThreadPoolExecutor(
+            max_workers=_BREAKOUT_BUILD_MAX_WORKERS,
+            thread_name_prefix="temperature-breakout-build",
+        )
+        self._breakout_build_futures: dict[str, Future[TemperaturePaperCycleInput | None]] = {}
+        self._breakout_build_watch_inputs: dict[str, _PersistedLiveBreakoutWatchInput] = {}
         self._last_forecast_cycle_at = None
         self._maintenance_hour_start = None
         self._next_cycle_mode = "global_scan"
+        self._state_lock = threading.RLock()
+        self._execution_lock = threading.RLock()
+        self._orderbook_lock = threading.RLock()
+        self._global_scan_inflight = False
+        self._breakout_universe_refresh_inflight = False
+        self._main_loop_breakout_poll_enabled = True
         self._orderbook_cache = (
             None
             if getattr(self._stack, "public_client", None) is None
@@ -273,7 +405,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
             auto_redeem=context.env_settings.polymarket_automation_auto_redeem_enabled,
             breakout_poll_seconds=max(
                 context.env_settings.polymarket_temperature_breakout_poll_seconds,
-                30,
+                1,
+            ),
+            breakout_universe_refresh_seconds=max(
+                context.env_settings.polymarket_temperature_breakout_universe_refresh_seconds,
+                1,
             ),
             align_start_to_hour=not _resume_requested() and not restored_maintenance_state,
         )
@@ -285,17 +421,27 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return run_state_store.load_same_day_no_anchor_states()
 
     def _reset_runtime_state(self) -> None:
-        self._ledger = PaperExecutionLedger()
-        self._exposure = TemperatureExposureSnapshot()
-        self._tracked_events_by_id = {}
-        self._maintenance_cycle_inputs = []
-        self._breakout_watch_inputs = []
-        self._last_breakout_poll_at = None
-        self._breakout_processed_signal_times = {}
-        self._last_forecast_cycle_at = None
-        self._maintenance_hour_start = None
-        self._next_cycle_mode = "global_scan"
-        self._same_day_no_anchor_states = self._load_same_day_no_anchor_states()
+        with self._state_lock:
+            self._ledger = PaperExecutionLedger()
+            self._exposure = TemperatureExposureSnapshot()
+            self._tracked_events_by_id = {}
+            self._maintenance_cycle_inputs = []
+            self._breakout_watch_inputs = []
+            self._last_breakout_poll_at = None
+            self._last_breakout_universe_refresh_at = None
+            self._breakout_processed_signal_times = {}
+            self._breakout_observation_retry_after = {}
+            self._breakout_observation_signatures = {}
+            for future in self._breakout_build_futures.values():
+                future.cancel()
+            self._breakout_build_futures = {}
+            self._breakout_build_watch_inputs = {}
+            self._last_forecast_cycle_at = None
+            self._maintenance_hour_start = None
+            self._next_cycle_mode = "global_scan"
+            self._same_day_no_anchor_states = self._load_same_day_no_anchor_states()
+            self._global_scan_inflight = False
+            self._breakout_universe_refresh_inflight = False
         self._restore_persisted_maintenance_state(utc_now())
 
     def _load_persisted_maintenance_state(self) -> _PersistedLiveMaintenanceState | None:
@@ -324,29 +470,31 @@ class EnvDrivenTemperatureLiveCycleRunner:
             or _is_local_forecast_cycle_boundary(now)
         ):
             return False
-        self._last_forecast_cycle_at = persisted_state.last_forecast_cycle_at
-        self._maintenance_hour_start = maintenance_hour_start
-        self._maintenance_cycle_inputs = _as_maintenance_watch_cycle_inputs(
-            persisted_state.cycle_inputs
-        )
-        self._breakout_watch_inputs = [
-            watch_input.model_copy(deep=True)
-            for watch_input in persisted_state.breakout_watch_inputs
-        ]
-        self._last_breakout_poll_at = persisted_state.last_breakout_poll_at
-        self._breakout_processed_signal_times = dict(
-            persisted_state.breakout_processed_signal_times
-        )
-        self._tracked_events_by_id = {
-            cycle_input.event.market_event_id: cycle_input.event.model_copy(deep=True)
-            for cycle_input in self._maintenance_cycle_inputs
-        }
-        for watch_input in self._breakout_watch_inputs:
-            self._tracked_events_by_id.setdefault(
-                watch_input.event.market_event_id,
-                watch_input.event.model_copy(deep=True),
+        with self._state_lock:
+            self._last_forecast_cycle_at = persisted_state.last_forecast_cycle_at
+            self._maintenance_hour_start = maintenance_hour_start
+            self._maintenance_cycle_inputs = _as_maintenance_watch_cycle_inputs(
+                persisted_state.cycle_inputs
             )
-        self._next_cycle_mode = "t1_maintenance"
+            self._breakout_watch_inputs = [
+                watch_input.model_copy(deep=True)
+                for watch_input in persisted_state.breakout_watch_inputs
+            ]
+            self._last_breakout_poll_at = persisted_state.last_breakout_poll_at
+            self._last_breakout_universe_refresh_at = now
+            self._breakout_processed_signal_times = dict(
+                persisted_state.breakout_processed_signal_times
+            )
+            self._tracked_events_by_id = {
+                cycle_input.event.market_event_id: cycle_input.event.model_copy(deep=True)
+                for cycle_input in self._maintenance_cycle_inputs
+            }
+            for watch_input in self._breakout_watch_inputs:
+                self._tracked_events_by_id.setdefault(
+                    watch_input.event.market_event_id,
+                    watch_input.event.model_copy(deep=True),
+                )
+            self._next_cycle_mode = "t1_maintenance"
         return True
 
     def recover_from_error(self, error: Exception) -> None:
@@ -366,8 +514,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
 
     def next_wait_seconds(self, now=None) -> int:
         reference_time = now or utc_now()
+        if self._should_run_forecast_cycle(reference_time):
+            return 0
         seconds_until_next_hour = _seconds_until_next_forecast_cycle(reference_time)
-        if self._scheduled_discovery_mode(reference_time) != "t1_maintenance":
+        scheduled_mode = self._scheduled_discovery_mode(reference_time)
+        if scheduled_mode == "global_scan":
             if (
                 self._last_forecast_cycle_at is not None
                 and _local_forecast_cycle_start(reference_time)
@@ -375,6 +526,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
             ):
                 return 0
             return seconds_until_next_hour
+        if scheduled_mode == "breakout_poll":
+            breakout_wait_seconds = self._seconds_until_breakout_poll(reference_time)
+            if breakout_wait_seconds is None:
+                return seconds_until_next_hour
+            return min(seconds_until_next_hour, breakout_wait_seconds)
 
         t1_seconds = self._stack.strategy_config.execution.t1_seconds
         if t1_seconds >= seconds_until_next_hour:
@@ -405,8 +561,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
     def run_cycle(self, cycle_number: int) -> TemperatureLiveCycleReport:
         self._raise_if_stopping("cycle bootstrap")
         started_at = utc_now()
-        if self._scheduled_discovery_mode(started_at) == "global_scan":
+        scheduled_mode = self._scheduled_discovery_mode(started_at)
+        if scheduled_mode == "global_scan":
             report = self._run_forecast_cycle(cycle_number=cycle_number, started_at=started_at)
+        elif scheduled_mode == "breakout_poll":
+            report = self._run_breakout_poll_only_cycle(
+                cycle_number=cycle_number,
+                started_at=started_at,
+            )
         else:
             report = self._run_maintenance_cycle(cycle_number=cycle_number, started_at=started_at)
         if (
@@ -415,8 +577,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
             > _local_forecast_cycle_start(self._last_forecast_cycle_at)
         ):
             return report
-        if self._breakout_poll_due(started_at):
+        if scheduled_mode != "breakout_poll" and self._breakout_poll_due(started_at):
+            if not self._main_loop_breakout_poll_enabled:
+                return report
             self._raise_if_stopping("breakout poll")
+            self._refresh_breakout_watch_inputs(started_at=started_at)
             breakout_session_result = self._run_breakout_cycle(
                 cycle_number=cycle_number,
                 started_at=started_at,
@@ -450,106 +615,153 @@ class EnvDrivenTemperatureLiveCycleRunner:
         started_at,
     ) -> TemperatureLiveCycleReport:
         self._log_balance_snapshot()
-        pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
-            ledger=self._ledger,
-            now=started_at,
+        automation_service = self._stack.automation_service
+        session_service = getattr(self._stack, "session_service", None)
+        discovery_result = None
+        prepared_steps = None
+        use_split_global_scan = (
+            session_service is not None
+            and
+            callable(getattr(automation_service, "discover_once", None))
+            and callable(getattr(session_service, "build_forecast_t1_steps", None))
+            and callable(getattr(session_service, "run_timeline", None))
         )
-        self._ledger = pre_reconciliation.ledger
-        pre_cycle_exposure = self._exposure_builder.from_observed_portfolio(
-            observed=pre_reconciliation.observed,
-            previous=self._exposure,
-        )
-        if self._tracked_events_by_id:
-            pre_cycle_exposure = self._exposure_builder.from_ledger(
-                ledger=self._ledger,
-                events=list(self._tracked_events_by_id.values()),
-                previous=pre_cycle_exposure,
+        if use_split_global_scan:
+            discovery_result = automation_service.discover_once(
+                strategy_config=self._stack.strategy_config,
+                now=started_at,
             )
-        self._exposure = pre_cycle_exposure
-        result = self._stack.automation_service.run_once(
-            strategy_config=self._stack.strategy_config,
-            now=started_at,
-            step_count=self._config.step_count,
-            run_id=f"temperature-live-daemon-{cycle_number}",
-            export_replay_dataset=False,
-            initial_ledger=self._ledger,
-            initial_exposure=self._exposure,
-            initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
-        )
+            if discovery_result.eligible_events:
+                prepared_steps = session_service.build_forecast_t1_steps(
+                    strategy_config=self._stack.strategy_config,
+                    events=discovery_result.eligible_events,
+                    cities_by_key=discovery_result.cities_by_key,
+                    now=started_at,
+                    step_count=self._config.step_count,
+                )
+
         reconciliation_healthy = None
         reconciliation_actions: list[str] = []
         reconciliation_mismatch_count = 0
         settlement = None
         current_events = []
-        if result.session_result is not None:
-            self._ledger = result.session_result.batch_result.ledger.model_copy(deep=True)
-            self._exposure = result.session_result.batch_result.exposure.model_copy(deep=True)
-            self._same_day_no_anchor_states = {
-                market_event_id: state.model_copy(deep=True)
-                for market_event_id, state in result.session_result.same_day_no_anchor_states.items()
-            }
-            current_events = [
-                output.cycle_input.event
-                for output in result.session_result.batch_result.outputs
-            ]
-            for event in current_events:
-                self._tracked_events_by_id[event.market_event_id] = event
-            self._apply_official_observation_resolutions(
-                cycle_outputs=result.session_result.batch_result.outputs,
-                now=started_at,
-            )
-            self._maintenance_cycle_inputs = self._build_maintenance_watch_inputs(
-                automation_result=result,
-                started_at=started_at,
-            )
-            self._breakout_watch_inputs = self._build_breakout_watch_inputs(
-                automation_result=result,
-                started_at=started_at,
-            )
-            current_breakout_event_ids = {
-                watch_input.event.market_event_id for watch_input in self._breakout_watch_inputs
-            }
-            self._breakout_processed_signal_times = {
-                signal_key: signal_at
-                for signal_key, signal_at in self._breakout_processed_signal_times.items()
-                if signal_key.rsplit("::", 1)[0] in current_breakout_event_ids
-            }
-            reconciliation = self._stack.live_reconciliation_service.reconcile(
-                ledger=self._ledger,
-                now=started_at,
-            )
-            self._ledger = reconciliation.ledger
-            reconciliation_healthy = reconciliation.reconciliation.snapshot.healthy
-            reconciliation_actions = list(reconciliation.reconciliation.snapshot.actions)
-            reconciliation_mismatch_count = len(
-                reconciliation.reconciliation.snapshot.position_size_mismatches
-            )
-        else:
-            self._maintenance_cycle_inputs = []
-            self._breakout_watch_inputs = []
-            self._breakout_processed_signal_times = {}
-        if self._config.auto_redeem:
-            self._raise_if_stopping("settlement watcher")
-            settlement = self._stack.settlement_service.run_cycle()
-            feedback = self._stack.settlement_feedback_service.apply(
-                ledger=self._ledger,
-                settlement=settlement,
-                now=started_at,
-            )
-            self._ledger = feedback.ledger
-        self._exposure = self._exposure_builder.from_ledger(
-            ledger=self._ledger,
-            events=list(self._tracked_events_by_id.values()),
-            previous=self._exposure,
-        )
-        finished_at = utc_now()
-        self._last_forecast_cycle_at = started_at
-        self._maintenance_hour_start = (
-            _local_forecast_cycle_start(started_at) if self._maintenance_cycle_inputs else None
-        )
-        self._next_cycle_mode = (
-            "t1_maintenance" if self._maintenance_hour_start is not None else "global_scan"
-        )
+        with self._execution_lock:
+            with self._state_lock:
+                self._global_scan_inflight = True
+            try:
+                pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
+                    ledger=self._ledger,
+                    now=started_at,
+                )
+                self._ledger = pre_reconciliation.ledger
+                pre_cycle_exposure = self._exposure_builder.from_observed_portfolio(
+                    observed=pre_reconciliation.observed,
+                    previous=self._exposure,
+                )
+                if self._tracked_events_by_id:
+                    pre_cycle_exposure = self._exposure_builder.from_ledger(
+                        ledger=self._ledger,
+                        events=list(self._tracked_events_by_id.values()),
+                        previous=pre_cycle_exposure,
+                    )
+                self._exposure = pre_cycle_exposure
+                if use_split_global_scan:
+                    session_result = None
+                    if prepared_steps:
+                        session_result = session_service.run_timeline(
+                            strategy_config=self._stack.strategy_config,
+                            steps=prepared_steps,
+                            run_id=f"temperature-live-daemon-{cycle_number}",
+                            export_replay_dataset=False,
+                            initial_ledger=self._ledger,
+                            initial_exposure=self._exposure,
+                            initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
+                        )
+                    result = TemperaturePaperAutomationResult(
+                        city_results=discovery_result.city_results if discovery_result is not None else [],
+                        catalog_snapshots=(
+                            discovery_result.catalog_snapshots if discovery_result is not None else []
+                        ),
+                        eligible_event_count=(
+                            len(discovery_result.eligible_events) if discovery_result is not None else 0
+                        ),
+                        session_result=session_result,
+                    )
+                else:
+                    result = automation_service.run_once(
+                        strategy_config=self._stack.strategy_config,
+                        now=started_at,
+                        step_count=self._config.step_count,
+                        run_id=f"temperature-live-daemon-{cycle_number}",
+                        export_replay_dataset=False,
+                        initial_ledger=self._ledger,
+                        initial_exposure=self._exposure,
+                        initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
+                    )
+                if result.session_result is not None:
+                    self._ledger = result.session_result.batch_result.ledger.model_copy(deep=True)
+                    self._exposure = result.session_result.batch_result.exposure.model_copy(deep=True)
+                    self._same_day_no_anchor_states = {
+                        market_event_id: state.model_copy(deep=True)
+                        for market_event_id, state in result.session_result.same_day_no_anchor_states.items()
+                    }
+                    current_events = [
+                        output.cycle_input.event
+                        for output in result.session_result.batch_result.outputs
+                    ]
+                    for event in current_events:
+                        self._tracked_events_by_id[event.market_event_id] = event
+                    self._apply_official_observation_resolutions(
+                        cycle_outputs=result.session_result.batch_result.outputs,
+                        now=started_at,
+                    )
+                    self._maintenance_cycle_inputs = self._build_maintenance_watch_inputs(
+                        automation_result=result,
+                        started_at=started_at,
+                    )
+                    self._breakout_watch_inputs = self._build_breakout_watch_inputs(
+                        automation_result=result,
+                        started_at=started_at,
+                    )
+                    reconciliation = self._stack.live_reconciliation_service.reconcile(
+                        ledger=self._ledger,
+                        now=started_at,
+                    )
+                    self._ledger = reconciliation.ledger
+                    reconciliation_healthy = reconciliation.reconciliation.snapshot.healthy
+                    reconciliation_actions = list(reconciliation.reconciliation.snapshot.actions)
+                    reconciliation_mismatch_count = len(
+                        reconciliation.reconciliation.snapshot.position_size_mismatches
+                    )
+                else:
+                    self._maintenance_cycle_inputs = []
+                    self._breakout_watch_inputs = []
+                    self._breakout_processed_signal_times = {}
+                if self._config.auto_redeem:
+                    self._raise_if_stopping("settlement watcher")
+                    settlement = self._stack.settlement_service.run_cycle()
+                    feedback = self._stack.settlement_feedback_service.apply(
+                        ledger=self._ledger,
+                        settlement=settlement,
+                        now=started_at,
+                    )
+                    self._ledger = feedback.ledger
+                self._exposure = self._exposure_builder.from_ledger(
+                    ledger=self._ledger,
+                    events=list(self._tracked_events_by_id.values()),
+                    previous=self._exposure,
+                )
+                finished_at = utc_now()
+                self._last_forecast_cycle_at = started_at
+                self._maintenance_hour_start = (
+                    _local_forecast_cycle_start(started_at) if self._maintenance_cycle_inputs else None
+                )
+                self._next_cycle_mode = (
+                    "t1_maintenance" if self._maintenance_hour_start is not None else "global_scan"
+                )
+            finally:
+                with self._state_lock:
+                    self._global_scan_inflight = False
         self._prune_same_day_no_anchor_states(now=finished_at)
         self._persist_same_day_no_anchor_states()
         self._persist_maintenance_state()
@@ -575,80 +787,86 @@ class EnvDrivenTemperatureLiveCycleRunner:
         cycle_number: int,
         started_at,
     ) -> TemperatureLiveCycleReport:
-        if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
-            raise RuntimeError("maintenance cycle requested before forecast cache is available")
-        pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
-            ledger=self._ledger,
-            now=started_at,
-        )
-        self._ledger = pre_reconciliation.ledger
-        self._exposure = self._exposure_builder.from_observed_portfolio(
-            observed=pre_reconciliation.observed,
-            previous=self._exposure,
-        )
-        if self._tracked_events_by_id:
-            self._exposure = self._exposure_builder.from_ledger(
+        with self._execution_lock:
+            if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
+                raise RuntimeError("maintenance cycle requested before forecast cache is available")
+            pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
                 ledger=self._ledger,
-                events=list(self._tracked_events_by_id.values()),
+                now=started_at,
+            )
+            self._ledger = pre_reconciliation.ledger
+            self._exposure = self._exposure_builder.from_observed_portfolio(
+                observed=pre_reconciliation.observed,
                 previous=self._exposure,
             )
+            if self._tracked_events_by_id:
+                self._exposure = self._exposure_builder.from_ledger(
+                    ledger=self._ledger,
+                    events=list(self._tracked_events_by_id.values()),
+                    previous=self._exposure,
+                )
+            maintenance_cycle_inputs = [
+                cycle_input.model_copy(deep=True) for cycle_input in self._maintenance_cycle_inputs
+            ]
+            last_forecast_cycle_at = self._last_forecast_cycle_at
         maintenance_inputs = _build_maintenance_cycle_inputs(
-            self._maintenance_cycle_inputs,
+            maintenance_cycle_inputs,
             catalog_service=self._stack.catalog_service,
             now=started_at,
             t1_seconds=self._stack.strategy_config.execution.t1_seconds,
-            last_forecast_cycle_at=self._last_forecast_cycle_at,
+            last_forecast_cycle_at=last_forecast_cycle_at,
         )
         maintenance_inputs = self._refresh_maintenance_forecasts(
             cycle_inputs=maintenance_inputs,
             now=started_at,
         )
         maintenance_inputs = self._overlay_live_orderbooks(maintenance_inputs)
-        session_result = self._stack.session_service.run_session(
-            strategy_config=self._stack.strategy_config,
-            cycle_inputs=maintenance_inputs,
-            now=started_at,
-            run_id=f"temperature-live-daemon-maintenance-{cycle_number}",
-            export_replay_dataset=False,
-            initial_ledger=self._ledger,
-            initial_exposure=self._exposure,
-            initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
-        )
-        self._ledger = session_result.batch_result.ledger.model_copy(deep=True)
-        self._exposure = session_result.batch_result.exposure.model_copy(deep=True)
-        self._same_day_no_anchor_states = {
-            market_event_id: state.model_copy(deep=True)
-            for market_event_id, state in session_result.same_day_no_anchor_states.items()
-        }
-        for output in session_result.batch_result.outputs:
-            self._tracked_events_by_id[output.cycle_input.event.market_event_id] = output.cycle_input.event
-        self._apply_official_observation_resolutions(
-            cycle_outputs=session_result.batch_result.outputs,
-            now=started_at,
-        )
-        self._maintenance_cycle_inputs = _as_maintenance_watch_cycle_inputs(maintenance_inputs)
-        reconciliation = self._stack.live_reconciliation_service.reconcile(
-            ledger=self._ledger,
-            now=started_at,
-        )
-        self._ledger = reconciliation.ledger
-        reconciliation_healthy = reconciliation.reconciliation.snapshot.healthy
-        reconciliation_actions = list(reconciliation.reconciliation.snapshot.actions)
-        reconciliation_mismatch_count = len(
-            reconciliation.reconciliation.snapshot.position_size_mismatches
-        )
-        finished_at = utc_now()
-        if not self._maintenance_cycle_inputs:
-            self._maintenance_hour_start = None
-            self._next_cycle_mode = "global_scan"
-        elif self._maintenance_hour_start is None:
-            self._maintenance_hour_start = _local_forecast_cycle_start(started_at)
-            self._next_cycle_mode = "t1_maintenance"
-        elif _local_forecast_cycle_start(finished_at) > self._maintenance_hour_start:
-            self._maintenance_hour_start = None
-            self._next_cycle_mode = "global_scan"
-        else:
-            self._next_cycle_mode = "t1_maintenance"
+        with self._execution_lock:
+            session_result = self._stack.session_service.run_session(
+                strategy_config=self._stack.strategy_config,
+                cycle_inputs=maintenance_inputs,
+                now=started_at,
+                run_id=f"temperature-live-daemon-maintenance-{cycle_number}",
+                export_replay_dataset=False,
+                initial_ledger=self._ledger,
+                initial_exposure=self._exposure,
+                initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
+            )
+            self._ledger = session_result.batch_result.ledger.model_copy(deep=True)
+            self._exposure = session_result.batch_result.exposure.model_copy(deep=True)
+            self._same_day_no_anchor_states = {
+                market_event_id: state.model_copy(deep=True)
+                for market_event_id, state in session_result.same_day_no_anchor_states.items()
+            }
+            for output in session_result.batch_result.outputs:
+                self._tracked_events_by_id[output.cycle_input.event.market_event_id] = output.cycle_input.event
+            self._apply_official_observation_resolutions(
+                cycle_outputs=session_result.batch_result.outputs,
+                now=started_at,
+            )
+            self._maintenance_cycle_inputs = _as_maintenance_watch_cycle_inputs(maintenance_inputs)
+            reconciliation = self._stack.live_reconciliation_service.reconcile(
+                ledger=self._ledger,
+                now=started_at,
+            )
+            self._ledger = reconciliation.ledger
+            reconciliation_healthy = reconciliation.reconciliation.snapshot.healthy
+            reconciliation_actions = list(reconciliation.reconciliation.snapshot.actions)
+            reconciliation_mismatch_count = len(
+                reconciliation.reconciliation.snapshot.position_size_mismatches
+            )
+            finished_at = utc_now()
+            if not self._maintenance_cycle_inputs:
+                self._maintenance_hour_start = None
+                self._next_cycle_mode = "global_scan"
+            elif self._maintenance_hour_start is None:
+                self._maintenance_hour_start = _local_forecast_cycle_start(started_at)
+                self._next_cycle_mode = "t1_maintenance"
+            elif _local_forecast_cycle_start(finished_at) > self._maintenance_hour_start:
+                self._maintenance_hour_start = None
+                self._next_cycle_mode = "global_scan"
+            else:
+                self._next_cycle_mode = "t1_maintenance"
         self._prune_same_day_no_anchor_states(now=finished_at)
         self._persist_same_day_no_anchor_states()
         self._persist_maintenance_state()
@@ -660,6 +878,69 @@ class EnvDrivenTemperatureLiveCycleRunner:
             discovery_mode="t1_maintenance",
             city_results=[],
             eligible_event_count=len(maintenance_inputs),
+            rejected_event_count=0,
+            catalog_warnings=[],
+            reconciliation_healthy=reconciliation_healthy,
+            reconciliation_actions=reconciliation_actions,
+            reconciliation_mismatch_count=reconciliation_mismatch_count,
+            settlement=None,
+        )
+
+    def _run_breakout_poll_only_cycle(
+        self,
+        *,
+        cycle_number: int,
+        started_at: datetime,
+    ) -> TemperatureLiveCycleReport:
+        with self._execution_lock:
+            pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
+                ledger=self._ledger,
+                now=started_at,
+            )
+            self._ledger = pre_reconciliation.ledger
+            self._exposure = self._exposure_builder.from_observed_portfolio(
+                observed=pre_reconciliation.observed,
+                previous=self._exposure,
+            )
+            if self._tracked_events_by_id:
+                self._exposure = self._exposure_builder.from_ledger(
+                    ledger=self._ledger,
+                    events=list(self._tracked_events_by_id.values()),
+                    previous=self._exposure,
+                )
+
+        self._refresh_breakout_watch_inputs(started_at=started_at)
+        session_result = None
+        if self._breakout_poll_due(started_at):
+            self._raise_if_stopping("breakout poll")
+            session_result = self._run_breakout_cycle(
+                cycle_number=cycle_number,
+                started_at=started_at,
+            )
+
+        with self._execution_lock:
+            reconciliation = self._stack.live_reconciliation_service.reconcile(
+                ledger=self._ledger,
+                now=started_at,
+            )
+            self._ledger = reconciliation.ledger
+            reconciliation_healthy = reconciliation.reconciliation.snapshot.healthy
+            reconciliation_actions = list(reconciliation.reconciliation.snapshot.actions)
+            reconciliation_mismatch_count = len(
+                reconciliation.reconciliation.snapshot.position_size_mismatches
+            )
+            finished_at = utc_now()
+        self._prune_same_day_no_anchor_states(now=finished_at)
+        self._persist_same_day_no_anchor_states()
+        self._persist_maintenance_state()
+        return self._build_cycle_report(
+            cycle_number=cycle_number,
+            started_at=started_at,
+            finished_at=finished_at,
+            session_result=session_result,
+            discovery_mode="breakout_poll",
+            city_results=[],
+            eligible_event_count=len(self._breakout_watch_inputs),
             rejected_event_count=0,
             catalog_warnings=[],
             reconciliation_healthy=reconciliation_healthy,
@@ -792,10 +1073,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         started_at: datetime,
     ) -> list[_PersistedLiveBreakoutWatchInput]:
         strategy_config = self._stack.strategy_config
-        if not strategy_config.execution.buy_no or (
-            not strategy_config.execution.breakout_enabled
-            and not strategy_config.execution.pullback_enabled
-        ):
+        if not strategy_config.execution.buy_no or not strategy_config.execution.breakout_enabled:
             return []
         cities_by_key = {
             city_result.city_profile.city_key: city_result.city_profile
@@ -874,10 +1152,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return _as_maintenance_watch_cycle_inputs(cycle_inputs)
 
     def _should_run_forecast_cycle(self, now) -> bool:
-        return self._scheduled_discovery_mode(now) == "global_scan"
+        if self._last_forecast_cycle_at is None:
+            return True
+        return _local_forecast_cycle_start(now) > _local_forecast_cycle_start(
+            self._last_forecast_cycle_at
+        )
 
     def _scheduled_discovery_mode(self, now) -> str:
-        if _is_local_forecast_cycle_boundary(now):
+        if self._should_run_forecast_cycle(now):
             return "global_scan"
         if (
             self._next_cycle_mode == "t1_maintenance"
@@ -892,7 +1174,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
         ):
             self._maintenance_hour_start = None
             self._next_cycle_mode = "global_scan"
+        if self._main_loop_breakout_poll_enabled and self._breakout_universe_refresh_supported():
+            return "breakout_poll"
         return "global_scan"
+
+    def set_main_loop_breakout_poll_enabled(self, enabled: bool) -> None:
+        with self._state_lock:
+            self._main_loop_breakout_poll_enabled = bool(enabled)
 
     def _overlay_live_orderbooks(
         self,
@@ -900,45 +1188,111 @@ class EnvDrivenTemperatureLiveCycleRunner:
     ) -> list[TemperaturePaperCycleInput]:
         if self._orderbook_cache is None or not cycle_inputs:
             return cycle_inputs
+        with self._orderbook_lock:
+            token_ids: list[str] = []
+            for cycle_input in cycle_inputs:
+                for bucket in cycle_input.event.buckets:
+                    token_ids.append(bucket.primary_yes_token_id)
+                    if bucket.no_token_id is not None:
+                        token_ids.append(bucket.no_token_id)
+            try:
+                self._orderbook_cache.prefetch(token_ids, refresh=True)
+            except Exception:
+                return cycle_inputs
+            refreshed_inputs: list[TemperaturePaperCycleInput] = []
+            for cycle_input in cycle_inputs:
+                refreshed_buckets = []
+                for bucket in cycle_input.event.buckets:
+                    updates = {}
+                    try:
+                        yes_book = self._orderbook_cache.get(bucket.primary_yes_token_id)
+                        updates["best_bid"] = yes_book.best_bid
+                        updates["best_ask"] = yes_book.best_ask
+                    except Exception:
+                        pass
+                    if bucket.no_token_id is not None:
+                        try:
+                            no_book = self._orderbook_cache.get(bucket.no_token_id)
+                            updates["no_best_bid"] = no_book.best_bid
+                            updates["no_best_ask"] = no_book.best_ask
+                        except Exception:
+                            pass
+                    refreshed_buckets.append(
+                        bucket if not updates else bucket.model_copy(update=updates)
+                    )
+                refreshed_inputs.append(
+                    cycle_input.model_copy(
+                        update={
+                            "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
+                        }
+                    )
+                )
+            return refreshed_inputs
+
+    @staticmethod
+    def _breakout_target_no_token_ids(
+        cycle_input: TemperaturePaperCycleInput,
+    ) -> tuple[str, ...]:
+        observation = cycle_input.forecast_snapshot.official_observation
+        if observation is None or observation.status != "success":
+            return ()
         token_ids: list[str] = []
-        for cycle_input in cycle_inputs:
-            for bucket in cycle_input.event.buckets:
-                token_ids.append(bucket.primary_yes_token_id)
-                if bucket.no_token_id is not None:
-                    token_ids.append(bucket.no_token_id)
-        try:
-            self._orderbook_cache.prefetch(token_ids, refresh=True)
-        except Exception:
+        for bucket in cycle_input.event.buckets:
+            no_token_id = bucket.no_token_id
+            if no_token_id is None or no_token_id in token_ids:
+                continue
+            if bucket_invalidated_by_observed_high(bucket, observation):
+                token_ids.append(no_token_id)
+        return tuple(token_ids)
+
+    def _overlay_live_breakout_orderbooks(
+        self,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+    ) -> list[TemperaturePaperCycleInput]:
+        if self._orderbook_cache is None or not cycle_inputs:
             return cycle_inputs
-        refreshed_inputs: list[TemperaturePaperCycleInput] = []
+        target_tokens_by_event_id: dict[str, set[str]] = {}
+        target_token_ids: list[str] = []
         for cycle_input in cycle_inputs:
-            refreshed_buckets = []
-            for bucket in cycle_input.event.buckets:
-                updates = {}
-                try:
-                    yes_book = self._orderbook_cache.get(bucket.primary_yes_token_id)
-                    updates["best_bid"] = yes_book.best_bid
-                    updates["best_ask"] = yes_book.best_ask
-                except Exception:
-                    pass
-                if bucket.no_token_id is not None:
+            target_no_token_ids = self._breakout_target_no_token_ids(cycle_input)
+            if not target_no_token_ids:
+                return self._overlay_live_orderbooks(cycle_inputs)
+            target_tokens_by_event_id[cycle_input.event.market_event_id] = set(target_no_token_ids)
+            target_token_ids.extend(target_no_token_ids)
+        with self._orderbook_lock:
+            try:
+                self._orderbook_cache.prefetch(target_token_ids, refresh=True)
+            except Exception:
+                return cycle_inputs
+            refreshed_inputs: list[TemperaturePaperCycleInput] = []
+            for cycle_input in cycle_inputs:
+                target_no_tokens = target_tokens_by_event_id.get(cycle_input.event.market_event_id)
+                if not target_no_tokens:
+                    refreshed_inputs.append(cycle_input)
+                    continue
+                refreshed_buckets = []
+                for bucket in cycle_input.event.buckets:
+                    if bucket.no_token_id not in target_no_tokens:
+                        refreshed_buckets.append(bucket)
+                        continue
+                    updates = {}
                     try:
                         no_book = self._orderbook_cache.get(bucket.no_token_id)
                         updates["no_best_bid"] = no_book.best_bid
                         updates["no_best_ask"] = no_book.best_ask
                     except Exception:
                         pass
-                refreshed_buckets.append(
-                    bucket if not updates else bucket.model_copy(update=updates)
+                    refreshed_buckets.append(
+                        bucket if not updates else bucket.model_copy(update=updates)
+                    )
+                refreshed_inputs.append(
+                    cycle_input.model_copy(
+                        update={
+                            "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
+                        }
+                    )
                 )
-            refreshed_inputs.append(
-                cycle_input.model_copy(
-                    update={
-                        "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
-                    }
-                )
-            )
-        return refreshed_inputs
+            return refreshed_inputs
 
     @staticmethod
     def _is_same_day_wunderground_breakout_event(
@@ -952,67 +1306,317 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return event.target_date == local_today
 
     def _seconds_until_breakout_poll(self, reference_time: datetime) -> int | None:
-        if not self._breakout_watch_inputs:
-            return None
-        if self._last_breakout_poll_at is None:
-            return 0
-        elapsed_seconds = int((reference_time - self._last_breakout_poll_at).total_seconds())
-        return max(self._config.breakout_poll_seconds - max(elapsed_seconds, 0), 0)
+        with self._state_lock:
+            if not self._breakout_watch_inputs:
+                if not self._breakout_universe_refresh_supported():
+                    return None
+                if self._last_breakout_universe_refresh_at is None:
+                    return 0
+                elapsed_seconds = int(
+                    (reference_time - self._last_breakout_universe_refresh_at).total_seconds()
+                )
+                return max(
+                    self._config.breakout_universe_refresh_seconds - max(elapsed_seconds, 0),
+                    0,
+                )
+            if self._last_breakout_poll_at is None:
+                return 0
+            elapsed_seconds = int((reference_time - self._last_breakout_poll_at).total_seconds())
+            return max(self._config.breakout_poll_seconds - max(elapsed_seconds, 0), 0)
 
     def _breakout_poll_due(self, reference_time: datetime) -> bool:
         breakout_wait_seconds = self._seconds_until_breakout_poll(reference_time)
         return breakout_wait_seconds is not None and breakout_wait_seconds <= 0
 
-    def _run_breakout_cycle(
+    def _breakout_universe_refresh_supported(self) -> bool:
+        execution = self._stack.strategy_config.execution
+        if not execution.buy_no or not execution.breakout_enabled:
+            return False
+        automation_service = getattr(self._stack, "automation_service", None)
+        global_discovery = getattr(automation_service, "_run_global_discovery", None)
+        return callable(global_discovery)
+
+    def _breakout_universe_refresh_due(self, reference_time: datetime) -> bool:
+        if not self._breakout_universe_refresh_supported():
+            return False
+        with self._state_lock:
+            if self._breakout_universe_refresh_inflight:
+                return False
+            if self._last_breakout_universe_refresh_at is None:
+                return True
+            elapsed_seconds = int(
+                (reference_time - self._last_breakout_universe_refresh_at).total_seconds()
+            )
+            return elapsed_seconds >= self._config.breakout_universe_refresh_seconds
+
+    def _refresh_breakout_watch_inputs(self, *, started_at: datetime) -> None:
+        if not self._breakout_universe_refresh_supported():
+            return
+        with self._state_lock:
+            if self._breakout_universe_refresh_inflight:
+                return
+            if self._last_breakout_universe_refresh_at is not None:
+                elapsed_seconds = int(
+                    (started_at - self._last_breakout_universe_refresh_at).total_seconds()
+                )
+                if elapsed_seconds < self._config.breakout_universe_refresh_seconds:
+                    return
+            self._breakout_universe_refresh_inflight = True
+        try:
+            automation_service = getattr(self._stack, "automation_service", None)
+            breakout_discovery = getattr(automation_service, "discover_breakout_universe", None)
+            if callable(breakout_discovery):
+                discovery = breakout_discovery(
+                    strategy_config=self._stack.strategy_config,
+                    now=started_at,
+                )
+                refreshed_watch_inputs = self._build_breakout_watch_inputs(
+                    automation_result=SimpleNamespace(
+                        city_results=discovery.city_results,
+                        catalog_snapshots=discovery.catalog_snapshots,
+                    ),
+                    started_at=started_at,
+                )
+            else:
+                global_discovery = getattr(automation_service, "_run_global_discovery", None)
+                if not callable(global_discovery):
+                    return
+                city_results, _, snapshots, _ = global_discovery()
+                refreshed_watch_inputs = self._build_breakout_watch_inputs(
+                    automation_result=SimpleNamespace(
+                        city_results=city_results,
+                        catalog_snapshots=snapshots,
+                    ),
+                    started_at=started_at,
+                )
+            with self._state_lock:
+                self._breakout_watch_inputs = refreshed_watch_inputs
+                self._last_breakout_universe_refresh_at = started_at
+        except Exception:
+            return
+        finally:
+            with self._state_lock:
+                self._breakout_universe_refresh_inflight = False
+
+    @staticmethod
+    def _copy_breakout_watch_input(watch_input) -> _PersistedLiveBreakoutWatchInput:
+        if hasattr(watch_input, "model_copy"):
+            return watch_input.model_copy(deep=True)
+        event = watch_input.event
+        city_profile = watch_input.city_profile
+        return _PersistedLiveBreakoutWatchInput(
+            event=event.model_copy(deep=True) if hasattr(event, "model_copy") else event,
+            city_profile=(
+                city_profile.model_copy(deep=True)
+                if hasattr(city_profile, "model_copy")
+                else city_profile
+            ),
+        )
+
+    def _build_breakout_cycle_input(
         self,
         *,
-        cycle_number: int,
+        watch_input: _PersistedLiveBreakoutWatchInput,
         started_at: datetime,
-    ):
-        del cycle_number
-        if not self._breakout_watch_inputs:
-            self._last_breakout_poll_at = started_at
-            self._persist_maintenance_state()
-            return None
+        logger,
+    ) -> TemperaturePaperCycleInput | None:
         forecast_cycle_builder = getattr(self._stack, "forecast_cycle_builder", None)
-        session_service = getattr(self._stack, "session_service", None)
+        if forecast_cycle_builder is None:
+            return None
+        try:
+            return forecast_cycle_builder.build_cycle_input(
+                event=watch_input.event,
+                city=watch_input.city_profile,
+                forecast=self._stack.strategy_config.forecast,
+                now=started_at,
+                require_primary_ensemble=False,
+                official_observation_only=True,
+                log_official_warnings=False,
+            )
+        except Exception as exc:
+            if logger is not None:
+                logger.warning(
+                    "breakout 历史轮询构建失败，跳过城市：%s %s，原因：%s",
+                    watch_input.event.city_key,
+                    watch_input.event.target_date.isoformat(),
+                    exc,
+                )
+            return None
+
+    def _log_breakout_observation_update(
+        self,
+        *,
+        cycle_input: TemperaturePaperCycleInput,
+        observation: OfficialObservationSnapshot,
+    ) -> None:
         logger = getattr(self._context, "logger", None)
-        if forecast_cycle_builder is None or session_service is None:
-            self._last_breakout_poll_at = started_at
-            self._persist_maintenance_state()
+        if logger is None:
+            return
+        latest_point = observation.hourly_points[-1] if observation.hourly_points else None
+        logger.info(
+            "breakout 观测更新：%s %s 最新=%s 最高=%s 最新点=%s",
+            cycle_input.event.display_name,
+            cycle_input.event.target_date.isoformat(),
+            _format_breakout_temperature(
+                event=cycle_input.event,
+                value_c=observation.latest_observed_temp_c,
+                value_ref=observation.latest_observed_temp_ref,
+            ) or "未知",
+            _format_breakout_temperature(
+                event=cycle_input.event,
+                value_c=observation.observed_high_c,
+                value_ref=observation.observed_high_ref,
+            ) or "未知",
+            "未知" if latest_point is None else latest_point.ts_utc.isoformat(),
+        )
+
+    @staticmethod
+    def _breakout_bucket_label_for_token(
+        *,
+        event: TemperatureMarketEvent,
+        token_id: str,
+    ) -> str:
+        for bucket in event.buckets:
+            if token_id == bucket.no_token_id:
+                no_bucket = bucket.as_no_bucket()
+                return _render_bucket_label(no_bucket or bucket)
+            if token_id in {bucket.token_id, bucket.primary_yes_token_id}:
+                return _render_bucket_label(bucket)
+        return token_id
+
+    def _log_breakout_submissions(self, *, session_result) -> None:
+        logger = getattr(self._context, "logger", None)
+        if logger is None or session_result is None:
+            return
+        for output in getattr(session_result.batch_result, "outputs", []) or []:
+            execution_result = getattr(output, "execution_result", None)
+            if execution_result is None:
+                continue
+            for intent_result in getattr(execution_result, "intent_results", []) or []:
+                intent = getattr(intent_result, "intent", None)
+                if intent is None or not _is_entry_intent(intent):
+                    continue
+                if not (_was_order_submitted(intent_result) or _was_order_filled(intent_result)):
+                    continue
+                logger.info(
+                    "breakout 下单：%s %s bucket=%s price=%s shares=%s",
+                    output.cycle_input.event.display_name,
+                    output.cycle_input.event.target_date.isoformat(),
+                    self._breakout_bucket_label_for_token(
+                        event=output.cycle_input.event,
+                        token_id=intent.token_id,
+                    ),
+                    intent.price,
+                    intent.size,
+                )
+
+    def _prepare_breakout_session(
+        self,
+        *,
+        started_at: datetime,
+    ) -> _PreparedBreakoutSession | None:
+        with self._state_lock:
+            watch_inputs = [
+                self._copy_breakout_watch_input(watch_input)
+                for watch_input in self._breakout_watch_inputs
+                if (
+                    self._breakout_observation_retry_after.get(watch_input.event.market_event_id)
+                    is None
+                    or self._breakout_observation_retry_after[watch_input.event.market_event_id]
+                    <= started_at
+                )
+            ]
+            processed_signal_times = dict(self._breakout_processed_signal_times)
+            logged_observation_signatures = dict(self._breakout_observation_signatures)
+        if not watch_inputs:
+            return None
+        logger = getattr(self._context, "logger", None)
+        if getattr(self._stack, "forecast_cycle_builder", None) is None:
+            return None
+        active_event_ids = {watch_input.event.market_event_id for watch_input in watch_inputs}
+        with self._state_lock:
+            stale_event_ids = set(self._breakout_build_futures).difference(active_event_ids)
+            for market_event_id in stale_event_ids:
+                future = self._breakout_build_futures.pop(market_event_id)
+                future.cancel()
+                self._breakout_build_watch_inputs.pop(market_event_id, None)
+            for watch_input in watch_inputs:
+                market_event_id = watch_input.event.market_event_id
+                if market_event_id in self._breakout_build_futures:
+                    continue
+                self._breakout_build_watch_inputs[market_event_id] = watch_input
+                self._breakout_build_futures[market_event_id] = self._breakout_build_executor.submit(
+                    self._build_breakout_cycle_input,
+                    watch_input=watch_input,
+                    started_at=started_at,
+                    logger=logger,
+                )
+            pending_futures = tuple(self._breakout_build_futures.values())
+        if pending_futures:
+            wait(pending_futures, timeout=_BREAKOUT_BUILD_HARVEST_BUDGET_SECONDS)
+
+        completed_by_event_id: dict[str, tuple[_PersistedLiveBreakoutWatchInput, TemperaturePaperCycleInput | None]] = {}
+        with self._state_lock:
+            completed_event_ids = [
+                market_event_id
+                for market_event_id, future in self._breakout_build_futures.items()
+                if future.done()
+            ]
+            for market_event_id in completed_event_ids:
+                future = self._breakout_build_futures.pop(market_event_id)
+                watch_input = self._breakout_build_watch_inputs.pop(market_event_id, None)
+                if watch_input is None:
+                    continue
+                try:
+                    cycle_input = future.result()
+                except Exception:
+                    cycle_input = None
+                completed_by_event_id[market_event_id] = (watch_input, cycle_input)
+        if not completed_by_event_id:
             return None
 
         breakout_signal_times: dict[str, datetime] = {}
         breakout_cycle_inputs: list[TemperaturePaperCycleInput] = []
-        for watch_input in self._breakout_watch_inputs:
-            try:
-                cycle_input = forecast_cycle_builder.build_cycle_input(
-                    event=watch_input.event,
-                    city=watch_input.city_profile,
-                    forecast=self._stack.strategy_config.forecast,
-                    now=started_at,
-                    require_primary_ensemble=False,
-                )
-            except Exception as exc:
-                if logger is not None:
-                    logger.warning(
-                        "breakout 历史轮询构建失败，跳过城市：%s %s，原因：%s",
-                        watch_input.event.city_key,
-                        watch_input.event.target_date.isoformat(),
-                        exc,
-                    )
+        for watch_input in watch_inputs:
+            completed = completed_by_event_id.get(watch_input.event.market_event_id)
+            if completed is None:
+                continue
+            completed_watch_input, cycle_input = completed
+            if cycle_input is None:
                 continue
             observation = cycle_input.forecast_snapshot.official_observation
+            observation_signature = _breakout_observation_signature(observation)
+            if observation is None or observation.status != "success":
+                with self._state_lock:
+                    self._breakout_observation_retry_after[completed_watch_input.event.market_event_id] = (
+                        started_at + timedelta(seconds=_BREAKOUT_OBSERVATION_FAILURE_RETRY_SECONDS)
+                    )
+                continue
+            with self._state_lock:
+                self._breakout_observation_retry_after.pop(completed_watch_input.event.market_event_id, None)
+            if (
+                observation_signature is not None
+                and logged_observation_signatures.get(completed_watch_input.event.market_event_id)
+                != observation_signature
+            ):
+                self._log_breakout_observation_update(
+                    cycle_input=cycle_input,
+                    observation=observation,
+                )
+                with self._state_lock:
+                    self._breakout_observation_signatures[completed_watch_input.event.market_event_id] = (
+                        observation_signature
+                    )
             signal_types: list[str] = []
             for signal_type, signal_at in self._collect_breakout_signals(
                 observation=observation,
-                city_key=watch_input.event.city_key,
-                timezone_name=watch_input.event.timezone,
+                city_key=completed_watch_input.event.city_key,
+                timezone_name=completed_watch_input.event.timezone,
                 breakout_enabled=self._stack.strategy_config.execution.breakout_enabled,
                 pullback_enabled=self._stack.strategy_config.execution.pullback_enabled,
             ).items():
-                signal_key = _breakout_signal_key(watch_input.event.market_event_id, signal_type)
-                previous_signal_at = self._breakout_processed_signal_times.get(signal_key)
+                signal_key = _breakout_signal_key(completed_watch_input.event.market_event_id, signal_type)
+                previous_signal_at = processed_signal_times.get(signal_key)
                 if previous_signal_at is not None and signal_at <= previous_signal_at:
                     continue
                 signal_types.append(signal_type)
@@ -1022,49 +1626,175 @@ class EnvDrivenTemperatureLiveCycleRunner:
             breakout_cycle_inputs.append(
                 cycle_input.model_copy(
                     update={
+                        "allow_buy_yes": False,
                         "breakout_only": True,
                         "breakout_signal_types": tuple(signal_types),
                         "skip_inventory_maintenance": True,
                     }
                 )
             )
-
         if not breakout_cycle_inputs:
-            self._last_breakout_poll_at = started_at
-            self._persist_maintenance_state()
             return None
+        return _PreparedBreakoutSession(
+            cycle_inputs=tuple(breakout_cycle_inputs),
+            breakout_signal_times=breakout_signal_times,
+        )
 
-        breakout_cycle_inputs = self._overlay_live_orderbooks(breakout_cycle_inputs)
-        session_result = session_service.run_session(
-            strategy_config=self._stack.strategy_config,
-            cycle_inputs=breakout_cycle_inputs,
-            now=started_at,
-            run_id=f"temperature-live-daemon-breakout-{started_at.isoformat()}",
-            export_replay_dataset=False,
-            initial_ledger=self._ledger,
-            initial_exposure=self._exposure,
-            initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
-            apply_top_k_selection=False,
-        )
-        self._ledger = session_result.batch_result.ledger.model_copy(deep=True)
-        self._exposure = session_result.batch_result.exposure.model_copy(deep=True)
-        self._same_day_no_anchor_states = {
-            market_event_id: state.model_copy(deep=True)
-            for market_event_id, state in session_result.same_day_no_anchor_states.items()
-        }
-        for output in session_result.batch_result.outputs:
-            self._tracked_events_by_id[output.cycle_input.event.market_event_id] = (
-                output.cycle_input.event
+    def _filter_fresh_breakout_cycle_inputs(
+        self,
+        *,
+        cycle_inputs: tuple[TemperaturePaperCycleInput, ...],
+        breakout_signal_times: dict[str, datetime],
+    ) -> tuple[list[TemperaturePaperCycleInput], dict[str, datetime]]:
+        with self._state_lock:
+            processed_signal_times = dict(self._breakout_processed_signal_times)
+        fresh_cycle_inputs: list[TemperaturePaperCycleInput] = []
+        fresh_signal_times: dict[str, datetime] = {}
+        for cycle_input in cycle_inputs:
+            fresh_signal_types: list[str] = []
+            for signal_type in cycle_input.breakout_signal_types:
+                signal_key = _breakout_signal_key(cycle_input.event.market_event_id, signal_type)
+                signal_at = breakout_signal_times.get(signal_key)
+                if signal_at is None:
+                    continue
+                previous_signal_at = processed_signal_times.get(signal_key)
+                if previous_signal_at is not None and signal_at <= previous_signal_at:
+                    continue
+                fresh_signal_types.append(signal_type)
+                fresh_signal_times[signal_key] = signal_at
+            if not fresh_signal_types:
+                continue
+            fresh_cycle_inputs.append(
+                cycle_input.model_copy(update={"breakout_signal_types": tuple(fresh_signal_types)})
             )
-        self._apply_official_observation_resolutions(
-            cycle_outputs=session_result.batch_result.outputs,
-            now=started_at,
-        )
-        self._breakout_processed_signal_times.update(breakout_signal_times)
-        self._last_breakout_poll_at = started_at
-        self._persist_same_day_no_anchor_states()
+        return fresh_cycle_inputs, fresh_signal_times
+
+    def _mark_breakout_poll_complete(self, *, started_at: datetime) -> None:
+        with self._state_lock:
+            self._last_breakout_poll_at = started_at
         self._persist_maintenance_state()
-        return session_result
+
+    def _execute_prepared_breakout_session(
+        self,
+        *,
+        prepared_session: _PreparedBreakoutSession,
+        started_at: datetime,
+    ):
+        session_service = getattr(self._stack, "session_service", None)
+        if session_service is None:
+            self._mark_breakout_poll_complete(started_at=started_at)
+            return None
+        with self._execution_lock:
+            with self._state_lock:
+                if self._global_scan_inflight:
+                    return None
+            breakout_cycle_inputs, breakout_signal_times = self._filter_fresh_breakout_cycle_inputs(
+                cycle_inputs=prepared_session.cycle_inputs,
+                breakout_signal_times=prepared_session.breakout_signal_times,
+            )
+            if not breakout_cycle_inputs:
+                self._mark_breakout_poll_complete(started_at=started_at)
+                return None
+            breakout_cycle_inputs = self._overlay_live_breakout_orderbooks(
+                breakout_cycle_inputs
+            )
+            session_result = session_service.run_session(
+                strategy_config=self._stack.strategy_config,
+                cycle_inputs=breakout_cycle_inputs,
+                now=started_at,
+                run_id=f"temperature-live-daemon-breakout-{started_at.isoformat()}",
+                export_replay_dataset=False,
+                initial_ledger=self._ledger,
+                initial_exposure=self._exposure,
+                initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
+                apply_top_k_selection=False,
+            )
+            self._ledger = session_result.batch_result.ledger.model_copy(deep=True)
+            self._exposure = session_result.batch_result.exposure.model_copy(deep=True)
+            self._same_day_no_anchor_states = {
+                market_event_id: state.model_copy(deep=True)
+                for market_event_id, state in session_result.same_day_no_anchor_states.items()
+            }
+            for output in session_result.batch_result.outputs:
+                self._tracked_events_by_id[output.cycle_input.event.market_event_id] = (
+                    output.cycle_input.event
+                )
+            self._apply_official_observation_resolutions(
+                cycle_outputs=session_result.batch_result.outputs,
+                now=started_at,
+            )
+            successful_outputs = [
+                output
+                for output in session_result.batch_result.outputs
+                if _breakout_output_has_submitted_entry(output)
+            ]
+            if successful_outputs:
+                self._maintenance_cycle_inputs = _merge_maintenance_watch_cycle_inputs(
+                    existing=self._maintenance_cycle_inputs,
+                    additional=_as_breakout_maintenance_watch_cycle_inputs(
+                        [output.cycle_input for output in successful_outputs]
+                    ),
+                )
+                if self._last_forecast_cycle_at is None:
+                    self._last_forecast_cycle_at = started_at
+                if self._maintenance_hour_start is None:
+                    self._maintenance_hour_start = _local_forecast_cycle_start(started_at)
+                self._next_cycle_mode = "t1_maintenance"
+                self._log_breakout_submissions(session_result=session_result)
+            successful_signal_keys: set[str] = set()
+            for output in successful_outputs:
+                successful_signal_keys.update(_successful_breakout_signal_keys(output))
+            successful_breakout_signal_times = {
+                signal_key: signal_at
+                for signal_key, signal_at in breakout_signal_times.items()
+                if signal_key in successful_signal_keys
+            }
+            with self._state_lock:
+                self._breakout_processed_signal_times.update(successful_breakout_signal_times)
+                self._last_breakout_poll_at = started_at
+            self._persist_same_day_no_anchor_states()
+            self._persist_maintenance_state()
+            return session_result
+
+    def run_background_breakout_poll(self):
+        started_at = utc_now()
+        with self._state_lock:
+            if self._global_scan_inflight:
+                return None
+        if not self._breakout_poll_due(started_at) and not self._breakout_universe_refresh_due(
+            started_at
+        ):
+            return None
+        self._refresh_breakout_watch_inputs(started_at=started_at)
+        with self._state_lock:
+            if self._global_scan_inflight:
+                return None
+        if not self._reconcile_live_state_before_breakout(started_at=started_at):
+            return None
+        prepared_session = self._prepare_breakout_session(started_at=started_at)
+        if prepared_session is None:
+            self._mark_breakout_poll_complete(started_at=started_at)
+            return None
+        return self._execute_prepared_breakout_session(
+            prepared_session=prepared_session,
+            started_at=started_at,
+        )
+
+    def _run_breakout_cycle(
+        self,
+        *,
+        cycle_number: int,
+        started_at: datetime,
+    ):
+        del cycle_number
+        prepared_session = self._prepare_breakout_session(started_at=started_at)
+        if prepared_session is None:
+            self._mark_breakout_poll_complete(started_at=started_at)
+            return None
+        return self._execute_prepared_breakout_session(
+            prepared_session=prepared_session,
+            started_at=started_at,
+        )
 
     @staticmethod
     def _collect_breakout_signals(
@@ -1075,23 +1805,35 @@ class EnvDrivenTemperatureLiveCycleRunner:
         breakout_enabled: bool = True,
         pullback_enabled: bool = True,
     ) -> dict[str, datetime]:
+        del city_key, timezone_name, pullback_enabled
         if observation is None or observation.status != "success":
             return {}
         signals: dict[str, datetime] = {}
         if breakout_enabled and observation.new_high_at is not None:
             signals["new_high"] = observation.new_high_at
-        if (
-            pullback_enabled
-            and
-            observation.first_pullback_at is not None
-            and observation.first_pullback_at.astimezone(ZoneInfo(timezone_name)).time()
-            >= _official_pullback_breakout_start_local_time(
-                city_key=city_key,
-                source_name=observation.source_name,
-            )
-        ):
-            signals["first_pullback"] = observation.first_pullback_at
         return signals
+
+    def _reconcile_live_state_before_breakout(self, *, started_at: datetime) -> bool:
+        with self._execution_lock:
+            with self._state_lock:
+                if self._global_scan_inflight:
+                    return False
+            pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
+                ledger=self._ledger,
+                now=started_at,
+            )
+            self._ledger = pre_reconciliation.ledger
+            self._exposure = self._exposure_builder.from_observed_portfolio(
+                observed=pre_reconciliation.observed,
+                previous=self._exposure,
+            )
+            if self._tracked_events_by_id:
+                self._exposure = self._exposure_builder.from_ledger(
+                    ledger=self._ledger,
+                    events=list(self._tracked_events_by_id.values()),
+                    previous=self._exposure,
+                )
+        return True
 
     @staticmethod
     def _merge_breakout_cycle_report(
@@ -1207,20 +1949,76 @@ class EnvDrivenTemperatureLiveCycleRunner:
         run_state_store = getattr(self._stack, "run_state_store", None)
         if run_state_store is None:
             return
-        run_state_store.save_same_day_no_anchor_states(self._same_day_no_anchor_states)
+        with self._state_lock:
+            payload = {
+                market_event_id: state.model_copy(deep=True)
+                for market_event_id, state in self._same_day_no_anchor_states.items()
+            }
+        run_state_store.save_same_day_no_anchor_states(payload)
 
     def _persist_maintenance_state(self) -> None:
         run_state_store = getattr(self._stack, "run_state_store", None)
         if run_state_store is None:
             return
-        payload = _PersistedLiveMaintenanceState(
-            last_forecast_cycle_at=self._last_forecast_cycle_at,
-            cycle_inputs=self._maintenance_cycle_inputs,
-            breakout_watch_inputs=self._breakout_watch_inputs,
-            last_breakout_poll_at=self._last_breakout_poll_at,
-            breakout_processed_signal_times=self._breakout_processed_signal_times,
-        )
+        with self._state_lock:
+            payload = _PersistedLiveMaintenanceState(
+                last_forecast_cycle_at=self._last_forecast_cycle_at,
+                cycle_inputs=[cycle_input.model_copy(deep=True) for cycle_input in self._maintenance_cycle_inputs],
+                breakout_watch_inputs=[
+                    self._copy_breakout_watch_input(watch_input)
+                    for watch_input in self._breakout_watch_inputs
+                ],
+                last_breakout_poll_at=self._last_breakout_poll_at,
+                breakout_processed_signal_times=dict(self._breakout_processed_signal_times),
+            )
         run_state_store.save_live_maintenance_state(payload.model_dump(mode="json"))
+
+
+class TemperatureLiveDaemonService(TemperaturePaperDaemonService):
+    _BACKGROUND_BREAKOUT_TICK_SECONDS = 1.0
+
+    def _supports_background_breakout(self) -> bool:
+        return callable(getattr(self._cycle_runner, "run_background_breakout_poll", None))
+
+    def _run_background_breakout_loop(self) -> None:
+        breakout_poll = getattr(self._cycle_runner, "run_background_breakout_poll", None)
+        if not callable(breakout_poll):
+            return
+        while not self._stop_event.is_set():
+            try:
+                breakout_poll()
+            except CycleStopRequestedError:
+                return
+            except Exception as exc:  # pragma: no cover - thread timing dependent
+                if self._logger is not None:
+                    self._logger.warning("breakout watcher 轮询失败：%s", exc)
+            if self._stop_event.wait(self._BACKGROUND_BREAKOUT_TICK_SECONDS):
+                return
+
+    def run(self, *, max_cycles: int | None = None) -> TemperatureLiveDaemonReport:
+        breakout_thread = None
+        toggle_main_loop_breakout = getattr(
+            self._cycle_runner,
+            "set_main_loop_breakout_poll_enabled",
+            None,
+        )
+        if self._supports_background_breakout():
+            if callable(toggle_main_loop_breakout):
+                toggle_main_loop_breakout(False)
+            breakout_thread = threading.Thread(
+                target=self._run_background_breakout_loop,
+                name="temperature-live-breakout",
+                daemon=True,
+            )
+            breakout_thread.start()
+        try:
+            return super().run(max_cycles=max_cycles)
+        finally:
+            self._stop_event.set()
+            if breakout_thread is not None:
+                breakout_thread.join(timeout=5)
+            if callable(toggle_main_loop_breakout):
+                toggle_main_loop_breakout(True)
 
 
 def build_env_temperature_live_daemon(context: BootstrapContext) -> TemperatureLiveDaemonService:

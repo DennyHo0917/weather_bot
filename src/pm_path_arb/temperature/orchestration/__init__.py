@@ -1,6 +1,7 @@
 from pm_path_arb.temperature.orchestration.automation import (
     TemperatureAutomationCityResult,
     TemperatureCityProfileMapper,
+    TemperaturePaperDiscoveryResult,
     TemperaturePaperAutomationResult,
     TemperaturePaperAutomationService,
 )
@@ -40,6 +41,7 @@ __all__ = [
     "TemperatureInventoryMaintenanceService",
     "TemperatureMaintenanceCycleResult",
     "TemperaturePaperAutomationResult",
+    "TemperaturePaperDiscoveryResult",
     "TemperaturePaperAutomationService",
     "TemperatureForecastCycleBuilder",
     "TemperaturePaperBatchResult",

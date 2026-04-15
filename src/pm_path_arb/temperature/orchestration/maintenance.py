@@ -268,6 +268,36 @@ class TemperatureInventoryMaintenanceService:
                     )
                     continue
                 open_entry_tokens.add(order.token_id)
+                if order.token_id in no_token_ids and (
+                    bucket is None or bucket.best_ask is None
+                ):
+                    intents.append(
+                        ExecutionIntent(
+                            intent_id=f"{order.order_id}:cancel",
+                            action=ExecutionIntentAction.CANCEL,
+                            token_id=order.token_id,
+                            order_id=order.order_id,
+                            candidate_id=order.candidate_id,
+                            position_id=order.position_id,
+                            reason="invalid_book",
+                            created_at=now,
+                        )
+                    )
+                    continue
+                if fair_value is None:
+                    intents.append(
+                        ExecutionIntent(
+                            intent_id=f"{order.order_id}:cancel",
+                            action=ExecutionIntentAction.CANCEL,
+                            token_id=order.token_id,
+                            order_id=order.order_id,
+                            candidate_id=order.candidate_id,
+                            position_id=order.position_id,
+                            reason="thesis_broken",
+                            created_at=now,
+                        )
+                    )
+                    continue
             if (
                 fair_value is None
                 and bucket is not None

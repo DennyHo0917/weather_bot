@@ -22,7 +22,11 @@ from pm_path_arb.portfolio.live import LivePortfolioService
 from pm_path_arb.temperature import TemperatureStrategyConfig, load_temperature_strategy_config
 from pm_path_arb.temperature.catalog import TemperatureMarketCatalogService
 from pm_path_arb.temperature.execution import TemperatureLiveExecutionExecutor
-from pm_path_arb.temperature.forecast import ForecastProviderRegistry, TemperatureForecastPipelineService
+from pm_path_arb.temperature.forecast import (
+    ForecastProviderRegistry,
+    TemperatureForecastPipelineService,
+    TemperatureOfficialObservationService,
+)
 from pm_path_arb.temperature.orchestration import (
     TemperatureForecastCycleBuilder,
     TemperatureLiveRuntime,
@@ -162,9 +166,17 @@ def build_temperature_live_stack(
         http_client=forecast_http_client,
         env_settings=context.env_settings,
     )
+    runtime_root = resolve_temperature_runtime_root(strategy_config)
+    observation_service = TemperatureOfficialObservationService(
+        http_client=forecast_http_client,
+        cache_path=(
+            None if runtime_root is None else runtime_root / "state" / "official_observation_cache.json"
+        ),
+    )
     forecast_service = TemperatureForecastPipelineService(
         registry=forecast_registry,
         ensemble_service=build_temperature_ensemble_service(strategy_config),
+        observation_service=observation_service,
         logger=context.logger,
     )
     forecast_cycle_builder = TemperatureForecastCycleBuilder(forecast_service=forecast_service)
@@ -173,7 +185,6 @@ def build_temperature_live_stack(
     if strategy_config.runtime.decision_log_jsonl is not None:
         decision_log_store = FileDecisionLogStore(strategy_config.runtime.decision_log_jsonl)
 
-    runtime_root = resolve_temperature_runtime_root(strategy_config)
     execution_journal_store = (
         FileExecutionJournalStore(runtime_root / "execution")
         if runtime_root is not None

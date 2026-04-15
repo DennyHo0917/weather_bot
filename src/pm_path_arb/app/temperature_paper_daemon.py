@@ -1005,7 +1005,7 @@ class TemperaturePaperDaemonService:
 
     @staticmethod
     def _should_surface_cycle(cycle_report: TemperaturePaperCycleReport) -> bool:
-        return cycle_report.discovery_mode != "t1_maintenance"
+        return cycle_report.discovery_mode not in {"t1_maintenance", "breakout_poll"}
 
     def _should_log_next_wait(self, *, backoff_override_seconds: int | None) -> bool:
         if backoff_override_seconds is not None:

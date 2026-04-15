@@ -864,6 +864,93 @@ def test_wunderground_same_day_observation_merges_timeseries_with_sitebased_late
     assert snapshot.new_high_detected is True
 
 
+def test_wunderground_same_day_observation_reuses_fresh_site_point_between_fast_polls() -> None:
+    target_date = date(2026, 4, 6)
+    source_url = "https://www.wunderground.com/history/daily/us/ca/los-angeles/KLAX"
+
+    class _FastPollSameDayProvider:
+        def __init__(self) -> None:
+            self.timeseries_reference = _temperature_reference(
+                target_date=target_date,
+                source_url=source_url,
+                hourly_source_url="fake://timeseries",
+                points=[
+                    _weather_hourly_point("2026-04-06T10:53:00-07:00", temp=75),
+                    _weather_hourly_point("2026-04-06T11:53:00-07:00", temp=77),
+                ],
+            )
+            self.site_observation_reference = _temperature_reference(
+                target_date=target_date,
+                source_url=source_url,
+                hourly_source_url="fake://site-based",
+                points=[_weather_hourly_point("2026-04-06T12:07:00-07:00", temp=80)],
+            )
+            self.observation_timeseries_calls = 0
+            self.site_observation_calls = 0
+
+        def fetch_observation_timeseries(self, *, city, target_date, source_url=None) -> TemperatureReference:
+            del city, target_date, source_url
+            self.observation_timeseries_calls += 1
+            return self.timeseries_reference
+
+        def fetch_site_observation(
+            self,
+            *,
+            city,
+            target_date,
+            source_url=None,
+            latitude=None,
+            longitude=None,
+            expected_station_code=None,
+        ) -> TemperatureReference:
+            del city, target_date, source_url, latitude, longitude, expected_station_code
+            self.site_observation_calls += 1
+            return self.site_observation_reference
+
+    provider = _FastPollSameDayProvider()
+    service = TemperatureOfficialObservationService(wunderground_provider=provider)  # type: ignore[arg-type]
+    request = ForecastRequest(
+        city_key="Los Angeles",
+        display_name="Los Angeles",
+        timezone="America/Los_Angeles",
+        target_date=target_date,
+        latitude=34.05223,
+        longitude=-118.24368,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Los_Angeles",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KLAX",
+            station_name="Los Angeles International Airport",
+            url=source_url,
+            latitude=33.9416,
+            longitude=-118.4085,
+        ),
+    )
+
+    first_snapshot = service.fetch(
+        request=request,
+        built_at=datetime(2026, 4, 6, 19, 7, 5, tzinfo=UTC),
+    )
+    second_snapshot = service.fetch(
+        request=request,
+        built_at=datetime(2026, 4, 6, 19, 7, 10, tzinfo=UTC),
+    )
+
+    assert first_snapshot is not None
+    assert first_snapshot.status == "success"
+    assert first_snapshot.metadata["site_observation_point_count"] == 1
+    assert second_snapshot is not None
+    assert second_snapshot.status == "success"
+    assert second_snapshot.metadata["cached_point_count"] == 3
+    assert second_snapshot.metadata["site_observation_point_count"] == 0
+    assert second_snapshot.metadata["hourly_point_count"] == 3
+    assert second_snapshot.latest_observed_temp_c == Decimal("26.667")
+    assert second_snapshot.latest_observed_bucket_c == 26
+    assert provider.observation_timeseries_calls == 2
+    assert provider.site_observation_calls == 1
+
+
 def test_wunderground_same_day_observation_marks_empty_timeseries_as_not_yet_available() -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/ny/new-york-city/KLGA"
     dated_daily_url = f"{daily_url}/date/2026-04-07"
@@ -3232,6 +3319,112 @@ def test_official_observation_service_detects_recent_new_high_breakout() -> None
     assert snapshot.latest_observed_bucket_c == 16
     assert snapshot.new_high_detected is True
     assert snapshot.new_high_at == datetime(2026, 4, 2, 6, 0, tzinfo=UTC)
+
+
+def test_official_observation_service_restores_same_day_wunderground_cache_after_restart(
+    tmp_path,
+) -> None:
+    class _SeedProvider:
+        def fetch_observation_timeseries(self, *, city, target_date, source_url=None) -> TemperatureReference:
+            del city, target_date, source_url
+            return _temperature_reference(
+                target_date=date(2026, 4, 2),
+                source_url="https://www.wunderground.com/history/daily/tw/taipei/RCTP",
+                hourly_source_url="fake://timeseries-seed",
+                points=[
+                    _weather_hourly_point("2026-04-02T16:00:00+08:00", temp=74),
+                    _weather_hourly_point("2026-04-02T17:00:00+08:00", temp=77),
+                ],
+            )
+
+        def fetch_site_observation(
+            self,
+            *,
+            city,
+            target_date,
+            source_url=None,
+            latitude=None,
+            longitude=None,
+            expected_station_code=None,
+        ) -> TemperatureReference:
+            del city, target_date, source_url, latitude, longitude, expected_station_code
+            return _temperature_reference(
+                target_date=date(2026, 4, 2),
+                source_url="https://www.wunderground.com/history/daily/tw/taipei/RCTP",
+                hourly_source_url="fake://site-seed",
+                points=[_weather_hourly_point("2026-04-02T17:00:00+08:00", temp=77)],
+            )
+
+    class _RestartProvider:
+        def fetch_observation_timeseries(self, *, city, target_date, source_url=None) -> TemperatureReference:
+            del city, target_date, source_url
+            raise ExternalApiUnavailableError("temporary_wunderground_timeseries_failure")
+
+        def fetch_site_observation(
+            self,
+            *,
+            city,
+            target_date,
+            source_url=None,
+            latitude=None,
+            longitude=None,
+            expected_station_code=None,
+        ) -> TemperatureReference:
+            del city, target_date, source_url, latitude, longitude, expected_station_code
+            return _temperature_reference(
+                target_date=date(2026, 4, 2),
+                source_url="https://www.wunderground.com/history/daily/tw/taipei/RCTP",
+                hourly_source_url="fake://site-restart",
+                points=[_weather_hourly_point("2026-04-02T18:00:00+08:00", temp=75)],
+            )
+
+    request = ForecastRequest(
+        city_key="taipei",
+        display_name="Taipei",
+        timezone="Asia/Taipei",
+        target_date=date(2026, 4, 2),
+        latitude=25.0777,
+        longitude=121.2328,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Asia/Taipei",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="RCTP",
+            station_name="Taiwan Taoyuan International Airport",
+            url="https://www.wunderground.com/history/daily/tw/taipei/RCTP",
+        ),
+    )
+    cache_path = tmp_path / "official_observation_cache.json"
+
+    seed_service = TemperatureOfficialObservationService(
+        wunderground_provider=_SeedProvider(),  # type: ignore[arg-type]
+        cache_path=cache_path,
+    )
+    seed_snapshot = seed_service.fetch(
+        request=request,
+        built_at=datetime(2026, 4, 2, 10, 30, tzinfo=UTC),
+    )
+
+    assert seed_snapshot is not None
+    assert seed_snapshot.status == "success"
+    assert seed_snapshot.observed_high_bucket_c == 25
+    assert cache_path.exists()
+
+    restarted_service = TemperatureOfficialObservationService(
+        wunderground_provider=_RestartProvider(),  # type: ignore[arg-type]
+        cache_path=cache_path,
+    )
+    restarted_snapshot = restarted_service.fetch(
+        request=request,
+        built_at=datetime(2026, 4, 2, 11, 5, tzinfo=UTC),
+    )
+
+    assert restarted_snapshot is not None
+    assert restarted_snapshot.status == "success"
+    assert restarted_snapshot.observed_high_bucket_c == 25
+    assert restarted_snapshot.latest_observed_bucket_c == 24
+    assert restarted_snapshot.metadata["cached_point_count"] == 2
+    assert restarted_snapshot.metadata["site_observation_source_url"] == "fake://site-restart"
 
 
 def test_ensemble_service_applies_official_observation_constraints() -> None:

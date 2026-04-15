@@ -203,6 +203,38 @@ class TemperaturePaperSessionService:
         if self._forecast_cycle_builder is None:
             raise ValueError("forecast_cycle_builder is required for forecast-driven sessions")
 
+        steps = self.build_forecast_t1_steps(
+            strategy_config=strategy_config,
+            events=events,
+            cities_by_key=cities_by_key,
+            now=now,
+            step_count=step_count,
+            remaining_t1_cycles_by_event=remaining_t1_cycles_by_event,
+        )
+        return self.run_timeline(
+            strategy_config=strategy_config,
+            steps=steps,
+            run_id=run_id,
+            export_replay_dataset=export_replay_dataset,
+            initial_ledger=initial_ledger,
+            initial_exposure=initial_exposure,
+            initial_same_day_no_anchor_states=initial_same_day_no_anchor_states,
+            apply_top_k_selection=apply_top_k_selection,
+        )
+
+    def build_forecast_t1_steps(
+        self,
+        *,
+        strategy_config: TemperatureStrategyConfig,
+        events: list[TemperatureMarketEvent],
+        cities_by_key: dict[str, TemperatureCityProfile],
+        now: datetime,
+        step_count: int,
+        remaining_t1_cycles_by_event: dict[str, int] | None = None,
+    ) -> list[TemperaturePaperSessionStep]:
+        if self._forecast_cycle_builder is None:
+            raise ValueError("forecast_cycle_builder is required for forecast-driven sessions")
+
         steps: list[TemperaturePaperSessionStep] = []
         for step_index, step_at in enumerate(
             self._timeline_planner.build_t1_times(
@@ -237,17 +269,7 @@ class TemperaturePaperSessionService:
                     ],
                 )
             )
-
-        return self.run_timeline(
-            strategy_config=strategy_config,
-            steps=steps,
-            run_id=run_id,
-            export_replay_dataset=export_replay_dataset,
-            initial_ledger=initial_ledger,
-            initial_exposure=initial_exposure,
-            initial_same_day_no_anchor_states=initial_same_day_no_anchor_states,
-            apply_top_k_selection=apply_top_k_selection,
-        )
+        return steps
 
     def run_timeline(
         self,

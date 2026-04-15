@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 import logging
+import threading
 
 from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.config import TemperatureForecastConfig
@@ -18,6 +19,8 @@ from pm_path_arb.temperature.models.forecasts import (
     TemperatureDistribution,
 )
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
+
+_OFFICIAL_WARNING_THROTTLE_SECONDS = 300
 
 
 def _format_official_reason(reason: str | None) -> str:
@@ -88,6 +91,32 @@ class TemperatureForecastPipelineService:
             official_forecast_service or TemperatureOfficialForecastService()
         )
         self._logger = logger
+        self._official_warning_lock = threading.Lock()
+        self._last_official_warning_at: dict[tuple[str, str, str, str], datetime] = {}
+
+    def _should_log_official_warning(
+        self,
+        *,
+        warning_kind: str,
+        city_key: str,
+        target_date,
+        reason: str | None,
+        built_at: datetime,
+    ) -> bool:
+        warning_key = (
+            warning_kind,
+            city_key,
+            target_date.isoformat(),
+            reason or "unknown",
+        )
+        with self._official_warning_lock:
+            last_logged_at = self._last_official_warning_at.get(warning_key)
+            if last_logged_at is not None:
+                elapsed_seconds = (built_at - last_logged_at).total_seconds()
+                if elapsed_seconds < _OFFICIAL_WARNING_THROTTLE_SECONDS:
+                    return False
+            self._last_official_warning_at[warning_key] = built_at
+        return True
 
     def fetch_and_build(
         self,
@@ -96,6 +125,8 @@ class TemperatureForecastPipelineService:
         config: TemperatureForecastConfig,
         built_at: datetime | None = None,
         require_primary_ensemble: bool = True,
+        official_observation_only: bool = False,
+        log_official_warnings: bool = True,
     ) -> EnsembleBuildResult:
         fetched_at = built_at or datetime.now(UTC)
         official_observation = self._observation_service.fetch(
@@ -106,6 +137,14 @@ class TemperatureForecastPipelineService:
             official_observation is not None
             and official_observation.status == "failed"
             and self._logger is not None
+            and log_official_warnings
+            and self._should_log_official_warning(
+                warning_kind="official_observation",
+                city_key=request.city_key,
+                target_date=request.target_date,
+                reason=official_observation.metadata.get("reason"),
+                built_at=fetched_at,
+            )
         ):
             warning_message, warning_extra_args = _official_observation_warning(
                 official_observation.metadata.get("reason")
@@ -116,15 +155,25 @@ class TemperatureForecastPipelineService:
                 request.target_date.isoformat(),
                 *warning_extra_args,
             )
-        official_forecast = self._official_forecast_service.fetch(
-            request=request,
-            built_at=fetched_at,
-            official_observation=official_observation,
-        )
+        official_forecast = None
+        if not official_observation_only:
+            official_forecast = self._official_forecast_service.fetch(
+                request=request,
+                built_at=fetched_at,
+                official_observation=official_observation,
+            )
         if (
             official_forecast is not None
             and official_forecast.status == "failed"
             and self._logger is not None
+            and log_official_warnings
+            and self._should_log_official_warning(
+                warning_kind="official_forecast",
+                city_key=request.city_key,
+                target_date=request.target_date,
+                reason=official_forecast.metadata.get("reason"),
+                built_at=fetched_at,
+            )
         ):
             warning_message, warning_extra_args = _official_forecast_warning(
                 official_forecast.metadata.get("reason")
@@ -139,18 +188,32 @@ class TemperatureForecastPipelineService:
             official_forecast is not None
             and official_forecast.status == "success"
             and self._logger is not None
+            and log_official_warnings
         ):
             mismatch_reason = official_forecast.metadata.get("daily_hourly_mismatch_reason")
-            if mismatch_reason:
+            if mismatch_reason and self._should_log_official_warning(
+                warning_kind="official_forecast_mismatch",
+                city_key=request.city_key,
+                target_date=request.target_date,
+                reason=mismatch_reason,
+                built_at=fetched_at,
+            ):
                 warning_message, warning_extra_args = _official_forecast_mismatch_warning(
                     mismatch_reason
                 )
                 self._logger.warning(
                     warning_message,
-                    request.city_key,
-                    request.target_date.isoformat(),
-                    *warning_extra_args,
-                )
+                request.city_key,
+                request.target_date.isoformat(),
+                *warning_extra_args,
+            )
+        if official_observation_only:
+            return self._build_official_only_result(
+                request=request,
+                built_at=fetched_at,
+                official_observation=official_observation,
+                official_forecast=None,
+            )
         if not require_primary_ensemble:
             return self._build_official_only_result(
                 request=request,

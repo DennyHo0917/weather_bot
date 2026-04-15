@@ -307,6 +307,118 @@ class _FakeGlobalCityResolutionService:
         ]
 
 
+class _RecordingCityResolutionService:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def resolve_many(self, requested_names: list[str]) -> list[CityResolutionResult]:
+        self.calls.append(list(requested_names))
+        return [
+            CityResolutionResult(
+                requested_name="London",
+                status="resolved",
+                city=ResolvedCity(
+                    city_key="london",
+                    requested_name="London",
+                    display_name="London",
+                    timezone="Europe/London",
+                    latitude=51.5072,
+                    longitude=-0.1276,
+                    country_code="GB",
+                    country="United Kingdom",
+                    admin1="England",
+                    reference_unit="C",
+                    wunderground_url="https://example.com/london",
+                    market_terms=("london",),
+                ),
+            ),
+        ]
+
+
+class _FakeMixedResolutionGlobalSearchSource:
+    def public_search(self, **kwargs):
+        assert kwargs["events_status"] == "active"
+        query = kwargs["query"]
+        if query not in {"highest temperature", "temperature in", "temperature", "weather"}:
+            return {"events": []}
+        return {
+            "events": [
+                {
+                    "id": "event-1",
+                    "slug": "london-high-apr-1",
+                    "title": "Highest temperature in London on April 1, 2026",
+                    "resolutionSource": "https://www.wunderground.com/history/daily/gb/london/EGLC",
+                    "endDate": "2026-04-01T18:00:00Z",
+                    "markets": [
+                        {
+                            "id": "market-1",
+                            "conditionId": "condition-1",
+                            "question": "21C",
+                            "clobTokenIds": '["yes-token-1","no-token-1"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.20",
+                            "bestAsk": "0.24",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                        {
+                            "id": "market-2",
+                            "conditionId": "condition-2",
+                            "question": "22C or higher",
+                            "clobTokenIds": '["yes-token-2","no-token-2"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.15",
+                            "bestAsk": "0.19",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                    ],
+                },
+                {
+                    "id": "event-2",
+                    "slug": "shanghai-high-apr-1",
+                    "title": "Highest temperature in Shanghai on April 1, 2026",
+                    "resolutionSource": "https://www.weather.gov/wrh/timeseries?site=ZSPD",
+                    "endDate": "2026-04-01T12:00:00Z",
+                    "markets": [
+                        {
+                            "id": "market-3",
+                            "conditionId": "condition-3",
+                            "question": "18C",
+                            "clobTokenIds": '["yes-token-3","no-token-3"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.25",
+                            "bestAsk": "0.29",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                        {
+                            "id": "market-4",
+                            "conditionId": "condition-4",
+                            "question": "19C or higher",
+                            "clobTokenIds": '["yes-token-4","no-token-4"]',
+                            "outcomes": '["Yes","No"]',
+                            "bestBid": "0.18",
+                            "bestAsk": "0.22",
+                            "tickSize": "0.01",
+                            "minOrderSize": "1",
+                            "active": True,
+                        },
+                    ],
+                },
+            ]
+        }
+
+    def list_events(self, *, active_only: bool = True, limit: int = 100, offset: int = 0):
+        assert active_only is True
+        assert limit == 200
+        assert offset == 0
+        return []
+
+
 class _SequencedOpenMeteoProvider:
     provider_id = "open_meteo"
     provider_kind = ProviderKind.PRIMARY
@@ -451,6 +563,34 @@ def test_temperature_paper_automation_service_prefers_global_scan_when_supported
     assert {city_result.requested_name for city_result in result.city_results} == {"London", "Shanghai"}
     assert result.eligible_event_count == 2
     assert len(result.catalog_snapshots) == 2
+
+
+def test_temperature_paper_automation_service_discovers_breakout_universe_from_wunderground_payloads_only() -> None:
+    city_resolution_service = _RecordingCityResolutionService()
+    service = TemperaturePaperAutomationService(
+        city_resolution_service=city_resolution_service,
+        catalog_service=TemperatureMarketCatalogService(
+            search_source=_FakeMixedResolutionGlobalSearchSource()
+        ),
+        session_service=TemperaturePaperSessionService(fill_model=PaperFillModel.NO_FILL),
+    )
+
+    result = service.discover_breakout_universe(
+        strategy_config=TemperatureStrategyConfig(
+            universe=TemperatureUniverseConfig(target_cities=["ignored-city"], global_top_k_buckets=10),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(buy_yes=False, buy_no=True),
+            risk=TemperatureRiskConfig(),
+            runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+        ),
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert city_resolution_service.calls == [["London"]]
+    assert [city_result.requested_name for city_result in result.city_results] == ["London"]
+    assert [event.city_key for event in result.eligible_events] == ["london"]
+    assert len(result.catalog_snapshots) == 1
 
 
 def test_temperature_paper_automation_service_merges_public_search_with_list_event_supplements() -> None:
