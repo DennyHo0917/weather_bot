@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -33,7 +33,6 @@ from pm_path_arb.temperature.forecast.observations import (
 from pm_path_arb.temperature.execution import TemperatureExecutionPlanner
 from pm_path_arb.temperature.models import (
     TemperatureCityProfile,
-    TemperatureNextDayNoAnchorState,
     TemperatureSameDayNoAnchorState,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
@@ -65,7 +64,6 @@ _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY = {
     "seoul": time(hour=4),
 }
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
-_NEXT_DAY_NO_BAND_REASON = "next_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 _SAME_DAY_PULLBACK_UPPER_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
 
@@ -99,11 +97,6 @@ def _rank_scores(
         score.model_copy(update={"rank_within_event": index})
         for index, score in enumerate(ranked, start=1)
     ]
-
-
-def _is_next_local_day(*, event: TemperatureMarketEvent, now: datetime) -> bool:
-    local_today = now.astimezone(ZoneInfo(event.timezone)).date()
-    return (event.target_date - local_today).days == 1
 
 
 def _is_same_local_day(*, event: TemperatureMarketEvent, now: datetime) -> bool:
@@ -475,176 +468,12 @@ def _evaluate_same_day_no_anchor(
     )
 
 
-class _NextDayNoAnchorEvaluation(TemperatureBaseModel):
-    effective_predicted_bucket: int | None = None
-    protected_predicted_buckets: tuple[int, ...] = ()
-    state: TemperatureNextDayNoAnchorState | None = None
-    anchor_shift_confirmed: bool = False
-
-
 def _market_reference_unit(event: TemperatureMarketEvent) -> str:
     for bucket in event.buckets:
         reference_unit = (bucket.reference_unit or "C").strip().upper()
         if reference_unit:
             return reference_unit
     return "C"
-
-
-def _next_day_shift_threshold(*, execution: TemperatureExecutionConfig, unit: str) -> int:
-    return (
-        execution.next_day_shift_threshold_f
-        if unit.upper() == "F"
-        else execution.next_day_shift_threshold_c
-    )
-
-
-def _has_next_day_shift_reanchor_window(
-    *,
-    event: TemperatureMarketEvent,
-    execution: TemperatureExecutionConfig,
-    now: datetime,
-) -> bool:
-    local_tz = ZoneInfo(event.timezone)
-    local_now = now.astimezone(local_tz)
-    local_target_start = datetime.combine(event.target_date, time.min, tzinfo=local_tz)
-    return local_now <= (
-        local_target_start
-        - timedelta(hours=execution.next_day_shift_min_hours_before_target_day)
-    )
-
-
-def _evaluate_next_day_no_anchor(
-    *,
-    event: TemperatureMarketEvent,
-    forecast_snapshot: ForecastSnapshot,
-    prior_state: TemperatureNextDayNoAnchorState | None,
-    execution: TemperatureExecutionConfig,
-    now: datetime,
-) -> _NextDayNoAnchorEvaluation:
-    if not execution.buy_no or not _is_next_local_day(event=event, now=now):
-        return _NextDayNoAnchorEvaluation(state=prior_state)
-
-    market_unit = _market_reference_unit(event)
-    predicted_bucket = _official_predicted_high_bucket(
-        forecast_snapshot,
-        unit=market_unit,
-    )
-    official_forecast = forecast_snapshot.official_forecast
-    if (
-        official_forecast is None
-        or official_forecast.status != "success"
-        or predicted_bucket is None
-    ):
-        return _NextDayNoAnchorEvaluation(state=prior_state)
-
-    compatible_state = (
-        prior_state
-        if prior_state is not None
-        and prior_state.market_event_id == event.market_event_id
-        and prior_state.target_date == event.target_date
-        and prior_state.reference_unit.upper() == market_unit
-        else None
-    )
-    if compatible_state is None:
-        anchored_state = TemperatureNextDayNoAnchorState(
-            market_event_id=event.market_event_id,
-            city_key=event.city_key,
-            timezone=event.timezone,
-            target_date=event.target_date,
-            reference_unit=market_unit,
-            anchor_predicted_bucket=predicted_bucket,
-            anchored_at=now,
-            source_name=official_forecast.source_name,
-            source_url=official_forecast.source_url,
-            forecast_id=official_forecast.forecast_id,
-            last_seen_predicted_bucket=predicted_bucket,
-            last_seen_at=now,
-        )
-        return _NextDayNoAnchorEvaluation(
-            effective_predicted_bucket=predicted_bucket,
-            protected_predicted_buckets=_unique_predicted_buckets(predicted_bucket),
-            state=anchored_state,
-        )
-
-    updated_state = compatible_state.model_copy(
-        update={
-            "source_name": official_forecast.source_name,
-            "source_url": official_forecast.source_url,
-            "forecast_id": official_forecast.forecast_id,
-            "last_seen_predicted_bucket": predicted_bucket,
-            "last_seen_at": now,
-        }
-    )
-    shift_threshold = _next_day_shift_threshold(execution=execution, unit=market_unit)
-    significant_shift = abs(predicted_bucket - updated_state.anchor_predicted_bucket) >= shift_threshold
-    if not significant_shift:
-        stabilized_state = updated_state.model_copy(
-            update={
-                "pending_predicted_bucket": None,
-                "pending_started_at": None,
-                "pending_confirmation_count": 0,
-            }
-        )
-        return _NextDayNoAnchorEvaluation(
-            effective_predicted_bucket=stabilized_state.anchor_predicted_bucket,
-            protected_predicted_buckets=_unique_predicted_buckets(
-                stabilized_state.anchor_predicted_bucket
-            ),
-            state=stabilized_state,
-        )
-
-    if updated_state.pending_predicted_bucket == predicted_bucket:
-        pending_count = updated_state.pending_confirmation_count + 1
-        pending_started_at = updated_state.pending_started_at or now
-    else:
-        pending_count = 1
-        pending_started_at = now
-    pending_state = updated_state.model_copy(
-        update={
-            "pending_predicted_bucket": predicted_bucket,
-            "pending_started_at": pending_started_at,
-            "pending_confirmation_count": pending_count,
-        }
-    )
-    if pending_count < execution.next_day_shift_confirmations:
-        return _NextDayNoAnchorEvaluation(
-            effective_predicted_bucket=pending_state.anchor_predicted_bucket,
-            protected_predicted_buckets=_unique_predicted_buckets(
-                pending_state.anchor_predicted_bucket,
-                predicted_bucket,
-            ),
-            state=pending_state,
-        )
-    if not _has_next_day_shift_reanchor_window(
-        event=event,
-        execution=execution,
-        now=now,
-    ):
-        return _NextDayNoAnchorEvaluation(
-            effective_predicted_bucket=pending_state.anchor_predicted_bucket,
-            protected_predicted_buckets=_unique_predicted_buckets(
-                pending_state.anchor_predicted_bucket,
-                predicted_bucket,
-            ),
-            state=pending_state,
-        )
-
-    confirmed_state = pending_state.model_copy(
-        update={
-            "anchor_predicted_bucket": predicted_bucket,
-            "anchored_at": now,
-            "pending_predicted_bucket": None,
-            "pending_started_at": None,
-            "pending_confirmation_count": 0,
-            "last_shift_confirmed_at": now,
-        }
-    )
-    return _NextDayNoAnchorEvaluation(
-        effective_predicted_bucket=predicted_bucket,
-        protected_predicted_buckets=_unique_predicted_buckets(predicted_bucket),
-        state=confirmed_state,
-        anchor_shift_confirmed=(predicted_bucket != compatible_state.anchor_predicted_bucket),
-    )
 
 
 def _bucket_intersects_band(
@@ -1050,35 +879,6 @@ def _build_same_day_no_band_candidates(
     )
 
 
-def _build_next_day_no_band_candidates(
-    *,
-    event: TemperatureMarketEvent,
-    forecast_snapshot: ForecastSnapshot,
-    forecast_snapshot_id: str,
-    created_at: datetime,
-    execution: TemperatureExecutionConfig,
-    now: datetime,
-    protected_predicted_buckets: tuple[int, ...],
-) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
-    if not execution.buy_no:
-        return [], [], []
-    if not _is_next_local_day(event=event, now=now):
-        return [], [], []
-    return _build_predicted_no_band_candidates(
-        event=event,
-        forecast_snapshot=forecast_snapshot,
-        forecast_snapshot_id=forecast_snapshot_id,
-        created_at=created_at,
-        protected_predicted_buckets=protected_predicted_buckets,
-        decision_reason=_NEXT_DAY_NO_BAND_REASON,
-        pricing_suffix="next_day_no_band",
-        candidate_suffix="next-day-no",
-        score_suffix="next-day-no",
-        formula_version="buy_no_next_day_band_v1",
-        execution=execution,
-    )
-
-
 def _build_invalidated_no_fair_values(
     *,
     event: TemperatureMarketEvent,
@@ -1142,8 +942,6 @@ class TemperatureEntryCycleResult(TemperatureBaseModel):
     expired_candidates: list[TradeCandidate] = Field(default_factory=list)
     candidate_transitions: list[StateTransitionRecord] = Field(default_factory=list)
     same_day_no_anchor_state: TemperatureSameDayNoAnchorState | None = None
-    next_day_no_anchor_state: TemperatureNextDayNoAnchorState | None = None
-    next_day_no_anchor_shift_confirmed: bool = False
 
 
 class TemperatureEntryCycleService:
@@ -1187,7 +985,6 @@ class TemperatureEntryCycleService:
         allow_buy_no: bool = True,
         allowed_token_ids: tuple[str, ...] | None = None,
         same_day_no_anchor_state: TemperatureSameDayNoAnchorState | None = None,
-        next_day_no_anchor_state: TemperatureNextDayNoAnchorState | None = None,
         exposure: TemperatureExposureSnapshot,
         kill_switch: TemperatureKillSwitchState,
         alpha: TemperatureAlphaConfig | None = None,
@@ -1252,13 +1049,6 @@ class TemperatureEntryCycleService:
             execution=execution,
             now=now,
         )
-        next_day_no_anchor = _evaluate_next_day_no_anchor(
-            event=event,
-            forecast_snapshot=forecast_snapshot,
-            prior_state=next_day_no_anchor_state,
-            execution=execution,
-            now=now,
-        )
         enabled_breakout_signals = set(
             ("new_high", "first_pullback")
             if breakout_only and not breakout_signal_types
@@ -1298,21 +1088,6 @@ class TemperatureEntryCycleService:
         )
         if same_day_no_fair_values:
             fair_values.extend(same_day_no_fair_values)
-        next_day_no_fair_values, next_day_no_envelopes, next_day_no_scores = (
-            _build_next_day_no_band_candidates(
-                event=event,
-                forecast_snapshot=forecast_snapshot,
-                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
-                created_at=now,
-                execution=execution,
-                now=now,
-                protected_predicted_buckets=next_day_no_anchor.protected_predicted_buckets,
-            )
-            if allow_buy_no and not breakout_only
-            else ([], [], [])
-        )
-        if next_day_no_fair_values:
-            fair_values.extend(next_day_no_fair_values)
         no_fair_values_by_token = {
             fair_value.token_id: fair_value for fair_value in invalidated_no_fair_values
         }
@@ -1344,8 +1119,6 @@ class TemperatureEntryCycleService:
         additional_candidates: list[CandidateEnvelope] = []
         if same_day_no_envelopes:
             scored_opportunities.extend(same_day_no_scores)
-        if next_day_no_envelopes:
-            scored_opportunities.extend(next_day_no_scores)
         if pullback_no_envelopes:
             scored_opportunities.extend(pullback_no_scores)
         if breakout_no_envelopes:
@@ -1370,13 +1143,10 @@ class TemperatureEntryCycleService:
             additional_candidates.extend(same_day_no_envelopes)
         if pullback_no_envelopes:
             additional_candidates.extend(pullback_no_envelopes)
-        if next_day_no_envelopes:
-            additional_candidates.extend(next_day_no_envelopes)
         if (
             breakout_no_envelopes
             or same_day_no_envelopes
             or pullback_no_envelopes
-            or next_day_no_envelopes
         ):
             scored_opportunities = _rank_scores(scored_opportunities)
         candidate_envelopes = self._candidate_selector.build_candidates(
@@ -1447,6 +1217,4 @@ class TemperatureEntryCycleService:
             expired_candidates=expired_candidates,
             candidate_transitions=transitions,
             same_day_no_anchor_state=same_day_no_anchor.state,
-            next_day_no_anchor_state=next_day_no_anchor.state,
-            next_day_no_anchor_shift_confirmed=next_day_no_anchor.anchor_shift_confirmed,
         )

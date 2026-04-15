@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pm_path_arb.common.errors import ConfigurationError
 from pm_path_arb.config.settings import EnvSettings
-from pm_path_arb.temperature.types import TemperatureMetric, TemperatureRuntimeMode
+from pm_path_arb.temperature.types import TemperatureRuntimeMode
 
 SUPPORTED_PRIMARY_PROVIDERS = {
     "open_meteo",
@@ -37,7 +37,6 @@ class TemperatureUniverseConfig(TemperatureBaseConfig):
     target_cities: list[str] = Field(default_factory=list)
     global_top_k_buckets: int = 20
     max_days_ahead: int = 0
-    event_metric: TemperatureMetric = TemperatureMetric.DAILY_HIGH
     local_start_time: time = time(hour=7)
 
     @model_validator(mode="after")
@@ -200,7 +199,6 @@ def load_temperature_strategy_config(
             target_cities=settings.polymarket_temperature_target_city_names,
             global_top_k_buckets=settings.polymarket_temperature_global_top_k_buckets,
             max_days_ahead=settings.polymarket_temperature_max_days_ahead,
-            event_metric=TemperatureMetric(settings.polymarket_temperature_event_metric),
             local_start_time=settings.polymarket_temperature_local_start_time_value,
         ),
         forecast=TemperatureForecastConfig(

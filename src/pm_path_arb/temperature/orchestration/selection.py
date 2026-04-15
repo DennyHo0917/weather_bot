@@ -17,7 +17,6 @@ from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, Temperatur
 
 _FORCED_BUY_NO_DECISION_REASONS = {
     "same_day_prediction_outside_range_no",
-    "next_day_prediction_outside_range_no",
     "official_new_high_invalidated_lower_exact_bucket",
 }
 
@@ -67,7 +66,6 @@ class TemperatureTopKSelectionService:
                 exposure=exposure.model_copy(deep=True),
                 kill_switch=kill_switch,
                 same_day_no_anchor_state=cycle_input.same_day_no_anchor_state,
-                next_day_no_anchor_state=cycle_input.next_day_no_anchor_state,
                 alpha=alpha,
                 pricing=pricing,
                 execution=execution,

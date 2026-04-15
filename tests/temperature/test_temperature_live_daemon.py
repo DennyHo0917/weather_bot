@@ -25,7 +25,6 @@ from pm_path_arb.temperature.models import (
     TemperatureDistribution,
     TemperatureCityProfile,
     TemperatureMarketEvent,
-    TemperatureNextDayNoAnchorState,
     TemperatureSameDayNoAnchorState,
     TemperatureOrder,
     TemperatureRun,
@@ -301,46 +300,6 @@ class _FakeSettlementService:
             canceled_open_order_count=0,
             warnings=["settlement_warning"],
             tasks=[],
-        )
-
-
-class _FakeAutomationServiceWithNextDayAnchor:
-    def __init__(self) -> None:
-        self.calls = []
-
-    def run_once(self, **kwargs) -> TemperaturePaperAutomationResult:
-        self.calls.append(kwargs)
-        now = kwargs["now"]
-        state = TemperatureNextDayNoAnchorState(
-            market_event_id="event-1",
-            city_key="london",
-            timezone="Europe/London",
-            target_date=datetime(2026, 12, 31, tzinfo=UTC).date(),
-            reference_unit="C",
-            anchor_predicted_bucket=16,
-            anchored_at=now,
-            source_name="wunderground.com",
-            source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
-            forecast_id=f"official-{len(self.calls)}",
-            last_seen_predicted_bucket=16,
-            last_seen_at=now,
-        )
-        return TemperaturePaperAutomationResult(
-            eligible_event_count=0,
-            session_result=TemperaturePaperSessionResult(
-                run=TemperatureRun(
-                    run_id=kwargs["run_id"],
-                    mode=TemperatureRuntimeMode.LIVE,
-                    active_city_keys=["london"],
-                    started_at=now,
-                    updated_at=now,
-                ),
-                batch_result=TemperaturePaperBatchResult(
-                    ledger=PaperExecutionLedger(),
-                    exposure=TemperatureExposureSnapshot(),
-                ),
-                next_day_no_anchor_states={"event-1": state},
-            ),
         )
 
 
@@ -1695,28 +1654,6 @@ def test_env_driven_temperature_live_cycle_runner_skips_breakout_when_global_sca
 
     assert report.discovery_mode == "t1_maintenance"
     assert seen["breakout_called"] is False
-
-
-def test_env_driven_temperature_live_cycle_runner_carries_forward_next_day_anchor_states() -> None:
-    automation_service = _FakeAutomationServiceWithNextDayAnchor()
-    settlement_service = _FakeSettlementService()
-    stack = SimpleNamespace(
-        strategy_config=_strategy_config(),
-        automation_service=automation_service,
-        live_reconciliation_service=_FakeLiveReconciliationService(),
-        settlement_service=settlement_service,
-        settlement_feedback_service=TemperatureSettlementFeedbackService(),
-    )
-    context = SimpleNamespace(
-        env_settings=EnvSettings(polymarket_automation_enabled=True),
-    )
-
-    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
-    runner.run_cycle(1)
-    runner.run_cycle(2)
-
-    assert automation_service.calls[0]["initial_next_day_no_anchor_states"] == {}
-    assert "event-1" in automation_service.calls[1]["initial_next_day_no_anchor_states"]
 
 
 def test_env_driven_temperature_live_cycle_runner_carries_forward_same_day_anchor_states() -> None:

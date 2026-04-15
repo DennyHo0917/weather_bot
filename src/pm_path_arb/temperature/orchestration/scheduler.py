@@ -26,7 +26,6 @@ from pm_path_arb.temperature.models import (
     TemperatureCityProfile,
     TemperatureDistribution,
     TemperatureMarketEvent,
-    TemperatureNextDayNoAnchorState,
     TemperatureRun,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
@@ -56,7 +55,6 @@ class TemperaturePaperCycleInput(TemperatureBaseModel):
     allow_buy_no: bool = True
     allowed_token_ids: tuple[str, ...] | None = None
     same_day_no_anchor_state: TemperatureSameDayNoAnchorState | None = None
-    next_day_no_anchor_state: TemperatureNextDayNoAnchorState | None = None
     remaining_t1_cycles: int | None = None
     fee_rate_bps: Decimal = Decimal("0")
     maintenance_only: bool = False
@@ -140,7 +138,6 @@ class TemperaturePaperScheduler:
                 allow_buy_no=cycle_input.allow_buy_no,
                 allowed_token_ids=cycle_input.allowed_token_ids,
                 same_day_no_anchor_state=cycle_input.same_day_no_anchor_state,
-                next_day_no_anchor_state=cycle_input.next_day_no_anchor_state,
                 exposure=working_exposure.model_copy(deep=True),
                 kill_switch=kill_switch,
                 alpha=alpha,
@@ -166,14 +163,7 @@ class TemperaturePaperScheduler:
                     now=now,
                     configured_order_shares=risk.order_shares,
                     remaining_t1_cycles=cycle_input.remaining_t1_cycles,
-                    cancel_stale_next_day_buy_no_orders=(
-                        cycle_result.next_day_no_anchor_shift_confirmed
-                        or (
-                            cycle_result.next_day_no_anchor_state is not None
-                            and cycle_result.next_day_no_anchor_state.pending_predicted_bucket
-                            is not None
-                        )
-                    ),
+                    cancel_stale_next_day_buy_no_orders=False,
                 )
             )
             execution_result = None

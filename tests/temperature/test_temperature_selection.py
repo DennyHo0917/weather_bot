@@ -125,7 +125,7 @@ def _preview_with_forced_buy_no(
     event: TemperatureMarketEvent,
     *,
     token_id: str,
-    decision_reason: str = "next_day_prediction_outside_range_no",
+    decision_reason: str = "same_day_prediction_outside_range_no",
 ) -> object:
     return SimpleNamespace(
         risk_batch=SimpleNamespace(
@@ -226,7 +226,7 @@ def test_top_k_selection_service_keeps_existing_inventory_events_for_maintenance
     assert filtered_inputs[1].allowed_token_ids == ()
 
 
-def test_top_k_selection_service_keeps_forced_next_day_buy_no_tokens() -> None:
+def test_top_k_selection_service_keeps_forced_same_day_buy_no_tokens() -> None:
     london = _event("event-london", "london", "token-london")
     madrid = _event("event-madrid", "madrid", "token-madrid")
     service = TemperatureTopKSelectionService(
