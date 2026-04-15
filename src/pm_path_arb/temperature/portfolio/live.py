@@ -14,6 +14,7 @@ from pm_path_arb.temperature.execution import (
     TemperaturePositionLifecycleService,
 )
 from pm_path_arb.temperature.models import (
+    FillJournalRecord,
     ObservedOpenOrder,
     ObservedPortfolioState,
     OrderJournalRecord,
@@ -28,7 +29,7 @@ from pm_path_arb.temperature.portfolio.reconciliation import (
     PortfolioReconciliationResult,
     TemperaturePortfolioReconciliationService,
 )
-from pm_path_arb.temperature.types import PositionState, TemperatureOrderState
+from pm_path_arb.temperature.types import PositionState, TemperatureEntrySource, TemperatureOrderState
 
 
 def _string_or_none(value: Any) -> str | None:
@@ -69,6 +70,84 @@ def _parse_side_or_none(value: Any) -> Side | None:
 
 def _sum_optional_decimals(values: list[Decimal | None]) -> Decimal:
     return sum((value for value in values if value is not None), start=Decimal("0"))
+
+
+class _PersistedPositionSourceSnapshot(TemperatureBaseModel):
+    open_size: Decimal = Decimal("0")
+    ordinary_open_size: Decimal = Decimal("0")
+    breakout_open_size: Decimal = Decimal("0")
+    pullback_open_size: Decimal = Decimal("0")
+
+
+def _scale_persisted_position_source_snapshot(
+    snapshot: _PersistedPositionSourceSnapshot,
+    *,
+    new_open_size: Decimal,
+) -> _PersistedPositionSourceSnapshot:
+    if snapshot.open_size <= 0 or new_open_size <= 0:
+        return _PersistedPositionSourceSnapshot(open_size=max(new_open_size, Decimal("0")))
+    ratio = new_open_size / snapshot.open_size
+    return _PersistedPositionSourceSnapshot(
+        open_size=new_open_size,
+        ordinary_open_size=snapshot.ordinary_open_size * ratio,
+        breakout_open_size=snapshot.breakout_open_size * ratio,
+        pullback_open_size=snapshot.pullback_open_size * ratio,
+    )
+
+
+def _build_persisted_position_source_snapshots(
+    *,
+    order_records_by_id: dict[str, OrderJournalRecord],
+    fill_records: list[FillJournalRecord],
+) -> dict[str, _PersistedPositionSourceSnapshot]:
+    snapshots: dict[str, _PersistedPositionSourceSnapshot] = {}
+    for fill in sorted(fill_records, key=lambda item: (item.created_at, item.fill_id)):
+        snapshot = snapshots.get(fill.token_id, _PersistedPositionSourceSnapshot())
+        if fill.side is Side.BUY:
+            snapshot.open_size += fill.size
+            order_record = order_records_by_id.get(fill.order_id)
+            if (
+                order_record is not None
+                and order_record.side is Side.BUY
+                and order_record.position_id is None
+            ):
+                if order_record.entry_source is TemperatureEntrySource.ORDINARY:
+                    snapshot.ordinary_open_size += fill.size
+                elif order_record.entry_source is TemperatureEntrySource.BREAKOUT:
+                    snapshot.breakout_open_size += fill.size
+                elif order_record.entry_source is TemperatureEntrySource.PULLBACK:
+                    snapshot.pullback_open_size += fill.size
+            snapshots[fill.token_id] = snapshot
+            continue
+
+        resulting_open_size = fill.resulting_position_size
+        if resulting_open_size is None:
+            resulting_open_size = max(snapshot.open_size - fill.size, Decimal("0"))
+        snapshots[fill.token_id] = _scale_persisted_position_source_snapshot(
+            snapshot,
+            new_open_size=resulting_open_size,
+        )
+    return snapshots
+
+
+def _apply_persisted_position_source_snapshot(
+    *,
+    position: PositionThesis,
+    persisted_snapshot: _PersistedPositionSourceSnapshot | None,
+) -> PositionThesis:
+    if persisted_snapshot is None or position.open_size <= 0 or persisted_snapshot.open_size <= 0:
+        return position
+    scaled = _scale_persisted_position_source_snapshot(
+        persisted_snapshot,
+        new_open_size=position.open_size,
+    )
+    return position.model_copy(
+        update={
+            "ordinary_open_size": scaled.ordinary_open_size,
+            "breakout_open_size": scaled.breakout_open_size,
+            "pullback_open_size": scaled.pullback_open_size,
+        }
+    )
 
 
 def _build_position_performance_record(
@@ -299,12 +378,14 @@ class TemperatureLivePortfolioReconciliationService:
                 )
             )
 
+        persisted_position_sources = self._load_persisted_position_source_snapshots()
         updated_ledger = ledger.model_copy(deep=True)
         updated_ledger.open_orders = {order.order_id: order for order in updated_orders}
         updated_ledger.positions = self._sync_positions_from_observed(
             positions=reconciliation.positions,
             observed=observed,
             now=now,
+            persisted_position_sources=persisted_position_sources,
         )
         return TemperatureLivePortfolioReconciliationResult(
             observed=observed,
@@ -653,6 +734,17 @@ class TemperatureLivePortfolioReconciliationService:
             return {}
         try:
             return self._execution_journal_store.load_latest_order_records()
+        except Exception:
+            return {}
+
+    def _load_persisted_position_source_snapshots(self) -> dict[str, _PersistedPositionSourceSnapshot]:
+        if self._execution_journal_store is None:
+            return {}
+        try:
+            return _build_persisted_position_source_snapshots(
+                order_records_by_id=self._execution_journal_store.load_latest_order_records(),
+                fill_records=self._execution_journal_store.load_fill_records(),
+            )
         except Exception:
             return {}
 
@@ -1182,7 +1274,9 @@ class TemperatureLivePortfolioReconciliationService:
         positions: list[PositionThesis],
         observed: ObservedPortfolioState,
         now: datetime,
+        persisted_position_sources: dict[str, _PersistedPositionSourceSnapshot] | None = None,
     ) -> dict[str, PositionThesis]:
+        restored_sources = persisted_position_sources or {}
         positions_by_token = {position.token_id: position for position in positions if position.open_size > 0}
 
         for token_id, observed_size in observed.position_sizes_by_token.items():
@@ -1192,29 +1286,37 @@ class TemperatureLivePortfolioReconciliationService:
 
             existing = positions_by_token.get(token_id)
             if existing is None:
-                positions_by_token[token_id] = PositionThesis(
-                    position_id=f"pos:{token_id}",
-                    token_id=token_id,
-                    status=PositionState.ORPHANED_NEEDS_RECONCILE,
-                    entry_fair_value=Decimal("0"),
-                    latest_fair_value=Decimal("0"),
-                    entry_distribution_id="live_observed_reconcile",
-                    latest_distribution_id="live_observed_reconcile",
-                    entry_price=Decimal("0"),
-                    current_price=None,
-                    open_size=observed_size,
-                    created_at=now,
-                    updated_at=now,
+                positions_by_token[token_id] = _apply_persisted_position_source_snapshot(
+                    position=PositionThesis(
+                        position_id=f"pos:{token_id}",
+                        token_id=token_id,
+                        status=PositionState.ORPHANED_NEEDS_RECONCILE,
+                        entry_fair_value=Decimal("0"),
+                        latest_fair_value=Decimal("0"),
+                        entry_distribution_id="live_observed_reconcile",
+                        latest_distribution_id="live_observed_reconcile",
+                        entry_price=Decimal("0"),
+                        current_price=None,
+                        open_size=observed_size,
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                    persisted_snapshot=restored_sources.get(token_id),
                 )
                 continue
 
+            refreshed = existing
             if existing.open_size != observed_size or existing.updated_at != now:
-                positions_by_token[token_id] = existing.model_copy(
+                refreshed = existing.model_copy(
                     update={
                         "open_size": observed_size,
                         **_scale_position_sources(existing, new_open_size=observed_size),
                         "updated_at": now,
                     }
                 )
+            positions_by_token[token_id] = _apply_persisted_position_source_snapshot(
+                position=refreshed,
+                persisted_snapshot=restored_sources.get(token_id),
+            )
 
         return positions_by_token

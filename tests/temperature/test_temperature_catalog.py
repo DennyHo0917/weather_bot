@@ -142,8 +142,10 @@ def test_temperature_market_catalog_service_normalizes_gamma_event_payload() -> 
     event = snapshot.eligible_events[0]
     assert event.city_key == "shanghai"
     assert event.state is TemperatureMarketState.ELIGIBLE
+    assert event.metric is TemperatureMetric.DAILY_HIGH
     assert event.resolution_source.url == "https://www.wunderground.com/history/daily/cn/shanghai/ZSPD"
     assert event.resolution_source.source_name == "wunderground.com"
+    assert event.resolution_source.metric is TemperatureMetric.DAILY_HIGH
     assert event.resolution_source.metadata["parse_status"] == "parsed"
     assert [bucket.token_id for bucket in event.buckets] == ["yes-token-1", "yes-token-2"]
     assert event.buckets[0].no_token_id == "no-token-1"
@@ -251,6 +253,97 @@ def test_temperature_market_catalog_service_rejects_non_wunderground_resolution_
     assert snapshot.eligible_events == []
     assert len(snapshot.rejected_events) == 1
     assert snapshot.rejected_events[0].reason is MarketRejectionReason.UNSUPPORTED_RESOLUTION_SOURCE
+
+
+def test_temperature_market_catalog_service_rejects_low_temperature_events() -> None:
+    service = TemperatureMarketCatalogService()
+    city = CatalogCityContext(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+    )
+    snapshot = service.discover_from_event_payloads(
+        city,
+        [
+            {
+                "id": "event-low",
+                "slug": "lowest-temperature-in-london-on-april-15-2026",
+                "title": "Lowest temperature in London on April 15, 2026",
+                "resolutionSource": "https://www.wunderground.com/history/daily/gb/london/EGLL",
+                "endDate": "2026-04-15T18:00:00Z",
+                "markets": [
+                    {
+                        "id": "market-1",
+                        "conditionId": "condition-1",
+                        "question": "11C",
+                        "clobTokenIds": '["yes-token-1","no-token-1"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.20",
+                        "bestAsk": "0.24",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                    {
+                        "id": "market-2",
+                        "conditionId": "condition-2",
+                        "question": "12C",
+                        "clobTokenIds": '["yes-token-2","no-token-2"]',
+                        "outcomes": '["Yes","No"]',
+                        "bestBid": "0.19",
+                        "bestAsk": "0.25",
+                        "tickSize": "0.01",
+                        "minOrderSize": "1",
+                        "active": True,
+                    },
+                ],
+            }
+        ],
+    )
+
+    assert snapshot.eligible_events == []
+    assert len(snapshot.rejected_events) == 1
+    assert snapshot.rejected_events[0].reason is MarketRejectionReason.WRONG_METRIC
+    assert "daily_high metric" in snapshot.rejected_events[0].details
+
+
+def test_temperature_market_catalog_service_infers_city_name_from_low_temperature_slug() -> None:
+    service = TemperatureMarketCatalogService()
+
+    city_name = service.infer_city_name(
+        {
+            "slug": "lowest-temperature-in-tel-aviv-on-april-15-2026",
+        }
+    )
+
+    assert city_name == "tel aviv"
+
+
+class _GlobalSearchSourceWithLowTemperatureEvent:
+    def public_search(self, **kwargs):
+        return {
+            "events": [
+                {
+                    "id": "event-low",
+                    "slug": "lowest-temperature-in-oslo-on-april-2-2026",
+                    "title": "Lowest temperature in Oslo on April 2, 2026",
+                }
+            ]
+        }
+
+    def list_events(self, *, active_only: bool = True, limit: int = 100, offset: int = 0):
+        assert active_only is True
+        assert limit == 200
+        assert offset == 0
+        return []
+
+
+def test_temperature_market_catalog_service_scans_low_temperature_events_for_metric_classification() -> None:
+    service = TemperatureMarketCatalogService(search_source=_GlobalSearchSourceWithLowTemperatureEvent())
+
+    payloads = service.scan_active_event_payloads()
+
+    assert {payload["id"] for payload in payloads} == {"event-low"}
 
 
 class _SearchSourceWithEventDetail:

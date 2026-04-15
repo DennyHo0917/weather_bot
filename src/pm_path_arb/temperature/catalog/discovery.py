@@ -21,17 +21,67 @@ from pm_path_arb.temperature.models.common import ResolutionSource, TemperatureB
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.types import TemperatureMarketState, TemperatureMetric
 
-_TEMPERATURE_EVENT_PATTERNS: tuple[re.Pattern[str], ...] = (
+_CITY_INFERENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bhighest temperature in (?P<city>.+?) on\b", re.IGNORECASE),
     re.compile(r"\bhigh temperature in (?P<city>.+?) on\b", re.IGNORECASE),
     re.compile(r"\bforecast high in (?P<city>.+?) on\b", re.IGNORECASE),
+    re.compile(r"\blowest temperature in (?P<city>.+?) on\b", re.IGNORECASE),
+    re.compile(r"\blow temperature in (?P<city>.+?) on\b", re.IGNORECASE),
+    re.compile(r"\bforecast low in (?P<city>.+?) on\b", re.IGNORECASE),
     re.compile(r"\btemperature in (?P<city>.+?) on\b", re.IGNORECASE),
 )
-_SLUG_CITY_PATTERN = re.compile(
-    r"^(?P<city>[a-z0-9-]+?)-(?:high|highest)(?:-temperature)?-",
-    re.IGNORECASE,
+_HIGH_TEMPERATURE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bhighest temperature\b", re.IGNORECASE),
+    re.compile(r"\bhigh temperature\b", re.IGNORECASE),
+    re.compile(r"\bforecast high\b", re.IGNORECASE),
+    re.compile(r"\bdaily high\b", re.IGNORECASE),
+    re.compile(r"\bmaximum temperature\b", re.IGNORECASE),
+    re.compile(r"\bmax temperature\b", re.IGNORECASE),
 )
-_TEMPERATURE_KEYWORDS = ("temperature", "highest temperature", "high temperature", "forecast high")
+_LOW_TEMPERATURE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\blowest temperature\b", re.IGNORECASE),
+    re.compile(r"\blow temperature\b", re.IGNORECASE),
+    re.compile(r"\bforecast low\b", re.IGNORECASE),
+    re.compile(r"\bdaily low\b", re.IGNORECASE),
+    re.compile(r"\bminimum temperature\b", re.IGNORECASE),
+    re.compile(r"\bmin temperature\b", re.IGNORECASE),
+)
+_HIGH_TEMPERATURE_SLUG_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:^|-)highest-temperature(?:-|$)", re.IGNORECASE),
+    re.compile(r"(?:^|-)high-temperature(?:-|$)", re.IGNORECASE),
+    re.compile(r"(?:^|-)forecast-high(?:-|$)", re.IGNORECASE),
+    re.compile(r"(?:^|-)maximum-temperature(?:-|$)", re.IGNORECASE),
+    re.compile(r"(?:^|-)max-temperature(?:-|$)", re.IGNORECASE),
+)
+_LOW_TEMPERATURE_SLUG_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:^|-)lowest-temperature(?:-|$)", re.IGNORECASE),
+    re.compile(r"(?:^|-)low-temperature(?:-|$)", re.IGNORECASE),
+    re.compile(r"(?:^|-)forecast-low(?:-|$)", re.IGNORECASE),
+    re.compile(r"(?:^|-)minimum-temperature(?:-|$)", re.IGNORECASE),
+    re.compile(r"(?:^|-)min-temperature(?:-|$)", re.IGNORECASE),
+)
+_SLUG_CITY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^(?P<city>[a-z0-9-]+?)-(?:high|highest|low|lowest)(?:-temperature)?-", re.IGNORECASE),
+    re.compile(r"^(?P<city>[a-z0-9-]+?)-(?:forecast-high|forecast-low)-", re.IGNORECASE),
+    re.compile(r"^(?P<city>[a-z0-9-]+?)-(?:maximum|min(?:imum)?)(?:-temperature)?-", re.IGNORECASE),
+    re.compile(
+        r"^(?:highest|high|lowest|low)(?:-temperature)?-in-(?P<city>[a-z0-9-]+?)-on-",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^(?:forecast-high|forecast-low)-in-(?P<city>[a-z0-9-]+?)-on-", re.IGNORECASE),
+    re.compile(r"^(?:maximum|min(?:imum)?)(?:-temperature)?-in-(?P<city>[a-z0-9-]+?)-on-", re.IGNORECASE),
+)
+_TEMPERATURE_KEYWORDS = (
+    "temperature",
+    "highest temperature",
+    "high temperature",
+    "forecast high",
+    "lowest temperature",
+    "low temperature",
+    "forecast low",
+    "maximum temperature",
+    "minimum temperature",
+)
 _GLOBAL_TEMPERATURE_SEARCH_QUERIES = (
     "highest temperature",
     "temperature in",
@@ -286,7 +336,7 @@ class TemperatureMarketCatalogService:
             text = str(raw_value or "").strip()
             if not text:
                 continue
-            for pattern in _TEMPERATURE_EVENT_PATTERNS:
+            for pattern in _CITY_INFERENCE_PATTERNS:
                 match = pattern.search(text)
                 if match is None:
                     continue
@@ -295,8 +345,10 @@ class TemperatureMarketCatalogService:
                     return city
         slug = str(event_payload.get("slug") or "").strip()
         if slug:
-            match = _SLUG_CITY_PATTERN.search(slug)
-            if match is not None:
+            for pattern in _SLUG_CITY_PATTERNS:
+                match = pattern.search(slug)
+                if match is None:
+                    continue
                 city = _clean_city_name(match.group("city").replace("-", " "))
                 if city:
                     return city
@@ -403,6 +455,14 @@ class TemperatureMarketCatalogService:
     ) -> TemperatureMarketEvent | MarketRejectionRecord:
         event_id = str(event_payload.get("id") or event_payload.get("slug") or "")
         title = str(event_payload.get("title") or event_payload.get("question") or city.display_name)
+        metric = _infer_temperature_metric(event_payload)
+        if metric is None:
+            return MarketRejectionRecord(
+                market_event_id=f"{city.city_key}:{event_id or title.casefold().replace(' ', '-')}",
+                city_key=city.city_key,
+                reason=MarketRejectionReason.WRONG_METRIC,
+                details="temperature market must explicitly resolve on a daily high or daily low metric",
+            )
         markets = event_payload.get("markets") or []
         if not isinstance(markets, list) or not markets:
             return MarketRejectionRecord(
@@ -416,7 +476,7 @@ class TemperatureMarketCatalogService:
         target_date = self._infer_target_date(event_payload, city.timezone)
         resolution_source = self._resolution_parser.build_resolution_source(
             timezone=city.timezone,
-            metric=TemperatureMetric.DAILY_HIGH,
+            metric=metric,
             text_candidates=(
                 event_payload.get("resolutionSource"),
                 event_payload.get("resolution_source"),
@@ -497,7 +557,7 @@ class TemperatureMarketCatalogService:
             target_date=target_date,
             event_id=event_id or f"{city.city_key}:{title.casefold()}",
             event_slug=str(event_payload.get("slug") or event_id or title.casefold().replace(" ", "-")),
-            metric=TemperatureMetric.DAILY_HIGH,
+            metric=metric,
             resolution_source=resolution_source,
             state=TemperatureMarketState.NORMALIZED,
             buckets=sorted(
@@ -573,6 +633,31 @@ def _parse_optional_decimal(value: Any) -> Any:
     if value in (None, ""):
         return None
     return parse_decimal(value)
+
+
+def _infer_temperature_metric(event_payload: dict[str, Any]) -> TemperatureMetric | None:
+    text_haystack = " | ".join(
+        [
+            str(event_payload.get("title") or ""),
+            str(event_payload.get("question") or ""),
+            str(event_payload.get("description") or ""),
+            str(event_payload.get("rules") or ""),
+            str(event_payload.get("resolutionSource") or ""),
+            str(event_payload.get("resolution_source") or ""),
+        ]
+    )
+    slug = str(event_payload.get("slug") or "")
+    high_match = any(pattern.search(text_haystack) for pattern in _HIGH_TEMPERATURE_PATTERNS) or any(
+        pattern.search(slug) for pattern in _HIGH_TEMPERATURE_SLUG_PATTERNS
+    )
+    low_match = any(pattern.search(text_haystack) for pattern in _LOW_TEMPERATURE_PATTERNS) or any(
+        pattern.search(slug) for pattern in _LOW_TEMPERATURE_SLUG_PATTERNS
+    )
+    if high_match and not low_match:
+        return TemperatureMetric.DAILY_HIGH
+    if low_match and not high_match:
+        return TemperatureMetric.DAILY_LOW
+    return None
 
 
 def _derive_no_best_bid(best_ask: Any) -> Any:

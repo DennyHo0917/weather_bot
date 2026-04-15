@@ -19,6 +19,7 @@ class TemperatureAlphaStatus(str, Enum):
 
 class TemperatureMetric(str, Enum):
     DAILY_HIGH = "daily_high"
+    DAILY_LOW = "daily_low"
 
 
 class TemperatureRunState(str, Enum):
