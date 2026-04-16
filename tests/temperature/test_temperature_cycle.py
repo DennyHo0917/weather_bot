@@ -2414,7 +2414,7 @@ def test_temperature_entry_cycle_breakout_only_respects_breakout_enabled_flag() 
     assert result.execution_intents == []
 
 
-def test_temperature_entry_cycle_breakout_only_builds_upper_no_candidates_after_shanghai_pullback_gate() -> None:
+def test_temperature_entry_cycle_breakout_only_ignores_pullback_signal_after_retirement() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 7, 5, tzinfo=UTC)
     event = TemperatureMarketEvent(
@@ -2525,17 +2525,8 @@ def test_temperature_entry_cycle_breakout_only_builds_upper_no_candidates_after_
         breakout_signal_types=("first_pullback",),
     )
 
-    assert {candidate.token_id for candidate in result.planned_candidates} == {
-        "no-token-20",
-        "no-token-21",
-    }
-    assert {
-        candidate.decision_reason for candidate in result.planned_candidates
-    } == {"official_first_pullback_invalidated_higher_bucket"}
-    assert {intent.token_id for intent in result.execution_intents} == {
-        "no-token-20",
-        "no-token-21",
-    }
+    assert result.planned_candidates == []
+    assert result.execution_intents == []
 
 
 def test_temperature_entry_cycle_breakout_only_respects_pullback_enabled_flag() -> None:
@@ -3825,7 +3816,7 @@ def test_temperature_entry_cycle_breakout_avoids_current_fahrenheit_50_51_bucket
     assert breakout_tokens == {"no-token-46-47", "no-token-48-49"}
 
 
-def test_temperature_entry_cycle_pullback_breakout_uses_fahrenheit_upper_bounds() -> None:
+def test_temperature_entry_cycle_ignores_pullback_signal_for_fahrenheit_markets_after_retirement() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 1, 22, 10, tzinfo=UTC)
 
@@ -3860,9 +3851,5 @@ def test_temperature_entry_cycle_pullback_breakout_uses_fahrenheit_upper_bounds(
         breakout_signal_types=("first_pullback",),
     )
 
-    pullback_tokens = {
-        candidate.token_id
-        for candidate in result.planned_candidates
-        if candidate.decision_reason == "official_first_pullback_invalidated_higher_bucket"
-    }
-    assert "no-token-58-59" in pullback_tokens
+    assert result.planned_candidates == []
+    assert result.execution_intents == []

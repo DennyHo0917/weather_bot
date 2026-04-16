@@ -5,7 +5,10 @@ from decimal import Decimal
 
 from pydantic import Field
 
-from pm_path_arb.temperature.entry_sources import is_ordinary_entry_reason
+from pm_path_arb.temperature.entry_sources import (
+    entry_source_from_intent_reason,
+    is_ordinary_entry_reason,
+)
 from pm_path_arb.temperature.config import (
     TemperatureAlphaConfig,
     TemperatureExecutionConfig,
@@ -43,7 +46,121 @@ from pm_path_arb.temperature.risk import (
     TemperatureExposureSnapshot,
     TemperatureKillSwitchState,
 )
-from pm_path_arb.temperature.types import ExecutionIntentAction
+from pm_path_arb.temperature.types import ExecutionIntentAction, TemperatureEntrySource
+
+_BREAKOUT_CONVERSION_CANCEL_REASON = "ordinary_position_converted_to_breakout"
+
+
+def _is_position_maintenance_intent(intent: ExecutionIntent) -> bool:
+    return intent.position_id is not None and (
+        intent.order_id is not None
+        or intent.action is ExecutionIntentAction.EXIT
+    )
+
+
+def _rewrite_maintenance_intents_for_breakout_conversion(
+    *,
+    intents: list[ExecutionIntent],
+    converted_tokens: set[str],
+    now: datetime,
+) -> list[ExecutionIntent]:
+    rewritten: list[ExecutionIntent] = []
+    converted_exit_order_ids: set[str] = set()
+    for intent in intents:
+        if intent.token_id not in converted_tokens or not _is_position_maintenance_intent(intent):
+            rewritten.append(intent)
+            continue
+        if intent.order_id is None:
+            # Drop synthetic EXIT intents; this position is now converted to breakout handling.
+            continue
+        if intent.action is ExecutionIntentAction.CANCEL:
+            rewritten.append(intent)
+            converted_exit_order_ids.add(intent.order_id)
+            continue
+        if intent.order_id in converted_exit_order_ids:
+            continue
+        rewritten.append(
+            ExecutionIntent(
+                intent_id=f"{intent.order_id}:cancel:convert-breakout",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=intent.token_id,
+                order_id=intent.order_id,
+                position_id=intent.position_id,
+                reason=_BREAKOUT_CONVERSION_CANCEL_REASON,
+                created_at=now,
+            )
+        )
+        converted_exit_order_ids.add(intent.order_id)
+    return rewritten
+
+
+def _reconcile_breakout_entry_against_maintenance_exit(
+    *,
+    maintenance_intents: list[ExecutionIntent],
+    entry_intents: list[ExecutionIntent],
+    ledger: PaperExecutionLedger,
+    now: datetime,
+) -> tuple[list[ExecutionIntent], list[ExecutionIntent], bool]:
+    position_maintenance_tokens = {
+        intent.token_id
+        for intent in maintenance_intents
+        if _is_position_maintenance_intent(intent)
+    }
+    if not position_maintenance_tokens:
+        return maintenance_intents, entry_intents, False
+
+    converted_tokens: set[str] = set()
+    rewritten_entries: list[ExecutionIntent] = []
+    for intent in entry_intents:
+        if (
+            intent.action is not ExecutionIntentAction.CREATE
+            or entry_source_from_intent_reason(intent.reason) is not TemperatureEntrySource.BREAKOUT
+            or intent.token_id not in position_maintenance_tokens
+        ):
+            rewritten_entries.append(intent)
+            continue
+
+        position = ledger.positions.get(intent.token_id)
+        if position is None:
+            rewritten_entries.append(intent)
+            continue
+
+        ordinary_effective_size = position.source_open_size(
+            TemperatureEntrySource.ORDINARY,
+            include_unclassified_in_ordinary=True,
+        )
+        if ordinary_effective_size <= 0:
+            rewritten_entries.append(intent)
+            continue
+
+        converted_breakout_size = position.breakout_open_size + ordinary_effective_size
+        ledger.positions[intent.token_id] = position.model_copy(
+            update={
+                "ordinary_open_size": Decimal("0"),
+                "breakout_open_size": converted_breakout_size,
+                "exit_required": False,
+                "updated_at": now,
+            }
+        )
+        converted_tokens.add(intent.token_id)
+
+        supplement_size = max(intent.size - converted_breakout_size, Decimal("0"))
+        if supplement_size <= 0:
+            continue
+        rewritten_entries.append(
+            intent.model_copy(
+                update={"size": supplement_size}
+            )
+        )
+
+    if not converted_tokens:
+        return maintenance_intents, rewritten_entries, False
+    rewritten_maintenance = _rewrite_maintenance_intents_for_breakout_conversion(
+        intents=maintenance_intents,
+        converted_tokens=converted_tokens,
+        now=now,
+    )
+    return rewritten_maintenance, rewritten_entries, True
 
 
 class TemperaturePaperCycleInput(TemperatureBaseModel):
@@ -197,9 +314,26 @@ class TemperaturePaperScheduler:
                     )
                 ]
             )
+            reconciled_maintenance_intents, executable_entry_intents, ledger_reclassified_for_breakout = (
+                _reconcile_breakout_entry_against_maintenance_exit(
+                    maintenance_intents=list(maintenance_result.execution_intents),
+                    entry_intents=executable_entry_intents,
+                    ledger=working_ledger,
+                    now=now,
+                )
+            )
+            maintenance_result = maintenance_result.model_copy(
+                update={"execution_intents": reconciled_maintenance_intents}
+            )
             combined_intents: list[ExecutionIntent] = (
                 list(maintenance_result.execution_intents) + executable_entry_intents
             )
+            if ledger_reclassified_for_breakout and (self._execution_backend is None or not combined_intents):
+                working_exposure = self._exposure_builder.from_ledger(
+                    ledger=working_ledger,
+                    events=list(market_registry.values()),
+                    previous=working_exposure,
+                )
             if self._execution_backend is not None and combined_intents:
                 fair_values_by_token = {
                     fair_value.token_id: fair_value for fair_value in cycle_result.fair_values

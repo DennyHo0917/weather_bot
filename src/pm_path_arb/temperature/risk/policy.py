@@ -43,7 +43,6 @@ _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON = "official_new_high_invalidated_lower_exa
 _PULLBACK_BREAKOUT_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
 _SAME_DAY_BREAKOUT_NO_REASONS = {
     _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON,
-    _PULLBACK_BREAKOUT_NO_REASON,
 }
 
 
@@ -127,8 +126,6 @@ def _buy_no_size_limit(
     if candidate.side != "buy_no":
         return None
     source = entry_source_from_candidate(candidate)
-    if source is TemperatureEntrySource.PULLBACK:
-        return risk.pullback_order_shares
     if source is TemperatureEntrySource.BREAKOUT:
         return risk.breakout_order_shares
     if risk.order_shares is None:
@@ -144,22 +141,27 @@ def _buy_no_source_active_size(
     source = entry_source_from_candidate(candidate)
     if source is TemperatureEntrySource.BREAKOUT:
         return exposure.breakout_active_entry_size(candidate.token_id)
-    if source is TemperatureEntrySource.PULLBACK:
-        return exposure.pullback_active_entry_size(candidate.token_id)
     return exposure.ordinary_active_entry_size(candidate.token_id)
+
+
+def _buy_no_source_slot_occupied(
+    *,
+    candidate: TradeCandidate,
+    exposure: TemperatureExposureSnapshot,
+) -> bool:
+    return _buy_no_source_active_size(candidate=candidate, exposure=exposure) > 0
 
 
 def _proposed_entry_size(
     *,
     candidate: TradeCandidate,
     bucket: TemperatureBucketMarket,
-    source_active_size: Decimal,
     buy_no_size_cap: Decimal | None,
     risk: TemperatureRiskConfig,
 ) -> Decimal:
+    del candidate
     if buy_no_size_cap is not None:
-        requested_size = max(buy_no_size_cap - source_active_size, Decimal("0"))
-        return requested_size.quantize(Decimal("1.000000"))
+        return buy_no_size_cap.quantize(Decimal("1.000000"))
 
     if risk.order_shares is not None:
         requested_size = risk.order_shares
@@ -456,22 +458,21 @@ class TemperatureRiskPolicyService:
                 ),
                 decided_at=now,
             )
-        source_active_size = _buy_no_source_active_size(candidate=candidate, exposure=exposure)
+        if _is_pullback_breakout_no_candidate(candidate):
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="pullback_breakout_retired",
+                details="pullback breakout entries have been retired and are no longer tradable",
+                decided_at=now,
+            )
         buy_no_size_cap = _buy_no_size_limit(
             candidate=candidate,
             bucket=bucket,
             forecast_snapshot=forecast_snapshot,
             risk=risk,
         )
-        if _is_pullback_breakout_no_candidate(candidate) and buy_no_size_cap is None:
-            return RiskDecision(
-                candidate_id=candidate.candidate_id,
-                token_id=candidate.token_id,
-                approved=False,
-                reason="pullback_order_shares_not_configured",
-                details="pullback breakout candidates require pullback_order_shares",
-                decided_at=now,
-            )
         if _is_new_high_breakout_no_candidate(candidate) and buy_no_size_cap is None:
             return RiskDecision(
                 candidate_id=candidate.candidate_id,
@@ -493,18 +494,17 @@ class TemperatureRiskPolicyService:
                 details="ordinary buy_no cannot add while the token already has a live exit order",
                 decided_at=now,
             )
-        if (
-            buy_no_size_cap is not None
-            and source_active_size >= buy_no_size_cap
-        ):
+        if _buy_no_source_slot_occupied(candidate=candidate, exposure=exposure):
+            source = entry_source_from_candidate(candidate)
+            source_label = "breakout" if source is TemperatureEntrySource.BREAKOUT else "ordinary"
             return RiskDecision(
                 candidate_id=candidate.candidate_id,
                 token_id=candidate.token_id,
                 approved=False,
                 reason="buy_no_size_limit_reached",
                 details=(
-                    f"buy_no source-active size {source_active_size} already reached configured limit "
-                    f"{buy_no_size_cap}"
+                    f"{source_label} buy_no slot already occupied for token "
+                    f"{candidate.token_id}; only one active order/position is allowed per source"
                 ),
                 decided_at=now,
             )
@@ -522,7 +522,6 @@ class TemperatureRiskPolicyService:
         size = _proposed_entry_size(
             candidate=candidate,
             bucket=bucket,
-            source_active_size=source_active_size,
             buy_no_size_cap=buy_no_size_cap,
             risk=risk,
         )

@@ -1023,7 +1023,7 @@ def test_temperature_risk_policy_allows_ordinary_buy_no_beyond_bucket_count_cap(
     assert len(result.approved) == 1
 
 
-def test_temperature_risk_policy_rejects_ordinary_buy_no_after_reaching_order_shares() -> None:
+def test_temperature_risk_policy_rejects_ordinary_buy_no_when_ordinary_slot_is_already_occupied() -> None:
     event = _event()
     bucket = event.buckets[0].model_copy(update={"token_id": "no-token-ordinary"})
     fair_value = BucketFairValue(
@@ -1085,7 +1085,7 @@ def test_temperature_risk_policy_rejects_ordinary_buy_no_after_reaching_order_sh
     assert result.rejected[0].reason == "buy_no_size_limit_reached"
 
 
-def test_temperature_risk_policy_sizes_ordinary_buy_no_against_ordinary_inventory_only() -> None:
+def test_temperature_risk_policy_keeps_ordinary_buy_no_size_unchanged_by_breakout_inventory() -> None:
     event = _event()
     bucket = event.buckets[0].model_copy(update={"token_id": "no-token-ordinary"})
     fair_value = BucketFairValue(
@@ -1133,8 +1133,7 @@ def test_temperature_risk_policy_sizes_ordinary_buy_no_against_ordinary_inventor
         exposure=TemperatureExposureSnapshot(
             open_position_token_ids={"no-token-ordinary"},
             open_position_sizes_by_token={"no-token-ordinary": Decimal("60")},
-            ordinary_open_position_sizes_by_token={"no-token-ordinary": Decimal("20")},
-            breakout_open_position_sizes_by_token={"no-token-ordinary": Decimal("40")},
+            breakout_open_position_sizes_by_token={"no-token-ordinary": Decimal("60")},
         ),
         risk=TemperatureRiskConfig(order_shares=Decimal("50")),
         execution=TemperatureExecutionConfig(buy_no=True),
@@ -1145,7 +1144,7 @@ def test_temperature_risk_policy_sizes_ordinary_buy_no_against_ordinary_inventor
     )
 
     assert len(result.approved) == 1
-    assert result.approved[0].decision.proposed_size == Decimal("30.000000")
+    assert result.approved[0].decision.proposed_size == Decimal("50.000000")
 
 
 def test_temperature_risk_policy_blocks_ordinary_buy_no_while_exit_is_pending() -> None:
@@ -1342,8 +1341,8 @@ def test_temperature_risk_policy_sizes_same_day_breakout_buy_no_at_configured_br
         now=datetime(2026, 4, 2, 13, tzinfo=UTC),
     )
 
-    assert len(larger_inventory.approved) == 1
-    assert larger_inventory.approved[0].decision.proposed_size == Decimal("3.000000")
+    assert larger_inventory.approved == []
+    assert larger_inventory.rejected[0].reason == "buy_no_size_limit_reached"
 
 
 def test_temperature_risk_policy_rejects_same_day_breakout_buy_no_without_breakout_size() -> None:
@@ -1420,7 +1419,7 @@ def test_temperature_risk_policy_rejects_same_day_breakout_buy_no_without_breako
     assert result.rejected[0].reason == "breakout_order_shares_not_configured"
 
 
-def test_temperature_risk_policy_sizes_pullback_breakout_buy_no_at_configured_pullback_size() -> None:
+def test_temperature_risk_policy_rejects_pullback_breakout_buy_no_after_retirement() -> None:
     event = _event().model_copy(update={"target_date": date(2026, 4, 2)})
     bucket = event.buckets[2].model_copy(update={"token_id": "no-token-pullback"})
     fair_value = BucketFairValue(
@@ -1510,7 +1509,7 @@ def test_temperature_risk_policy_sizes_pullback_breakout_buy_no_at_configured_pu
         now=datetime(2026, 4, 2, 15, tzinfo=UTC),
     )
 
-    assert len(configured.approved) == 1
-    assert configured.approved[0].decision.proposed_size == Decimal("11.000000")
+    assert configured.approved == []
+    assert configured.rejected[0].reason == "pullback_breakout_retired"
     assert unconfigured.approved == []
-    assert unconfigured.rejected[0].reason == "pullback_order_shares_not_configured"
+    assert unconfigured.rejected[0].reason == "pullback_breakout_retired"

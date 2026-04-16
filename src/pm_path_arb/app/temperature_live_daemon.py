@@ -1613,7 +1613,6 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 city_key=completed_watch_input.event.city_key,
                 timezone_name=completed_watch_input.event.timezone,
                 breakout_enabled=self._stack.strategy_config.execution.breakout_enabled,
-                pullback_enabled=self._stack.strategy_config.execution.pullback_enabled,
             ).items():
                 signal_key = _breakout_signal_key(completed_watch_input.event.market_event_id, signal_type)
                 previous_signal_at = processed_signal_times.get(signal_key)
@@ -1803,9 +1802,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
         city_key: str,
         timezone_name: str,
         breakout_enabled: bool = True,
-        pullback_enabled: bool = True,
     ) -> dict[str, datetime]:
-        del city_key, timezone_name, pullback_enabled
+        del city_key, timezone_name
         if observation is None or observation.status != "success":
             return {}
         signals: dict[str, datetime] = {}

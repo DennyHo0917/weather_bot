@@ -10,7 +10,6 @@ from pm_path_arb.state_machines.temperature_sm import CandidateStateMachine
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.market_semantics import (
     bucket_invalidated_by_observed_high,
-    bucket_is_strictly_above_observed_high,
     observed_high_bucket_for_unit,
     round_temperature_bucket_for_unit,
 )
@@ -26,9 +25,6 @@ from pm_path_arb.temperature.config import (
     TemperatureForecastConfig,
     TemperaturePricingConfig,
     TemperatureRiskConfig,
-)
-from pm_path_arb.temperature.forecast.observations import (
-    _official_pullback_breakout_start_local_time,
 )
 from pm_path_arb.temperature.execution import TemperatureExecutionPlanner
 from pm_path_arb.temperature.models import (
@@ -65,7 +61,6 @@ _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY = {
 }
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
-_SAME_DAY_PULLBACK_UPPER_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
 
 
 def _buy_no_top_of_book_is_within_entry_bounds(
@@ -584,131 +579,6 @@ def _build_breakout_no_candidates(
     return envelopes, _rank_scores(scores)
 
 
-def _pullback_breakout_window_open(
-    *,
-    forecast_snapshot: ForecastSnapshot,
-    timezone_name: str,
-) -> bool:
-    observation = forecast_snapshot.official_observation
-    if (
-        observation is None
-        or observation.status != "success"
-        or not observation.first_pullback_seen
-        or observation.first_pullback_at is None
-    ):
-        return False
-    start_local_time = _official_pullback_breakout_start_local_time(
-        city_key=forecast_snapshot.city_key,
-        source_name=observation.source_name,
-    )
-    return (
-        observation.first_pullback_at.astimezone(ZoneInfo(timezone_name)).time()
-        >= start_local_time
-    )
-
-
-def _build_pullback_high_no_candidates(
-    *,
-    event: TemperatureMarketEvent,
-    forecast_snapshot: ForecastSnapshot,
-    forecast_snapshot_id: str,
-    created_at: datetime,
-    execution: TemperatureExecutionConfig,
-) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
-    observation = forecast_snapshot.official_observation
-    if observation is None or observation.status != "success":
-        return [], [], []
-    if not _pullback_breakout_window_open(
-        forecast_snapshot=forecast_snapshot,
-        timezone_name=event.timezone,
-    ):
-        return [], [], []
-
-    fair_values: list[BucketFairValue] = []
-    envelopes: list[CandidateEnvelope] = []
-    scores: list[ScoredTemperatureOpportunity] = []
-    for bucket_index, bucket in enumerate(event.buckets):
-        if not bucket_is_strictly_above_observed_high(bucket, observation):
-            continue
-        no_bucket = bucket.as_no_bucket()
-        if no_bucket is None or not _buy_no_top_of_book_is_within_entry_bounds(
-            no_bucket=no_bucket,
-            execution=execution,
-        ):
-            continue
-        breakout_entry_price = no_bucket.best_ask + no_bucket.tick_size
-        profit_room = _BUY_NO_EXIT_PRICE - breakout_entry_price
-        if profit_room < _BUY_NO_MIN_PROFIT:
-            continue
-        target_exit = _BUY_NO_EXIT_PRICE - (
-            Decimal(execution.exit_buffer_ticks) * no_bucket.tick_size
-        )
-        fair_value = BucketFairValue(
-            pricing_id=f"{forecast_snapshot_id}:{no_bucket.token_id}:buy_no_pullback",
-            token_id=no_bucket.token_id,
-            bucket_probability=Decimal("1"),
-            fair_value=Decimal("1"),
-            entry_price_target=breakout_entry_price,
-            exit_price_target=max(Decimal("0"), target_exit),
-            ev_net_entry=profit_room,
-            ev_net_exit=Decimal("1"),
-            explanation={
-                "provider_ids": [],
-                "fee_cost": Decimal("0"),
-                "fill_penalty": Decimal("0"),
-                "stale_penalty": Decimal("0"),
-                "formula_version": "buy_no_pullback_v1",
-                "entry_price_assumption": breakout_entry_price,
-                "exit_price_assumption": _BUY_NO_EXIT_PRICE,
-            },
-        )
-        fair_values.append(fair_value)
-        candidate = TradeCandidate(
-            candidate_id=f"{event.market_event_id}:{no_bucket.token_id}:buy_no_pullback",
-            city_key=event.city_key,
-            target_date=event.target_date,
-            token_id=no_bucket.token_id,
-            side="buy_no",
-            fair_value=Decimal("1"),
-            market_price=breakout_entry_price,
-            edge=Decimal("1") - breakout_entry_price,
-            ev_net=profit_room,
-            forecast_snapshot_id=forecast_snapshot_id,
-            state=CandidateState.PRICED,
-            decision_reason=_SAME_DAY_PULLBACK_UPPER_NO_REASON,
-        )
-        envelope = CandidateEnvelope(
-            candidate=candidate,
-            event=event,
-            bucket=no_bucket,
-            fair_value=fair_value,
-            bucket_index=bucket_index,
-            bucket_width_c=1,
-            expected_entry_price=breakout_entry_price,
-        )
-        envelopes.append(envelope)
-        scores.append(
-            ScoredTemperatureOpportunity(
-                score_id=f"score:{event.market_event_id}:{no_bucket.token_id}:buy_no_pullback",
-                market_event_id=event.market_event_id,
-                city_key=event.city_key,
-                target_date=event.target_date,
-                token_id=no_bucket.token_id,
-                estimate_id=f"{forecast_snapshot_id}:buy_no_pullback",
-                pricing_id=fair_value.pricing_id,
-                bucket_probability=Decimal("1"),
-                entry_ev_net=profit_room,
-                confidence_score=Decimal("1"),
-                execution_score=Decimal("1"),
-                final_score=profit_room,
-                rank_within_event=0,
-                suppression_reasons=[],
-                created_at=created_at,
-            )
-        )
-    return fair_values, envelopes, _rank_scores(scores)
-
-
 def _build_predicted_no_band_candidates(
     *,
     event: TemperatureMarketEvent,
@@ -1049,15 +919,12 @@ class TemperatureEntryCycleService:
             now=now,
         )
         enabled_breakout_signals = set(
-            ("new_high", "first_pullback")
+            ("new_high",)
             if breakout_only and not breakout_signal_types
             else (breakout_signal_types or ())
         )
         include_lower_breakout = allow_buy_no and execution.breakout_enabled and (
             not breakout_only or "new_high" in enabled_breakout_signals
-        )
-        include_pullback_breakout = allow_buy_no and execution.pullback_enabled and breakout_only and (
-            "first_pullback" in enabled_breakout_signals
         )
         invalidated_no_fair_values = (
             _build_invalidated_no_fair_values(
@@ -1102,24 +969,9 @@ class TemperatureEntryCycleService:
             if include_lower_breakout
             else ([], [])
         )
-        pullback_no_fair_values, pullback_no_envelopes, pullback_no_scores = (
-            _build_pullback_high_no_candidates(
-                event=event,
-                forecast_snapshot=forecast_snapshot,
-                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
-                created_at=now,
-                execution=execution,
-            )
-            if include_pullback_breakout
-            else ([], [], [])
-        )
-        if pullback_no_fair_values:
-            fair_values.extend(pullback_no_fair_values)
         additional_candidates: list[CandidateEnvelope] = []
         if same_day_no_envelopes:
             scored_opportunities.extend(same_day_no_scores)
-        if pullback_no_envelopes:
-            scored_opportunities.extend(pullback_no_scores)
         if breakout_no_envelopes:
             breakout_token_ids = {
                 envelope.candidate.token_id for envelope in breakout_no_envelopes
@@ -1140,13 +992,7 @@ class TemperatureEntryCycleService:
             scored_opportunities.extend(breakout_no_scores)
         elif same_day_no_envelopes:
             additional_candidates.extend(same_day_no_envelopes)
-        if pullback_no_envelopes:
-            additional_candidates.extend(pullback_no_envelopes)
-        if (
-            breakout_no_envelopes
-            or same_day_no_envelopes
-            or pullback_no_envelopes
-        ):
+        if breakout_no_envelopes or same_day_no_envelopes:
             scored_opportunities = _rank_scores(scored_opportunities)
         candidate_envelopes = self._candidate_selector.build_candidates(
             event=event,

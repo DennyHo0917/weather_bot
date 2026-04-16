@@ -21,7 +21,6 @@ from pm_path_arb.temperature.types import (
 
 _BUY_NO_SAME_DAY_BAND_REASON = "buy_no_same_day_band_entry"
 _BUY_NO_SAME_DAY_NEW_HIGH_BREAKOUT_REASON = "buy_no_same_day_new_high_breakout_entry"
-_BUY_NO_SAME_DAY_PULLBACK_BREAKOUT_REASON = "buy_no_same_day_pullback_breakout_entry"
 _REQUIRED_EXIT_REASON = "required_exit"
 _EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
 _EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
@@ -31,7 +30,6 @@ _ORDINARY_BUY_NO_WIDE_SPREAD_THRESHOLD_TICKS = Decimal("5")
 _SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS = {"same_day_prediction_outside_range_no"}
 _BREAKOUT_BUY_NO_DECISION_REASONS = {
     "official_new_high_invalidated_lower_exact_bucket",
-    "official_first_pullback_invalidated_higher_bucket",
 }
 
 
@@ -244,7 +242,14 @@ class TemperatureExecutionPlanner:
             if candidate.decision_reason in _SAME_DAY_ORDINARY_BUY_NO_DECISION_REASONS:
                 intent_reason = _BUY_NO_SAME_DAY_BAND_REASON
             elif candidate.decision_reason == "official_first_pullback_invalidated_higher_bucket":
-                intent_reason = _BUY_NO_SAME_DAY_PULLBACK_BREAKOUT_REASON
+                return ExecutionIntent(
+                    intent_id=f"{candidate.candidate_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=candidate.token_id,
+                    candidate_id=candidate.candidate_id,
+                    reason="pullback_breakout_retired",
+                    created_at=now,
+                )
             else:
                 intent_reason = _BUY_NO_SAME_DAY_NEW_HIGH_BREAKOUT_REASON
             if entry_quote is None or entry_quote <= 0 or entry_quote >= 1:

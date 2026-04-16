@@ -398,7 +398,10 @@ class TemperatureInventoryMaintenanceService:
 
         for token_id, position in sorted(positions_by_token.items(), key=lambda item: item[0]):
             stop_loss_active = token_id in observed_stop_loss_tokens
-            if token_id in open_exit_tokens or (token_id in open_entry_tokens and not stop_loss_active):
+            required_exit_active = stop_loss_active or position.exit_required
+            if token_id in open_exit_tokens or (
+                token_id in open_entry_tokens and not required_exit_active
+            ):
                 continue
             fair_value = fair_values_by_token.get(token_id)
             bucket = buckets_by_token.get(token_id)
@@ -419,7 +422,7 @@ class TemperatureInventoryMaintenanceService:
                 continue
             position_for_exit = (
                 position.model_copy(update={"exit_required": True})
-                if stop_loss_active
+                if required_exit_active and not position.exit_required
                 else position
             )
             intents.append(

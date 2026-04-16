@@ -594,6 +594,83 @@ def test_temperature_inventory_maintenance_does_not_force_exit_for_non_stale_obs
     assert result.execution_intents[1].reason == "hold_preferred"
 
 
+def test_temperature_inventory_maintenance_emits_required_exit_even_with_open_entry_hold() -> None:
+    now = datetime.now(UTC)
+    event = _event("event-required-exit-with-entry", "token-required-exit", "london")
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "entry-required-exit": TemperatureOrder(
+                order_id="entry-required-exit",
+                token_id="token-required-exit",
+                side=Side.BUY,
+                status=TemperatureOrderState.RESTING,
+                candidate_id="candidate-required-exit",
+                price=Decimal("0.23"),
+                original_size=Decimal("15"),
+                open_size=Decimal("15"),
+                repricing_count=3,
+                created_at=now,
+                updated_at=now,
+            )
+        },
+        positions={
+            "token-required-exit": PositionThesis(
+                position_id="pos-required-exit",
+                token_id="token-required-exit",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("0.40"),
+                latest_fair_value=Decimal("0.40"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.23"),
+                current_price=Decimal("0.23"),
+                open_size=Decimal("15"),
+                exit_required=True,
+                created_at=now,
+                updated_at=now,
+            )
+        },
+    )
+
+    result = TemperatureInventoryMaintenanceService().review_event(
+        event=event,
+        fair_values=[
+            BucketFairValue(
+                pricing_id="pricing-required-exit",
+                token_id="token-required-exit",
+                bucket_probability=Decimal("0.40"),
+                fair_value=Decimal("0.40"),
+                entry_price_target=Decimal("0.24"),
+                exit_price_target=Decimal("0.56"),
+                ev_net_entry=Decimal("0.02"),
+                ev_net_exit=Decimal("-0.01"),
+                explanation=PricingExplanation(
+                    provider_ids=["open_meteo"],
+                    fee_cost=Decimal("0"),
+                    fill_penalty=Decimal("0.01"),
+                    stale_penalty=Decimal("0"),
+                    entry_price_assumption=Decimal("0.23"),
+                    exit_price_assumption=Decimal("0.55"),
+                ),
+            )
+        ],
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert len(result.execution_intents) == 2
+    assert result.execution_intents[0].action is ExecutionIntentAction.HOLD
+    assert result.execution_intents[0].order_id == "entry-required-exit"
+    assert result.execution_intents[0].reason == "max_reprices_reached"
+    assert result.execution_intents[1].action is ExecutionIntentAction.EXIT
+    assert result.execution_intents[1].position_id == "pos-required-exit"
+    assert result.execution_intents[1].reason == "required_exit"
+    assert result.execution_intents[1].price == Decimal("0.20")
+
+
 def test_temperature_inventory_maintenance_exits_ordinary_buy_no_when_observed_bucket_is_adjacent_f_range() -> None:
     now = datetime.now(UTC)
     event = TemperatureMarketEvent(
@@ -1122,9 +1199,11 @@ class _MaintenanceOnlyRuntime:
         *,
         candidate_decision_reason: str = "same_day_prediction_outside_range_no",
         intent_reason: str = "buy_no_same_day_band_entry",
+        intent_size: Decimal = Decimal("5"),
     ) -> None:
         self._candidate_decision_reason = candidate_decision_reason
         self._intent_reason = intent_reason
+        self._intent_size = intent_size
 
     def run_entry_cycle(self, **kwargs):
         event = kwargs["event"]
@@ -1182,8 +1261,8 @@ class _MaintenanceOnlyRuntime:
                 approved=True,
                 reason="risk_approved",
                 proposed_price=Decimal("0.79"),
-                proposed_size=Decimal("5"),
-                reserved_notional_usd=Decimal("3.95"),
+                proposed_size=self._intent_size,
+                reserved_notional_usd=Decimal("0.79") * self._intent_size,
                 decided_at=now,
             ),
         )
@@ -1199,7 +1278,7 @@ class _MaintenanceOnlyRuntime:
                         side=Side.BUY,
                         candidate_id=candidate.candidate_id,
                         price=Decimal("0.79"),
-                        size=Decimal("5"),
+                        size=self._intent_size,
                         reason=self._intent_reason,
                         created_at=now,
                     )
@@ -1238,6 +1317,8 @@ class _RecordingExecutionBackend:
     def __init__(self) -> None:
         self.seen_fair_value_tokens: set[str] = set()
         self.seen_actions: list[str] = []
+        self.seen_intents: list[ExecutionIntent] = []
+        self.seen_ledger: PaperExecutionLedger | None = None
 
     def execute_batch(
         self,
@@ -1252,7 +1333,9 @@ class _RecordingExecutionBackend:
     ):
         del buckets_by_token, distribution_id, now, journal_store
         self.seen_fair_value_tokens = set(fair_values_by_token)
+        self.seen_intents = [intent.model_copy(deep=True) for intent in intents]
         self.seen_actions = [intent.action.value for intent in intents]
+        self.seen_ledger = ledger.model_copy(deep=True)
         return PaperExecutionBatchResult(
             ledger=ledger.model_copy(deep=True),
             intent_results=[PaperExecutionIntentResult(intent=intent) for intent in intents],
@@ -1300,6 +1383,28 @@ class _ExitMaintenanceService:
                     price=Decimal("0.99"),
                     size=Decimal("20"),
                     reason="passive_exit",
+                    created_at=now,
+                )
+            ]
+        )
+
+
+class _RestingExitMaintenanceService:
+    def __init__(self, *, order_id: str = "exit-resting") -> None:
+        self._order_id = order_id
+
+    def review_event(self, *, event, now, **kwargs):
+        del kwargs
+        token_id = event.buckets[0].no_token_id or event.buckets[0].token_id
+        return TemperatureMaintenanceCycleResult(
+            execution_intents=[
+                ExecutionIntent(
+                    intent_id=f"{self._order_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=token_id,
+                    order_id=self._order_id,
+                    position_id=f"pos:{token_id}",
+                    reason="quote_aligned_with_book",
                     created_at=now,
                 )
             ]
@@ -1847,6 +1952,342 @@ def test_temperature_scheduler_blocks_ordinary_buy_no_when_maintenance_is_exitin
     assert batch.outputs[0].cycle_result.execution_intents[0].reason == "buy_no_same_day_band_entry"
     assert batch.outputs[0].execution_result is not None
     assert backend.seen_actions == ["exit"]
+
+
+def test_temperature_scheduler_converts_ordinary_position_to_breakout_and_only_supplements_gap() -> None:
+    now = datetime.now(UTC)
+    backend = _RecordingExecutionBackend()
+    scheduler = TemperaturePaperScheduler(
+        runtime=_MaintenanceOnlyRuntime(
+            candidate_decision_reason="official_new_high_invalidated_lower_exact_bucket",
+            intent_reason="buy_no_same_day_new_high_breakout_entry",
+            intent_size=Decimal("23"),
+        ),
+        execution_backend=backend,
+        maintenance_service=_ExitMaintenanceService(),
+    )
+    event = TemperatureMarketEvent(
+        market_event_id="event-maintenance-breakout-convert",
+        city_key="chicago",
+        display_name="Chicago",
+        timezone="America/Chicago",
+        target_date=date(2026, 4, 4),
+        event_id="evt-maintenance-breakout-convert",
+        event_slug="evt-maintenance-breakout-convert",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KORD",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-16",
+                token_id="yes-token-16",
+                yes_token_id="yes-token-16",
+                no_token_id="no-token-16",
+                condition_id="condition-16",
+                raw_label="16C",
+                bucket_label="16C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("16"),
+                upper_bound_c=Decimal("16"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.24"),
+                no_best_bid=Decimal("0.76"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    run = TemperatureRun(
+        run_id="scheduler-maintenance-breakout-convert-test",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+    ledger = PaperExecutionLedger(
+        positions={
+            "no-token-16": PositionThesis(
+                position_id="pos:no-token-16",
+                token_id="no-token-16",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("1"),
+                latest_fair_value=Decimal("1"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.80"),
+                current_price=Decimal("0.80"),
+                open_size=Decimal("15"),
+                ordinary_open_size=Decimal("15"),
+                exit_required=True,
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+
+    batch = scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=event,
+                distribution=_distribution("dist-maintenance-breakout-convert", "chicago", 16),
+                forecast_snapshot=_forecast_snapshot("forecast-maintenance-breakout-convert", "chicago", "16"),
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(order_shares=Decimal("15"), breakout_order_shares=Decimal("23")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        ledger=ledger,
+    )
+
+    assert batch.outputs[0].maintenance_result.execution_intents == []
+    assert batch.outputs[0].execution_result is not None
+    assert backend.seen_actions == ["create"]
+    assert backend.seen_intents[0].reason == "buy_no_same_day_new_high_breakout_entry"
+    assert backend.seen_intents[0].size == Decimal("8")
+    assert backend.seen_ledger is not None
+    converted = backend.seen_ledger.positions["no-token-16"]
+    assert converted.ordinary_open_size == Decimal("0")
+    assert converted.breakout_open_size == Decimal("15")
+    assert converted.exit_required is False
+
+
+def test_temperature_scheduler_converts_without_extra_order_when_breakout_target_is_already_met() -> None:
+    now = datetime.now(UTC)
+    backend = _RecordingExecutionBackend()
+    scheduler = TemperaturePaperScheduler(
+        runtime=_MaintenanceOnlyRuntime(
+            candidate_decision_reason="official_new_high_invalidated_lower_exact_bucket",
+            intent_reason="buy_no_same_day_new_high_breakout_entry",
+            intent_size=Decimal("15"),
+        ),
+        execution_backend=backend,
+        maintenance_service=_ExitMaintenanceService(),
+    )
+    event = TemperatureMarketEvent(
+        market_event_id="event-maintenance-breakout-convert-no-gap",
+        city_key="chicago",
+        display_name="Chicago",
+        timezone="America/Chicago",
+        target_date=date(2026, 4, 4),
+        event_id="evt-maintenance-breakout-convert-no-gap",
+        event_slug="evt-maintenance-breakout-convert-no-gap",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KORD",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-16",
+                token_id="yes-token-16",
+                yes_token_id="yes-token-16",
+                no_token_id="no-token-16",
+                condition_id="condition-16",
+                raw_label="16C",
+                bucket_label="16C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("16"),
+                upper_bound_c=Decimal("16"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.24"),
+                no_best_bid=Decimal("0.76"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    run = TemperatureRun(
+        run_id="scheduler-maintenance-breakout-convert-no-gap-test",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+    ledger = PaperExecutionLedger(
+        positions={
+            "no-token-16": PositionThesis(
+                position_id="pos:no-token-16",
+                token_id="no-token-16",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("1"),
+                latest_fair_value=Decimal("1"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.80"),
+                current_price=Decimal("0.80"),
+                open_size=Decimal("15"),
+                ordinary_open_size=Decimal("15"),
+                exit_required=True,
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+
+    batch = scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=event,
+                distribution=_distribution("dist-maintenance-breakout-convert-no-gap", "chicago", 16),
+                forecast_snapshot=_forecast_snapshot("forecast-maintenance-breakout-convert-no-gap", "chicago", "16"),
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(order_shares=Decimal("15"), breakout_order_shares=Decimal("15")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        ledger=ledger,
+    )
+
+    assert batch.outputs[0].maintenance_result.execution_intents == []
+    assert batch.outputs[0].execution_result is None
+    assert backend.seen_actions == []
+    converted = batch.ledger.positions["no-token-16"]
+    assert converted.ordinary_open_size == Decimal("0")
+    assert converted.breakout_open_size == Decimal("15")
+    assert converted.exit_required is False
+    assert batch.exposure.breakout_open_position_sizes_by_token["no-token-16"] == Decimal("15")
+    assert batch.exposure.ordinary_open_position_sizes_by_token.get("no-token-16", Decimal("0")) == Decimal("0")
+
+
+def test_temperature_scheduler_cancels_resting_exit_before_breakout_gap_entry_after_conversion() -> None:
+    now = datetime.now(UTC)
+    backend = _RecordingExecutionBackend()
+    scheduler = TemperaturePaperScheduler(
+        runtime=_MaintenanceOnlyRuntime(
+            candidate_decision_reason="official_new_high_invalidated_lower_exact_bucket",
+            intent_reason="buy_no_same_day_new_high_breakout_entry",
+            intent_size=Decimal("23"),
+        ),
+        execution_backend=backend,
+        maintenance_service=_RestingExitMaintenanceService(order_id="exit-resting-16"),
+    )
+    event = TemperatureMarketEvent(
+        market_event_id="event-maintenance-breakout-cancel-exit",
+        city_key="chicago",
+        display_name="Chicago",
+        timezone="America/Chicago",
+        target_date=date(2026, 4, 4),
+        event_id="evt-maintenance-breakout-cancel-exit",
+        event_slug="evt-maintenance-breakout-cancel-exit",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KORD",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-16",
+                token_id="yes-token-16",
+                yes_token_id="yes-token-16",
+                no_token_id="no-token-16",
+                condition_id="condition-16",
+                raw_label="16C",
+                bucket_label="16C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("16"),
+                upper_bound_c=Decimal("16"),
+                best_bid=Decimal("0.20"),
+                best_ask=Decimal("0.24"),
+                no_best_bid=Decimal("0.76"),
+                no_best_ask=Decimal("0.80"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    run = TemperatureRun(
+        run_id="scheduler-maintenance-breakout-cancel-exit-test",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "exit-resting-16": TemperatureOrder(
+                order_id="exit-resting-16",
+                token_id="no-token-16",
+                side=Side.SELL,
+                status=TemperatureOrderState.RESTING,
+                position_id="pos:no-token-16",
+                price=Decimal("0.99"),
+                original_size=Decimal("15"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        },
+        positions={
+            "no-token-16": PositionThesis(
+                position_id="pos:no-token-16",
+                token_id="no-token-16",
+                status=PositionState.REDUCING,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("1"),
+                latest_fair_value=Decimal("1"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.80"),
+                current_price=Decimal("0.80"),
+                open_size=Decimal("15"),
+                ordinary_open_size=Decimal("15"),
+                exit_required=True,
+                created_at=now,
+                updated_at=now,
+            )
+        },
+    )
+
+    batch = scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=event,
+                distribution=_distribution("dist-maintenance-breakout-cancel-exit", "chicago", 16),
+                forecast_snapshot=_forecast_snapshot("forecast-maintenance-breakout-cancel-exit", "chicago", "16"),
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(order_shares=Decimal("15"), breakout_order_shares=Decimal("23")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        ledger=ledger,
+    )
+
+    assert batch.outputs[0].execution_result is not None
+    assert backend.seen_actions == ["cancel", "create"]
+    assert backend.seen_intents[0].order_id == "exit-resting-16"
+    assert backend.seen_intents[0].reason == "ordinary_position_converted_to_breakout"
+    assert backend.seen_intents[1].reason == "buy_no_same_day_new_high_breakout_entry"
+    assert backend.seen_intents[1].size == Decimal("8")
 
 
 def test_temperature_scheduler_still_blocks_breakout_buy_no_entries_during_maintenance() -> None:
