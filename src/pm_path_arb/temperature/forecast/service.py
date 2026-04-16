@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 from decimal import Decimal
 import logging
 import threading
@@ -84,15 +84,14 @@ def _observation_guard_not_required(
     return request.target_date != local_now.date()
 
 
-def _same_day_observation_guard_details(
-    *,
-    local_time: time,
-    guard_local_time: time,
-) -> str:
-    return (
-        f"same-day observation guard is active after {guard_local_time.strftime('%H:%M')} local; "
-        f"current local time is {local_time.strftime('%H:%M')}"
-    )
+def _latest_same_day_observed_at(official_observation) -> datetime | None:
+    if official_observation is None or official_observation.status != "success":
+        return None
+    if official_observation.latest_observed_at is not None:
+        return official_observation.latest_observed_at
+    if official_observation.hourly_points:
+        return official_observation.hourly_points[-1].ts_utc
+    return None
 
 
 class TemperatureForecastPipelineService:
@@ -114,9 +113,59 @@ class TemperatureForecastPipelineService:
         self._logger = logger
         self._official_warning_lock = threading.Lock()
         self._last_official_warning_at: dict[tuple[str, str, str, str], datetime] = {}
+        self._observation_guard_state_lock = threading.Lock()
+        self._last_seen_same_day_observed_at: dict[tuple[str, str, str, str], datetime] = {}
 
     @staticmethod
+    def _same_day_observation_state_key(
+        *,
+        request: ForecastRequest,
+        official_observation,
+    ) -> tuple[str, str, str, str]:
+        resolution_source = request.resolution_source
+        source_name = str(
+            (
+                None if official_observation is None else official_observation.source_name
+            )
+            or (None if resolution_source is None else resolution_source.source_name)
+            or ""
+        ).casefold()
+        source_url = str(
+            (
+                None if official_observation is None else official_observation.source_url
+            )
+            or (None if resolution_source is None else resolution_source.url)
+            or ""
+        )
+        return (
+            request.city_key.casefold(),
+            request.timezone,
+            request.target_date.isoformat(),
+            f"{source_name}|{source_url}",
+        )
+
+    def _remember_same_day_observed_at(
+        self,
+        *,
+        request: ForecastRequest,
+        official_observation,
+    ) -> datetime | None:
+        state_key = self._same_day_observation_state_key(
+            request=request,
+            official_observation=official_observation,
+        )
+        current_latest = _latest_same_day_observed_at(official_observation)
+        with self._observation_guard_state_lock:
+            remembered_latest = self._last_seen_same_day_observed_at.get(state_key)
+            if current_latest is None:
+                return remembered_latest
+            if remembered_latest is None or current_latest > remembered_latest:
+                self._last_seen_same_day_observed_at[state_key] = current_latest
+                return current_latest
+            return remembered_latest
+
     def _assess_official_observation_trading_guard(
+        self,
         *,
         request: ForecastRequest,
         config: TemperatureForecastConfig,
@@ -126,62 +175,33 @@ class TemperatureForecastPipelineService:
         if _observation_guard_not_required(request=request, built_at=built_at):
             return True, None, None
 
-        local_now = built_at.astimezone(ZoneInfo(request.timezone))
-        point_count = (
-            0
-            if official_observation is None or official_observation.status != "success"
-            else len(official_observation.hourly_points)
+        latest_observed_at = self._remember_same_day_observed_at(
+            request=request,
+            official_observation=official_observation,
         )
-        latest_observed_at = None
-        if official_observation is not None and official_observation.status == "success":
-            latest_observed_at = official_observation.latest_observed_at
-            if latest_observed_at is None and official_observation.hourly_points:
-                latest_observed_at = official_observation.hourly_points[-1].ts_utc
-        if point_count > 0:
-            if latest_observed_at is None:
-                return (
-                    False,
-                    "official_observation_missing_latest_timestamp",
-                    "same-day official observation reported point(s) without a latest timestamp",
-                )
-            age_minutes = official_observation.minutes_since_latest
-            if age_minutes is None:
-                age_minutes = max(0, int((built_at - latest_observed_at).total_seconds() // 60))
-            if age_minutes > config.same_day_observation_max_age_minutes:
-                return (
-                    False,
-                    "official_observation_stale_after_first_point",
-                    (
-                        f"latest same-day point at {latest_observed_at.isoformat()} "
-                        f"is {age_minutes} minute(s) old after first observation; "
-                        f"max allowed is {config.same_day_observation_max_age_minutes}"
-                    ),
-                )
-        if local_now.time() < config.same_day_observation_guard_local_time:
+        if latest_observed_at is None:
             return True, None, None
 
-        guard_context = _same_day_observation_guard_details(
-            local_time=local_now.time(),
-            guard_local_time=config.same_day_observation_guard_local_time,
-        )
-        if official_observation is None or official_observation.status != "success":
+        current_latest = _latest_same_day_observed_at(official_observation)
+        if (
+            official_observation is not None
+            and official_observation.status == "success"
+            and current_latest == latest_observed_at
+            and official_observation.minutes_since_latest is not None
+        ):
+            age_minutes = official_observation.minutes_since_latest
+        else:
+            age_minutes = max(0, int((built_at - latest_observed_at).total_seconds() // 60))
+        if age_minutes >= config.same_day_observation_max_age_minutes:
             return (
                 False,
-                "official_observation_unavailable_after_guard",
-                f"{guard_context}; official observation is unavailable",
-            )
-        if point_count < config.same_day_observation_min_points_after_guard:
-            return (
-                False,
-                "official_observation_sparse_after_guard",
+                "official_observation_stale_after_first_point",
                 (
-                    f"{guard_context}; only {point_count} same-day point(s) available, "
-                    f"need at least {config.same_day_observation_min_points_after_guard}"
+                    f"latest same-day point at {latest_observed_at.isoformat()} "
+                    f"is {age_minutes} minute(s) old after first observation; "
+                    f"max allowed is {config.same_day_observation_max_age_minutes}"
                 ),
             )
-
-        if official_observation.observation_finalized:
-            return True, None, None
 
         return True, None, None
 

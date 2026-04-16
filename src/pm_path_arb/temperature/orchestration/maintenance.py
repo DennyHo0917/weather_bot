@@ -24,6 +24,7 @@ from pm_path_arb.temperature.types import ExecutionIntentAction, TemperatureBuck
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _OBSERVED_BUCKET_ADJACENT_STOP_LOSS_REASON = "observed_bucket_adjacent_stop_loss"
 _OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON = "official_observation_market_paused"
+_OFFICIAL_OBSERVATION_STALE_REASON = "official_observation_stale_after_first_point"
 
 
 class TemperatureMaintenanceCycleResult(TemperatureBaseModel):
@@ -218,6 +219,12 @@ class TemperatureInventoryMaintenanceService:
             for order in ledger.open_orders.values()
             if order.token_id in event_token_ids
         ]
+        positions_by_token = {
+            token_id: position
+            for token_id, position in ledger.positions.items()
+            if token_id in event_token_ids
+        }
+        intents: list[ExecutionIntent] = []
         market_paused_by_observation = (
             forecast_snapshot is not None
             and not forecast_snapshot.official_observation_trading_ok
@@ -227,7 +234,8 @@ class TemperatureInventoryMaintenanceService:
                 forecast_snapshot.official_observation_trading_reason
                 or _OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON
             )
-            intents = [
+            stale_observation_pause = pause_reason == _OFFICIAL_OBSERVATION_STALE_REASON
+            intents.extend(
                 ExecutionIntent(
                     intent_id=f"{order.order_id}:cancel",
                     action=ExecutionIntentAction.CANCEL,
@@ -239,13 +247,19 @@ class TemperatureInventoryMaintenanceService:
                     created_at=now,
                 )
                 for order in sorted(open_orders, key=lambda item: (item.token_id, item.order_id))
-            ]
-            return TemperatureMaintenanceCycleResult(execution_intents=intents)
-        positions_by_token = {
-            token_id: position
-            for token_id, position in ledger.positions.items()
-            if token_id in event_token_ids
-        }
+                if order.position_id is None
+            )
+            open_orders = [order for order in open_orders if order.position_id is not None]
+            for token_id, position in positions_by_token.items():
+                if (
+                    not stale_observation_pause
+                    or token_id not in no_token_ids
+                    or position.exit_required
+                ):
+                    continue
+                updated_position = position.model_copy(update={"exit_required": True})
+                positions_by_token[token_id] = updated_position
+                ledger.positions[token_id] = updated_position
         observed_stop_loss_tokens = {
             token_id
             for token_id, position in positions_by_token.items()
@@ -264,7 +278,6 @@ class TemperatureInventoryMaintenanceService:
             positions_by_token[token_id] = updated_position
             ledger.positions[token_id] = updated_position
 
-        intents: list[ExecutionIntent] = []
         supplemental_fair_values: dict[str, BucketFairValue] = {}
         open_exit_tokens: set[str] = set()
         open_entry_tokens: set[str] = set()

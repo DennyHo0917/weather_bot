@@ -592,9 +592,12 @@ class _SparseSameDayObservationService:
         )
 
 
-class _StaleSameDayObservationService:
+class _AgingSameDayObservationService:
+    def __init__(self, *, age_minutes: int) -> None:
+        self._age_minutes = age_minutes
+
     def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialObservationSnapshot:
-        point_at = built_at - timedelta(minutes=95)
+        point_at = built_at - timedelta(minutes=self._age_minutes)
         point = HourlyTemperaturePoint(
             ts_utc=point_at,
             temp_c=Decimal("18"),
@@ -615,7 +618,7 @@ class _StaleSameDayObservationService:
             latest_observed_temp_ref=Decimal("18"),
             latest_observed_bucket_c=18,
             latest_observed_at=point_at,
-            minutes_since_latest=95,
+            minutes_since_latest=self._age_minutes,
             hourly_points=[point],
         )
 
@@ -631,6 +634,47 @@ class _FinalizedEmptySameDayObservationService:
             fetched_at=built_at,
             observation_finalized=True,
             hourly_points=[],
+        )
+
+
+class _FirstPointThenFailureObservationService:
+    def __init__(self) -> None:
+        self._call_count = 0
+
+    def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialObservationSnapshot:
+        self._call_count += 1
+        if self._call_count == 1:
+            point = HourlyTemperaturePoint(
+                ts_utc=built_at,
+                temp_c=Decimal("18"),
+                temp_ref=Decimal("18"),
+                reference_unit="C",
+            )
+            return OfficialObservationSnapshot(
+                observation_id="obs-first-point",
+                source_name="wunderground.com",
+                source_url=request.resolution_source.url if request.resolution_source is not None else None,
+                status="success",
+                target_date=request.target_date,
+                fetched_at=built_at,
+                observed_high_c=Decimal("18"),
+                observed_high_ref=Decimal("18"),
+                observed_high_bucket_c=18,
+                latest_observed_temp_c=Decimal("18"),
+                latest_observed_temp_ref=Decimal("18"),
+                latest_observed_bucket_c=18,
+                latest_observed_at=built_at,
+                minutes_since_latest=0,
+                hourly_points=[point],
+            )
+        return OfficialObservationSnapshot(
+            observation_id="obs-failed-after-first-point",
+            source_name="wunderground.com",
+            source_url=request.resolution_source.url if request.resolution_source is not None else None,
+            status="failed",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            metadata={"reason": "wunderground_timeseries_observation_unavailable"},
         )
 
 
@@ -790,7 +834,7 @@ def test_forecast_pipeline_throttles_repeated_official_observation_warnings() ->
     ]
 
 
-def test_forecast_pipeline_pauses_same_day_market_when_observation_is_sparse_after_guard() -> None:
+def test_forecast_pipeline_keeps_same_day_market_tradable_when_first_point_is_fresh() -> None:
     service = TemperatureForecastPipelineService(
         registry=ForecastProviderRegistry([]),
         observation_service=_SparseSameDayObservationService(),
@@ -804,23 +848,24 @@ def test_forecast_pipeline_pauses_same_day_market_when_observation_is_sparse_aft
         require_primary_ensemble=False,
     )
 
-    assert result.forecast_snapshot.official_observation_trading_ok is False
-    assert (
-        result.forecast_snapshot.official_observation_trading_reason
-        == "official_observation_sparse_after_guard"
-    )
+    assert result.forecast_snapshot.official_observation_trading_ok is True
+    assert result.forecast_snapshot.official_observation_trading_reason is None
 
 
-def test_forecast_pipeline_pauses_same_day_market_when_first_point_goes_stale_before_guard() -> None:
+def test_forecast_pipeline_pauses_same_day_market_when_first_point_reaches_stale_threshold() -> None:
     service = TemperatureForecastPipelineService(
         registry=ForecastProviderRegistry([]),
-        observation_service=_StaleSameDayObservationService(),
+        observation_service=_AgingSameDayObservationService(age_minutes=59),
         official_forecast_service=_NullOfficialForecastService(),
     )
 
     result = service.fetch_and_build(
         request=_request(),
-        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        config=TemperatureForecastConfig(
+            providers=["open_meteo"],
+            min_quorum=1,
+            same_day_observation_max_age_minutes=59,
+        ),
         built_at=datetime(2026, 4, 1, 9, 30, 0, tzinfo=UTC),
         require_primary_ensemble=False,
     )
@@ -832,10 +877,10 @@ def test_forecast_pipeline_pauses_same_day_market_when_first_point_goes_stale_be
     )
 
 
-def test_forecast_pipeline_keeps_same_day_market_paused_when_finalized_observation_has_no_points() -> None:
+def test_forecast_pipeline_keeps_same_day_market_tradable_before_first_observation_point() -> None:
     service = TemperatureForecastPipelineService(
         registry=ForecastProviderRegistry([]),
-        observation_service=_FinalizedEmptySameDayObservationService(),
+        observation_service=_FailingObservationService("wunderground_observation_not_yet_available"),
         official_forecast_service=_NullOfficialForecastService(),
     )
 
@@ -846,10 +891,43 @@ def test_forecast_pipeline_keeps_same_day_market_paused_when_finalized_observati
         require_primary_ensemble=False,
     )
 
-    assert result.forecast_snapshot.official_observation_trading_ok is False
+    assert result.forecast_snapshot.official_observation_trading_ok is True
+    assert result.forecast_snapshot.official_observation_trading_reason is None
+
+
+def test_forecast_pipeline_uses_last_seen_same_day_observation_timestamp_after_fetch_failure() -> None:
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_FirstPointThenFailureObservationService(),
+        official_forecast_service=_NullOfficialForecastService(),
+    )
+
+    initial = service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(
+            providers=["open_meteo"],
+            min_quorum=1,
+            same_day_observation_max_age_minutes=59,
+        ),
+        built_at=datetime(2026, 4, 1, 12, 0, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+    follow_up = service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(
+            providers=["open_meteo"],
+            min_quorum=1,
+            same_day_observation_max_age_minutes=59,
+        ),
+        built_at=datetime(2026, 4, 1, 12, 59, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+
+    assert initial.forecast_snapshot.official_observation_trading_ok is True
+    assert follow_up.forecast_snapshot.official_observation_trading_ok is False
     assert (
-        result.forecast_snapshot.official_observation_trading_reason
-        == "official_observation_sparse_after_guard"
+        follow_up.forecast_snapshot.official_observation_trading_reason
+        == "official_observation_stale_after_first_point"
     )
 
 

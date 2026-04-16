@@ -96,6 +96,46 @@ def _event(event_id: str, token_id: str, city_key: str) -> TemperatureMarketEven
     )
 
 
+def _no_event(event_id: str, no_token_id: str, city_key: str) -> TemperatureMarketEvent:
+    yes_token_id = f"yes-{no_token_id}"
+    return TemperatureMarketEvent(
+        market_event_id=event_id,
+        city_key=city_key,
+        display_name=city_key.title(),
+        timezone="Europe/London",
+        target_date=date(2026, 4, 1),
+        event_id=f"evt-{event_id}",
+        event_slug=event_id,
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="official_station",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{no_token_id}",
+                token_id=yes_token_id,
+                yes_token_id=yes_token_id,
+                no_token_id=no_token_id,
+                condition_id=f"cond-{no_token_id}",
+                raw_label="21C",
+                bucket_label="21C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("21"),
+                upper_bound_c=Decimal("21"),
+                best_bid=Decimal("0.76"),
+                best_ask=Decimal("0.80"),
+                no_best_bid=Decimal("0.20"),
+                no_best_ask=Decimal("0.24"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+
+
 def _forecast_snapshot(
     snapshot_id: str,
     city_key: str,
@@ -317,7 +357,7 @@ def test_temperature_inventory_maintenance_synthesizes_exit_for_held_no_token_wi
 
 def test_temperature_inventory_maintenance_pauses_market_when_observation_guard_is_unhealthy() -> None:
     now = datetime.now(UTC)
-    event = _event("event-paused", "token-paused", "london")
+    event = _no_event("event-paused", "token-paused", "london")
     ledger = PaperExecutionLedger(
         open_orders={
             "exit-paused": TemperatureOrder(
@@ -387,9 +427,171 @@ def test_temperature_inventory_maintenance_pauses_market_when_observation_guard_
     )
 
     assert len(result.execution_intents) == 1
-    assert result.execution_intents[0].action is ExecutionIntentAction.CANCEL
-    assert result.execution_intents[0].reason == "official_observation_stale_after_first_point"
+    assert result.execution_intents[0].action is ExecutionIntentAction.REPLACE
+    assert result.execution_intents[0].reason == "required_exit"
     assert result.execution_intents[0].order_id == "exit-paused"
+    assert result.execution_intents[0].price == Decimal("0.20")
+
+
+def test_temperature_inventory_maintenance_cancels_entry_and_exits_position_when_observation_guard_is_unhealthy() -> None:
+    now = datetime.now(UTC)
+    event = _no_event("event-paused-entry", "token-paused-entry", "london")
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "entry-paused": TemperatureOrder(
+                order_id="entry-paused",
+                token_id="token-paused-entry",
+                side=Side.BUY,
+                status=TemperatureOrderState.RESTING,
+                candidate_id="candidate-paused",
+                price=Decimal("0.24"),
+                original_size=Decimal("15"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        },
+        positions={
+            "token-paused-entry": PositionThesis(
+                position_id="pos-paused-entry",
+                token_id="token-paused-entry",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("0.40"),
+                latest_fair_value=Decimal("0.40"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.24"),
+                current_price=Decimal("0.24"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        },
+    )
+
+    result = TemperatureInventoryMaintenanceService().review_event(
+        event=event,
+        fair_values=[
+            BucketFairValue(
+                pricing_id="pricing-paused-entry",
+                token_id="token-paused-entry",
+                bucket_probability=Decimal("0.40"),
+                fair_value=Decimal("0.40"),
+                entry_price_target=Decimal("0.24"),
+                exit_price_target=Decimal("0.56"),
+                ev_net_entry=Decimal("0.02"),
+                ev_net_exit=Decimal("-0.01"),
+                explanation=PricingExplanation(
+                    provider_ids=["open_meteo"],
+                    fee_cost=Decimal("0"),
+                    fill_penalty=Decimal("0.01"),
+                    stale_penalty=Decimal("0"),
+                    entry_price_assumption=Decimal("0.24"),
+                    exit_price_assumption=Decimal("0.55"),
+                ),
+            )
+        ],
+        forecast_snapshot=_forecast_snapshot("forecast-paused-entry", "london", "21").model_copy(
+            update={
+                "official_observation_trading_ok": False,
+                "official_observation_trading_reason": "official_observation_stale_after_first_point",
+            }
+        ),
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert len(result.execution_intents) == 2
+    assert result.execution_intents[0].action is ExecutionIntentAction.CANCEL
+    assert result.execution_intents[0].order_id == "entry-paused"
+    assert result.execution_intents[0].reason == "official_observation_stale_after_first_point"
+    assert result.execution_intents[1].action is ExecutionIntentAction.EXIT
+    assert result.execution_intents[1].position_id == "pos-paused-entry"
+    assert result.execution_intents[1].reason == "required_exit"
+    assert result.execution_intents[1].price == Decimal("0.20")
+
+
+def test_temperature_inventory_maintenance_does_not_force_exit_for_non_stale_observation_pause() -> None:
+    now = datetime.now(UTC)
+    event = _no_event("event-paused-non-stale", "token-paused-non-stale", "london")
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "entry-paused-non-stale": TemperatureOrder(
+                order_id="entry-paused-non-stale",
+                token_id="token-paused-non-stale",
+                side=Side.BUY,
+                status=TemperatureOrderState.RESTING,
+                candidate_id="candidate-paused-non-stale",
+                price=Decimal("0.24"),
+                original_size=Decimal("15"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        },
+        positions={
+            "token-paused-non-stale": PositionThesis(
+                position_id="pos-paused-non-stale",
+                token_id="token-paused-non-stale",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("0.40"),
+                latest_fair_value=Decimal("0.40"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.24"),
+                current_price=Decimal("0.24"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        },
+    )
+
+    result = TemperatureInventoryMaintenanceService().review_event(
+        event=event,
+        fair_values=[
+            BucketFairValue(
+                pricing_id="pricing-paused-non-stale",
+                token_id="token-paused-non-stale",
+                bucket_probability=Decimal("0.40"),
+                fair_value=Decimal("0.40"),
+                entry_price_target=Decimal("0.24"),
+                exit_price_target=Decimal("0.56"),
+                ev_net_entry=Decimal("0.02"),
+                ev_net_exit=Decimal("-0.01"),
+                explanation=PricingExplanation(
+                    provider_ids=["open_meteo"],
+                    fee_cost=Decimal("0"),
+                    fill_penalty=Decimal("0.01"),
+                    stale_penalty=Decimal("0"),
+                    entry_price_assumption=Decimal("0.24"),
+                    exit_price_assumption=Decimal("0.55"),
+                ),
+            )
+        ],
+        forecast_snapshot=_forecast_snapshot("forecast-paused-non-stale", "london", "21").model_copy(
+            update={
+                "official_observation_trading_ok": False,
+                "official_observation_trading_reason": "official_observation_missing_latest_timestamp",
+            }
+        ),
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("30"),
+    )
+
+    assert len(result.execution_intents) == 2
+    assert result.execution_intents[0].action is ExecutionIntentAction.CANCEL
+    assert result.execution_intents[0].order_id == "entry-paused-non-stale"
+    assert result.execution_intents[0].reason == "official_observation_missing_latest_timestamp"
+    assert result.execution_intents[1].action is ExecutionIntentAction.HOLD
+    assert result.execution_intents[1].position_id == "pos-paused-non-stale"
+    assert result.execution_intents[1].reason == "hold_preferred"
 
 
 def test_temperature_inventory_maintenance_exits_ordinary_buy_no_when_observed_bucket_is_adjacent_f_range() -> None:
