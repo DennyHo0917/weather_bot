@@ -361,6 +361,7 @@ class TemperatureOfficialObservationService:
             (point.temp_c for point in hourly_points),
             default=observed_high_default_c,
         )
+        latest_observed_at = hourly_points[-1].ts_utc if hourly_points else None
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
         latest_observed_bucket_c = (
             bucket_mapper(latest_observed_temp_c)
@@ -386,6 +387,12 @@ class TemperatureOfficialObservationService:
         minutes_since_peak = None
         if peak_point is not None:
             minutes_since_peak = max(0, int((built_at - peak_point.ts_utc).total_seconds() // 60))
+        minutes_since_latest = None
+        if latest_observed_at is not None:
+            minutes_since_latest = max(
+                0,
+                int((built_at - latest_observed_at).total_seconds() // 60),
+            )
 
         return OfficialObservationSnapshot(
             observation_id=(
@@ -410,12 +417,14 @@ class TemperatureOfficialObservationService:
                 else None
             ),
             latest_observed_bucket_c=latest_observed_bucket_c,
+            latest_observed_at=latest_observed_at,
             peak_observed_at=None if peak_point is None else peak_point.ts_utc,
             first_pullback_seen=pullback_point is not None,
             first_pullback_at=None if pullback_point is None else pullback_point.ts_utc,
             prior_observed_high_bucket_c=previous_high_bucket_c,
             new_high_detected=new_high_at is not None,
             new_high_at=new_high_at,
+            minutes_since_latest=minutes_since_latest,
             minutes_since_peak=minutes_since_peak,
             observation_finalized=_observation_finalized(
                 request=request,
@@ -609,6 +618,7 @@ class TemperatureOfficialObservationService:
         observed_high_bucket_c = (
             bucket_mapper(observed_high_c) if observed_high_c is not None else None
         )
+        latest_observed_at = hourly_points[-1].ts_utc if hourly_points else None
         latest_observed_temp_c = hourly_points[-1].temp_c if hourly_points else None
         latest_observed_bucket_c = (
             bucket_mapper(latest_observed_temp_c)
@@ -628,6 +638,12 @@ class TemperatureOfficialObservationService:
         minutes_since_peak = None
         if peak_point is not None:
             minutes_since_peak = max(0, int((built_at - peak_point.ts_utc).total_seconds() // 60))
+        minutes_since_latest = None
+        if latest_observed_at is not None:
+            minutes_since_latest = max(
+                0,
+                int((built_at - latest_observed_at).total_seconds() // 60),
+            )
         return OfficialObservationSnapshot(
             observation_id=(
                 f"obs:weather-gov:{request.city_key}:{request.target_date.isoformat()}:"
@@ -645,12 +661,14 @@ class TemperatureOfficialObservationService:
             latest_observed_temp_c=latest_observed_temp_c,
             latest_observed_temp_ref=latest_observed_temp_c,
             latest_observed_bucket_c=latest_observed_bucket_c,
+            latest_observed_at=latest_observed_at,
             peak_observed_at=None if peak_point is None else peak_point.ts_utc,
             first_pullback_seen=pullback_point is not None,
             first_pullback_at=None if pullback_point is None else pullback_point.ts_utc,
             prior_observed_high_bucket_c=previous_high_bucket_c,
             new_high_detected=new_high_at is not None,
             new_high_at=new_high_at,
+            minutes_since_latest=minutes_since_latest,
             minutes_since_peak=minutes_since_peak,
             observation_finalized=_observation_finalized(
                 request=request,

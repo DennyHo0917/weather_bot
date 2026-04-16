@@ -12,7 +12,7 @@ from pm_path_arb.temperature.forecast import (
     TemperatureForecastPipelineService,
     assess_forecast_freshness,
 )
-from pm_path_arb.temperature.models.common import ResolutionSource
+from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, ResolutionSource
 from pm_path_arb.temperature.forecast.providers import (
     AccuWeatherForecastProvider,
     ClimateReanalyzerReferenceProvider,
@@ -564,6 +564,76 @@ class _SuccessfulObservationService:
         )
 
 
+class _SparseSameDayObservationService:
+    def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialObservationSnapshot:
+        point_at = built_at - timedelta(minutes=30)
+        point = HourlyTemperaturePoint(
+            ts_utc=point_at,
+            temp_c=Decimal("18"),
+            temp_ref=Decimal("18"),
+            reference_unit="C",
+        )
+        return OfficialObservationSnapshot(
+            observation_id="obs-sparse",
+            source_name="wunderground.com",
+            source_url=request.resolution_source.url if request.resolution_source is not None else None,
+            status="success",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            observed_high_c=Decimal("18"),
+            observed_high_ref=Decimal("18"),
+            observed_high_bucket_c=18,
+            latest_observed_temp_c=Decimal("18"),
+            latest_observed_temp_ref=Decimal("18"),
+            latest_observed_bucket_c=18,
+            latest_observed_at=point_at,
+            minutes_since_latest=30,
+            hourly_points=[point],
+        )
+
+
+class _StaleSameDayObservationService:
+    def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialObservationSnapshot:
+        point_at = built_at - timedelta(minutes=95)
+        point = HourlyTemperaturePoint(
+            ts_utc=point_at,
+            temp_c=Decimal("18"),
+            temp_ref=Decimal("18"),
+            reference_unit="C",
+        )
+        return OfficialObservationSnapshot(
+            observation_id="obs-stale",
+            source_name="wunderground.com",
+            source_url=request.resolution_source.url if request.resolution_source is not None else None,
+            status="success",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            observed_high_c=Decimal("18"),
+            observed_high_ref=Decimal("18"),
+            observed_high_bucket_c=18,
+            latest_observed_temp_c=Decimal("18"),
+            latest_observed_temp_ref=Decimal("18"),
+            latest_observed_bucket_c=18,
+            latest_observed_at=point_at,
+            minutes_since_latest=95,
+            hourly_points=[point],
+        )
+
+
+class _FinalizedEmptySameDayObservationService:
+    def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialObservationSnapshot:
+        return OfficialObservationSnapshot(
+            observation_id="obs-finalized-empty",
+            source_name="wunderground.com",
+            source_url=request.resolution_source.url if request.resolution_source is not None else None,
+            status="success",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            observation_finalized=True,
+            hourly_points=[],
+        )
+
+
 class _RecordingOfficialForecastService:
     def __init__(self) -> None:
         self.received_observation: OfficialObservationSnapshot | None = None
@@ -718,6 +788,69 @@ def test_forecast_pipeline_throttles_repeated_official_observation_warnings() ->
         "官方观测暂不可用，跳过城市：london 2026-04-01，原因：history 返回空数据，官方数据尚未发布",
         "官方观测暂不可用，跳过城市：london 2026-04-01，原因：history 返回空数据，官方数据尚未发布",
     ]
+
+
+def test_forecast_pipeline_pauses_same_day_market_when_observation_is_sparse_after_guard() -> None:
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_SparseSameDayObservationService(),
+        official_forecast_service=_NullOfficialForecastService(),
+    )
+
+    result = service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        built_at=datetime(2026, 4, 1, 11, 30, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+
+    assert result.forecast_snapshot.official_observation_trading_ok is False
+    assert (
+        result.forecast_snapshot.official_observation_trading_reason
+        == "official_observation_sparse_after_guard"
+    )
+
+
+def test_forecast_pipeline_pauses_same_day_market_when_first_point_goes_stale_before_guard() -> None:
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_StaleSameDayObservationService(),
+        official_forecast_service=_NullOfficialForecastService(),
+    )
+
+    result = service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        built_at=datetime(2026, 4, 1, 9, 30, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+
+    assert result.forecast_snapshot.official_observation_trading_ok is False
+    assert (
+        result.forecast_snapshot.official_observation_trading_reason
+        == "official_observation_stale_after_first_point"
+    )
+
+
+def test_forecast_pipeline_keeps_same_day_market_paused_when_finalized_observation_has_no_points() -> None:
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_FinalizedEmptySameDayObservationService(),
+        official_forecast_service=_NullOfficialForecastService(),
+    )
+
+    result = service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        built_at=datetime(2026, 4, 1, 18, 0, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+
+    assert result.forecast_snapshot.official_observation_trading_ok is False
+    assert (
+        result.forecast_snapshot.official_observation_trading_reason
+        == "official_observation_sparse_after_guard"
+    )
 
 
 def test_forecast_pipeline_logs_chinese_official_forecast_mismatch_warning() -> None:

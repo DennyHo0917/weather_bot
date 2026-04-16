@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from decimal import Decimal
 import logging
 import threading
+from zoneinfo import ZoneInfo
 
 from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.config import TemperatureForecastConfig
@@ -74,6 +75,26 @@ def _official_forecast_mismatch_warning(reason: str | None) -> tuple[str, tuple[
     )
 
 
+def _observation_guard_not_required(
+    *,
+    request: ForecastRequest,
+    built_at: datetime,
+) -> bool:
+    local_now = built_at.astimezone(ZoneInfo(request.timezone))
+    return request.target_date != local_now.date()
+
+
+def _same_day_observation_guard_details(
+    *,
+    local_time: time,
+    guard_local_time: time,
+) -> str:
+    return (
+        f"same-day observation guard is active after {guard_local_time.strftime('%H:%M')} local; "
+        f"current local time is {local_time.strftime('%H:%M')}"
+    )
+
+
 class TemperatureForecastPipelineService:
     def __init__(
         self,
@@ -93,6 +114,120 @@ class TemperatureForecastPipelineService:
         self._logger = logger
         self._official_warning_lock = threading.Lock()
         self._last_official_warning_at: dict[tuple[str, str, str, str], datetime] = {}
+
+    @staticmethod
+    def _assess_official_observation_trading_guard(
+        *,
+        request: ForecastRequest,
+        config: TemperatureForecastConfig,
+        built_at: datetime,
+        official_observation,
+    ) -> tuple[bool, str | None, str | None]:
+        if _observation_guard_not_required(request=request, built_at=built_at):
+            return True, None, None
+
+        local_now = built_at.astimezone(ZoneInfo(request.timezone))
+        point_count = (
+            0
+            if official_observation is None or official_observation.status != "success"
+            else len(official_observation.hourly_points)
+        )
+        latest_observed_at = None
+        if official_observation is not None and official_observation.status == "success":
+            latest_observed_at = official_observation.latest_observed_at
+            if latest_observed_at is None and official_observation.hourly_points:
+                latest_observed_at = official_observation.hourly_points[-1].ts_utc
+        if point_count > 0:
+            if latest_observed_at is None:
+                return (
+                    False,
+                    "official_observation_missing_latest_timestamp",
+                    "same-day official observation reported point(s) without a latest timestamp",
+                )
+            age_minutes = official_observation.minutes_since_latest
+            if age_minutes is None:
+                age_minutes = max(0, int((built_at - latest_observed_at).total_seconds() // 60))
+            if age_minutes > config.same_day_observation_max_age_minutes:
+                return (
+                    False,
+                    "official_observation_stale_after_first_point",
+                    (
+                        f"latest same-day point at {latest_observed_at.isoformat()} "
+                        f"is {age_minutes} minute(s) old after first observation; "
+                        f"max allowed is {config.same_day_observation_max_age_minutes}"
+                    ),
+                )
+        if local_now.time() < config.same_day_observation_guard_local_time:
+            return True, None, None
+
+        guard_context = _same_day_observation_guard_details(
+            local_time=local_now.time(),
+            guard_local_time=config.same_day_observation_guard_local_time,
+        )
+        if official_observation is None or official_observation.status != "success":
+            return (
+                False,
+                "official_observation_unavailable_after_guard",
+                f"{guard_context}; official observation is unavailable",
+            )
+        if point_count < config.same_day_observation_min_points_after_guard:
+            return (
+                False,
+                "official_observation_sparse_after_guard",
+                (
+                    f"{guard_context}; only {point_count} same-day point(s) available, "
+                    f"need at least {config.same_day_observation_min_points_after_guard}"
+                ),
+            )
+
+        if official_observation.observation_finalized:
+            return True, None, None
+
+        return True, None, None
+
+    def _apply_official_observation_trading_guard(
+        self,
+        *,
+        request: ForecastRequest,
+        config: TemperatureForecastConfig,
+        built_at: datetime,
+        official_observation,
+        result: EnsembleBuildResult,
+        log_official_warnings: bool,
+    ) -> EnsembleBuildResult:
+        trading_ok, reason, details = self._assess_official_observation_trading_guard(
+            request=request,
+            config=config,
+            built_at=built_at,
+            official_observation=official_observation,
+        )
+        updated_snapshot = result.forecast_snapshot.model_copy(
+            update={
+                "official_observation_trading_ok": trading_ok,
+                "official_observation_trading_reason": reason,
+                "official_observation_trading_details": details,
+            }
+        )
+        updated_result = result.model_copy(update={"forecast_snapshot": updated_snapshot})
+        if (
+            not trading_ok
+            and self._logger is not None
+            and log_official_warnings
+            and self._should_log_official_warning(
+                warning_kind="official_observation_guard",
+                city_key=request.city_key,
+                target_date=request.target_date,
+                reason=reason,
+                built_at=built_at,
+            )
+        ):
+            self._logger.warning(
+                "官方观测交易保护触发，暂停城市：%s %s，原因：%s",
+                request.city_key,
+                request.target_date.isoformat(),
+                details or reason or "unknown",
+            )
+        return updated_result
 
     def _should_log_official_warning(
         self,
@@ -203,23 +338,37 @@ class TemperatureForecastPipelineService:
                 )
                 self._logger.warning(
                     warning_message,
-                request.city_key,
-                request.target_date.isoformat(),
-                *warning_extra_args,
-            )
+                    request.city_key,
+                    request.target_date.isoformat(),
+                    *warning_extra_args,
+                )
         if official_observation_only:
-            return self._build_official_only_result(
+            return self._apply_official_observation_trading_guard(
                 request=request,
+                config=config,
                 built_at=fetched_at,
                 official_observation=official_observation,
-                official_forecast=None,
+                result=self._build_official_only_result(
+                    request=request,
+                    built_at=fetched_at,
+                    official_observation=official_observation,
+                    official_forecast=None,
+                ),
+                log_official_warnings=log_official_warnings,
             )
         if not require_primary_ensemble:
-            return self._build_official_only_result(
+            return self._apply_official_observation_trading_guard(
                 request=request,
+                config=config,
                 built_at=fetched_at,
                 official_observation=official_observation,
-                official_forecast=official_forecast,
+                result=self._build_official_only_result(
+                    request=request,
+                    built_at=fetched_at,
+                    official_observation=official_observation,
+                    official_forecast=official_forecast,
+                ),
+                log_official_warnings=log_official_warnings,
             )
         forecasts: list[ProviderForecast] = []
         for provider in self._registry.require(config.providers):
@@ -268,7 +417,7 @@ class TemperatureForecastPipelineService:
                     )
                 )
 
-        return self._ensemble_service.build(
+        result = self._ensemble_service.build(
             city_key=request.city_key,
             target_date=request.target_date,
             providers=forecasts,
@@ -276,6 +425,14 @@ class TemperatureForecastPipelineService:
             official_forecast=official_forecast,
             config=config,
             built_at=fetched_at,
+        )
+        return self._apply_official_observation_trading_guard(
+            request=request,
+            config=config,
+            built_at=fetched_at,
+            official_observation=official_observation,
+            result=result,
+            log_official_warnings=log_official_warnings,
         )
 
     def _build_official_only_result(

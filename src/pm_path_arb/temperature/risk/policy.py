@@ -290,6 +290,29 @@ class TemperatureRiskPolicyService:
                 )
             return batch
 
+        if not forecast_snapshot.official_observation_trading_ok:
+            details = (
+                forecast_snapshot.official_observation_trading_details
+                or forecast_snapshot.official_observation_trading_reason
+                or "official observation trading guard paused the market"
+            )
+            reason = (
+                forecast_snapshot.official_observation_trading_reason
+                or "official_observation_market_paused"
+            )
+            for envelope in candidates:
+                batch.rejected.append(
+                    RiskDecision(
+                        candidate_id=envelope.candidate.candidate_id,
+                        token_id=envelope.candidate.token_id,
+                        approved=False,
+                        reason=reason,
+                        details=details,
+                        decided_at=now,
+                    )
+                )
+            return batch
+
         if forecast_snapshot.provider_disagreement_score > forecast.max_disagreement_c:
             for envelope in candidates:
                 batch.rejected.append(

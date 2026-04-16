@@ -36,6 +36,9 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.universe.local_start_time == time(hour=7)
     assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]
     assert config.forecast.min_quorum == 3
+    assert config.forecast.same_day_observation_guard_local_time == time(hour=11)
+    assert config.forecast.same_day_observation_max_age_minutes == 90
+    assert config.forecast.same_day_observation_min_points_after_guard == 2
     assert config.alpha.enabled is False
     assert config.alpha.min_feature_coverage == Decimal("0.80")
     assert config.pricing.entry_ev_threshold == Decimal("0.04")
@@ -198,6 +201,22 @@ def test_load_temperature_strategy_config_validates_quorum_against_primary_provi
 
     with pytest.raises(ConfigurationError):
         load_temperature_strategy_config(env_settings=settings)
+
+
+def test_load_temperature_strategy_config_reads_same_day_observation_guard_settings() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai",
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_same_day_observation_guard_local_time="10:30",
+        polymarket_temperature_same_day_observation_max_age_minutes=50,
+        polymarket_temperature_same_day_observation_min_points_after_guard=3,
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.forecast.same_day_observation_guard_local_time == time(hour=10, minute=30)
+    assert config.forecast.same_day_observation_max_age_minutes == 50
+    assert config.forecast.same_day_observation_min_points_after_guard == 3
 
 
 def test_load_temperature_strategy_config_accepts_retired_risk_caps() -> None:

@@ -6,6 +6,7 @@ New entries are rejected for the whole batch when:
 
 - the manual kill switch is active,
 - the forecast snapshot is not fresh,
+- the same-day official observation trading guard paused the market,
 - provider disagreement exceeds `POLYMARKET_TEMPERATURE_FORECAST_MAX_DISAGREEMENT_C`.
 
 ## Candidate-Level Gates
@@ -31,6 +32,8 @@ Additional `buy_no` rules:
 - `buy_no` is currently exempt from that station-alignment rejection path.
 - Same-day breakout and pullback `buy_no` require a successful official observation snapshot.
 - Ordinary same-day `buy_no` does not require that official observation snapshot.
+- Once the first same-day official observation point appears, the runtime pauses the market if that feed goes more than `POLYMARKET_TEMPERATURE_SAME_DAY_OBSERVATION_MAX_AGE_MINUTES` without an update.
+- Once the local same-day observation guard time passes, the runtime pauses the whole market if the official observation feed is unavailable or still too sparse.
 
 ## Active Size Controls
 

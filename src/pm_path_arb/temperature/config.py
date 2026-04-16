@@ -55,6 +55,9 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
     soft_staleness_minutes: int = 90
     max_staleness_minutes: int = 180
     max_disagreement_c: Decimal = Decimal("2.5")
+    same_day_observation_guard_local_time: time = time(hour=11)
+    same_day_observation_max_age_minutes: int = 90
+    same_day_observation_min_points_after_guard: int = 2
     calibration_table_json: Path | None = None
 
     @model_validator(mode="after")
@@ -74,6 +77,14 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
             )
         if self.soft_staleness_minutes >= self.max_staleness_minutes:
             raise ConfigurationError("soft staleness must be lower than hard staleness")
+        if self.same_day_observation_max_age_minutes < 1:
+            raise ConfigurationError(
+                "same_day_observation_max_age_minutes must be >= 1"
+            )
+        if self.same_day_observation_min_points_after_guard < 1:
+            raise ConfigurationError(
+                "same_day_observation_min_points_after_guard must be >= 1"
+            )
         return self
 
 
@@ -197,6 +208,15 @@ def load_temperature_strategy_config(
             soft_staleness_minutes=settings.polymarket_temperature_forecast_soft_staleness_minutes,
             max_staleness_minutes=settings.polymarket_temperature_forecast_max_staleness_minutes,
             max_disagreement_c=settings.polymarket_temperature_forecast_max_disagreement_c,
+            same_day_observation_guard_local_time=(
+                settings.polymarket_temperature_same_day_observation_guard_local_time_value
+            ),
+            same_day_observation_max_age_minutes=(
+                settings.polymarket_temperature_same_day_observation_max_age_minutes
+            ),
+            same_day_observation_min_points_after_guard=(
+                settings.polymarket_temperature_same_day_observation_min_points_after_guard
+            ),
             calibration_table_json=settings.polymarket_temperature_calibration_table_path,
         ),
         alpha=TemperatureAlphaConfig(

@@ -381,6 +381,52 @@ def test_temperature_risk_policy_rejects_on_disagreement_and_kill_switch() -> No
     assert kill_switch_reject.rejected[0].reason == "kill_switch_active"
 
 
+def test_temperature_risk_policy_rejects_when_official_observation_guard_pauses_market() -> None:
+    event = _event()
+    bucket = event.buckets[0]
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-observation-guard",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            fair_value=Decimal("0.35"),
+            market_price=Decimal("0.25"),
+            edge=Decimal("0.10"),
+            ev_net=Decimal("0.06"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="positive_ev",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "0.35", "0.06", "0.25"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.25"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot().model_copy(
+            update={
+                "official_observation_trading_ok": False,
+                "official_observation_trading_reason": "official_observation_stale_after_first_point",
+                "official_observation_trading_details": "latest point is too old",
+            }
+        ),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert result.approved == []
+    assert result.rejected[0].reason == "official_observation_stale_after_first_point"
+    assert result.rejected[0].details == "latest point is too old"
+
+
 def test_temperature_risk_policy_rejects_station_contract_without_station_aligned_provider() -> None:
     event = _event(station_name="Heathrow")
     bucket = event.buckets[0]

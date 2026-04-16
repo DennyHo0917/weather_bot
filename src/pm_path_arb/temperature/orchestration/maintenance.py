@@ -23,6 +23,7 @@ from pm_path_arb.temperature.types import ExecutionIntentAction, TemperatureBuck
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _OBSERVED_BUCKET_ADJACENT_STOP_LOSS_REASON = "observed_bucket_adjacent_stop_loss"
+_OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON = "official_observation_market_paused"
 
 
 class TemperatureMaintenanceCycleResult(TemperatureBaseModel):
@@ -217,6 +218,29 @@ class TemperatureInventoryMaintenanceService:
             for order in ledger.open_orders.values()
             if order.token_id in event_token_ids
         ]
+        market_paused_by_observation = (
+            forecast_snapshot is not None
+            and not forecast_snapshot.official_observation_trading_ok
+        )
+        if market_paused_by_observation:
+            pause_reason = (
+                forecast_snapshot.official_observation_trading_reason
+                or _OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON
+            )
+            intents = [
+                ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    candidate_id=order.candidate_id,
+                    position_id=order.position_id,
+                    reason=pause_reason,
+                    created_at=now,
+                )
+                for order in sorted(open_orders, key=lambda item: (item.token_id, item.order_id))
+            ]
+            return TemperatureMaintenanceCycleResult(execution_intents=intents)
         positions_by_token = {
             token_id: position
             for token_id, position in ledger.positions.items()
