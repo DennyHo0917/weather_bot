@@ -658,10 +658,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     observed=pre_reconciliation.observed,
                     previous=self._exposure,
                 )
-                if self._tracked_events_by_id:
+                exposure_events = list(self._tracked_events_by_id.values())
+                if not exposure_events and discovery_result is not None:
+                    exposure_events = list(discovery_result.eligible_events)
+                if exposure_events:
                     pre_cycle_exposure = self._exposure_builder.from_ledger(
                         ledger=self._ledger,
-                        events=list(self._tracked_events_by_id.values()),
+                        events=exposure_events,
                         previous=pre_cycle_exposure,
                     )
                 self._exposure = pre_cycle_exposure

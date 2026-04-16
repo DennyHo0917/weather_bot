@@ -142,6 +142,12 @@ class TemperatureExposureBuilder:
     ) -> TemperatureExposureSnapshot:
         snapshot = self._base_snapshot(previous)
         events_by_token = self._events_by_token(events)
+        if previous is not None:
+            self._carry_forward_unmapped_token_exposure(
+                snapshot=snapshot,
+                previous=previous,
+                mapped_token_ids=set(events_by_token),
+            )
         active_tokens_by_event: dict[str, set[str]] = {}
 
         for order in ledger.open_orders.values():
@@ -170,6 +176,57 @@ class TemperatureExposureBuilder:
         }
         return snapshot
 
+    @staticmethod
+    def _carry_forward_unmapped_token_exposure(
+        *,
+        snapshot: TemperatureExposureSnapshot,
+        previous: TemperatureExposureSnapshot,
+        mapped_token_ids: set[str],
+    ) -> None:
+        def copy_unmapped_sizes(
+            source_sizes: dict[str, Decimal],
+            target_sizes: dict[str, Decimal],
+        ) -> None:
+            for token_id, size in source_sizes.items():
+                if size <= 0 or token_id in mapped_token_ids:
+                    continue
+                target_sizes[token_id] = target_sizes.get(token_id, Decimal("0")) + size
+
+        copy_unmapped_sizes(previous.open_order_sizes_by_token, snapshot.open_order_sizes_by_token)
+        copy_unmapped_sizes(previous.open_position_sizes_by_token, snapshot.open_position_sizes_by_token)
+        copy_unmapped_sizes(
+            previous.ordinary_open_entry_order_sizes_by_token,
+            snapshot.ordinary_open_entry_order_sizes_by_token,
+        )
+        copy_unmapped_sizes(
+            previous.breakout_open_entry_order_sizes_by_token,
+            snapshot.breakout_open_entry_order_sizes_by_token,
+        )
+        copy_unmapped_sizes(
+            previous.pullback_open_entry_order_sizes_by_token,
+            snapshot.pullback_open_entry_order_sizes_by_token,
+        )
+        copy_unmapped_sizes(
+            previous.ordinary_open_position_sizes_by_token,
+            snapshot.ordinary_open_position_sizes_by_token,
+        )
+        copy_unmapped_sizes(
+            previous.breakout_open_position_sizes_by_token,
+            snapshot.breakout_open_position_sizes_by_token,
+        )
+        copy_unmapped_sizes(
+            previous.pullback_open_position_sizes_by_token,
+            snapshot.pullback_open_position_sizes_by_token,
+        )
+
+        snapshot.open_order_token_ids.update(snapshot.open_order_sizes_by_token)
+        snapshot.open_position_token_ids.update(snapshot.open_position_sizes_by_token)
+        snapshot.open_exit_order_token_ids.update(
+            token_id
+            for token_id in previous.open_exit_order_token_ids
+            if token_id not in mapped_token_ids and previous.open_order_size(token_id) > 0
+        )
+
     def from_records(
         self,
         *,
@@ -182,6 +239,12 @@ class TemperatureExposureBuilder:
     ) -> TemperatureExposureSnapshot:
         snapshot = self._base_snapshot(previous)
         events_by_token = self._events_by_token(events)
+        if previous is not None:
+            self._carry_forward_unmapped_token_exposure(
+                snapshot=snapshot,
+                previous=previous,
+                mapped_token_ids=set(events_by_token),
+            )
         active_tokens_by_event: dict[str, set[str]] = {}
 
         latest_orders: dict[str, OrderJournalRecord] = {}

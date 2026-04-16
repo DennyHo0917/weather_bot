@@ -3361,6 +3361,116 @@ def test_env_driven_temperature_live_cycle_runner_reconciles_observed_open_order
     assert automation_service.calls[0]["initial_exposure"].active_size("token-1") == Decimal("15")
 
 
+def test_env_driven_temperature_live_cycle_runner_uses_discovery_events_for_initial_source_exposure() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-source-slot")
+    token_id = event.buckets[0].no_token_id or event.buckets[0].token_id
+    city_profile = _city_profile()
+
+    class _SplitDiscoveryAutomationService:
+        def discover_once(self, **kwargs) -> TemperaturePaperDiscoveryResult:
+            del kwargs
+            return TemperaturePaperDiscoveryResult(
+                city_results=[
+                    TemperatureAutomationCityResult(
+                        requested_name=city_profile.requested_name or city_profile.display_name,
+                        status="resolved",
+                        city_profile=city_profile,
+                    )
+                ],
+                cities_by_key={city_profile.city_key: city_profile},
+                catalog_snapshots=[
+                    CatalogSnapshot(
+                        city_key=city_profile.city_key,
+                        eligible_events=[event],
+                    )
+                ],
+                eligible_events=[event],
+            )
+
+    class _CapturingSplitSessionService:
+        def __init__(self) -> None:
+            self.timeline_calls = []
+
+        def build_forecast_t1_steps(self, **kwargs):
+            return [SimpleNamespace(at=kwargs["now"], cycle_inputs=[])]
+
+        def run_timeline(self, **kwargs) -> TemperaturePaperSessionResult:
+            self.timeline_calls.append(kwargs)
+            step_at = kwargs["steps"][0].at
+            return TemperaturePaperSessionResult(
+                run=TemperatureRun(
+                    run_id=kwargs["run_id"],
+                    mode=TemperatureRuntimeMode.LIVE,
+                    active_city_keys=[city_profile.city_key],
+                    started_at=step_at,
+                    updated_at=step_at,
+                ),
+                batch_result=TemperaturePaperBatchResult(
+                    outputs=[],
+                    ledger=kwargs["initial_ledger"].model_copy(deep=True),
+                    exposure=kwargs["initial_exposure"].model_copy(deep=True),
+                ),
+            )
+
+    observed = ObservedPortfolioState(
+        position_sizes_by_token={token_id: Decimal("10")},
+        generated_at=now,
+    )
+    ledger_override = PaperExecutionLedger(
+        positions={
+            token_id: PositionThesis(
+                position_id=f"pos:{token_id}",
+                token_id=token_id,
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("1"),
+                latest_fair_value=Decimal("1"),
+                entry_distribution_id="dist-1",
+                latest_distribution_id="dist-1",
+                entry_price=Decimal("0.80"),
+                current_price=Decimal("0.80"),
+                open_size=Decimal("10"),
+                breakout_open_size=Decimal("10"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+    session_service = _CapturingSplitSessionService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=_SplitDiscoveryAutomationService(),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(
+            observed=observed,
+            ledger_override=ledger_override,
+        ),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._run_forecast_cycle(cycle_number=1, started_at=now)
+
+    assert len(session_service.timeline_calls) == 1
+    initial_exposure = session_service.timeline_calls[0]["initial_exposure"]
+    assert initial_exposure.open_position_size(token_id) == Decimal("10")
+    assert initial_exposure.breakout_open_position_size(token_id) == Decimal("10")
+    assert initial_exposure.ordinary_open_position_size(token_id) == Decimal("0")
+
+
 def test_env_driven_temperature_live_cycle_runner_applies_settlement_feedback_to_positions() -> None:
     automation_service = _FakeAutomationService()
     stack = SimpleNamespace(

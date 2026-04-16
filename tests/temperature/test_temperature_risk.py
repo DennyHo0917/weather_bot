@@ -7,6 +7,7 @@ from pm_path_arb.temperature.config import (
     TemperatureForecastConfig,
     TemperatureRiskConfig,
 )
+from pm_path_arb.temperature.models.audit import ObservedOpenOrder, ObservedPortfolioState
 from pm_path_arb.temperature.models.common import ResolutionSource
 from pm_path_arb.temperature.models.decisions import TradeCandidate
 from pm_path_arb.temperature.models.forecasts import (
@@ -243,6 +244,70 @@ def test_temperature_exposure_builder_does_not_double_count_sell_exit_orders() -
     assert exposure.open_order_size("token-2") == Decimal("15")
     assert exposure.has_pending_exit_order("token-2") is True
     assert exposure.ordinary_open_position_size("token-2") == Decimal("15")
+
+
+def test_temperature_exposure_builder_from_ledger_keeps_unmapped_observed_inventory() -> None:
+    now = datetime.now(UTC)
+    builder = TemperatureExposureBuilder()
+    observed_exposure = builder.from_observed_portfolio(
+        observed=ObservedPortfolioState(
+            open_orders=[
+                ObservedOpenOrder(
+                    order_id="observed-entry-1",
+                    token_id="token-unmapped",
+                    side=Side.BUY,
+                    open_size=Decimal("4"),
+                )
+            ],
+            position_sizes_by_token={"token-unmapped": Decimal("10")},
+            generated_at=now,
+        ),
+    )
+
+    exposure = builder.from_ledger(
+        ledger=PaperExecutionLedger(),
+        events=[_event()],
+        previous=observed_exposure,
+    )
+
+    assert exposure.open_order_size("token-unmapped") == Decimal("4")
+    assert exposure.open_position_size("token-unmapped") == Decimal("10")
+    assert exposure.ordinary_open_entry_order_size("token-unmapped") == Decimal("4")
+    assert exposure.ordinary_open_position_size("token-unmapped") == Decimal("10")
+    assert exposure.active_size("token-unmapped") == Decimal("14")
+
+
+def test_temperature_exposure_builder_from_records_keeps_unmapped_observed_inventory() -> None:
+    now = datetime.now(UTC)
+    builder = TemperatureExposureBuilder()
+    observed_exposure = builder.from_observed_portfolio(
+        observed=ObservedPortfolioState(
+            open_orders=[
+                ObservedOpenOrder(
+                    order_id="observed-entry-1",
+                    token_id="token-unmapped",
+                    side=Side.BUY,
+                    open_size=Decimal("4"),
+                )
+            ],
+            position_sizes_by_token={"token-unmapped": Decimal("10")},
+            generated_at=now,
+        ),
+    )
+
+    exposure = builder.from_records(
+        order_records=[],
+        position_records=[],
+        events=[_event()],
+        as_of=now,
+        previous=observed_exposure,
+    )
+
+    assert exposure.open_order_size("token-unmapped") == Decimal("4")
+    assert exposure.open_position_size("token-unmapped") == Decimal("10")
+    assert exposure.ordinary_open_entry_order_size("token-unmapped") == Decimal("4")
+    assert exposure.ordinary_open_position_size("token-unmapped") == Decimal("10")
+    assert exposure.active_size("token-unmapped") == Decimal("14")
 
 
 def test_temperature_risk_policy_uses_configured_order_shares() -> None:
