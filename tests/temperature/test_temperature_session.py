@@ -495,3 +495,64 @@ def test_temperature_paper_session_strategy_gating_can_disable_yes_chain_entirel
 
     assert annotated.allow_buy_yes is False
     assert annotated.allow_buy_no is True
+
+
+def test_temperature_paper_session_strategy_gating_blocks_blacklisted_city_entries() -> None:
+    service = TemperaturePaperSessionService()
+    cycle_input = TemperaturePaperCycleInput(
+        event=_event().model_copy(update={"city_key": "shenzhen", "display_name": "Shenzhen"}),
+        distribution=_distribution().model_copy(update={"city_key": "shenzhen"}),
+        forecast_snapshot=_forecast_snapshot().model_copy(update={"city_key": "shenzhen"}),
+    )
+    strategy_config = TemperatureStrategyConfig(
+        universe=TemperatureUniverseConfig(
+            target_cities=["shenzhen"],
+            blacklist_cities=["Shenzhen"],
+            max_days_ahead=0,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_yes=True, buy_no=True),
+        risk=TemperatureRiskConfig(),
+        runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+    )
+
+    annotated = service._annotate_cycle_input_strategy(
+        cycle_input=cycle_input,
+        strategy_config=strategy_config,
+        now=datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+    )
+
+    assert annotated.allow_buy_yes is False
+    assert annotated.allow_buy_no is False
+
+
+def test_temperature_paper_session_strategy_gating_blocks_blacklisted_city_breakout_entries() -> None:
+    service = TemperaturePaperSessionService()
+    cycle_input = TemperaturePaperCycleInput(
+        event=_event().model_copy(update={"city_key": "shenzhen", "display_name": "Shenzhen"}),
+        distribution=_distribution().model_copy(update={"city_key": "shenzhen"}),
+        forecast_snapshot=_forecast_snapshot().model_copy(update={"city_key": "shenzhen"}),
+        breakout_only=True,
+    )
+    strategy_config = TemperatureStrategyConfig(
+        universe=TemperatureUniverseConfig(
+            target_cities=[],
+            blacklist_cities=["shenzhen"],
+            max_days_ahead=0,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_yes=False, buy_no=True),
+        risk=TemperatureRiskConfig(),
+        runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+    )
+
+    annotated = service._annotate_cycle_input_strategy(
+        cycle_input=cycle_input,
+        strategy_config=strategy_config,
+        now=datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+    )
+
+    assert annotated.allow_buy_yes is False
+    assert annotated.allow_buy_no is False

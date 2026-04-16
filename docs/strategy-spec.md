@@ -8,6 +8,7 @@ Price each temperature bucket from the internal forecast distribution and trade 
 
 - Discovery is global-scan driven.
 - `POLYMARKET_TEMPERATURE_TARGET_CITIES` is an optional filter, not the sole universe driver.
+- `POLYMARKET_TEMPERATURE_BLACKLIST_CITIES` blocks new entries for named cities, including breakout-driven entries, without removing them from maintenance.
 - Active participation is limited to same-local-day events.
 
 ## Trade Direction

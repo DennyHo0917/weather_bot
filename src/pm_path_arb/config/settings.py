@@ -131,6 +131,7 @@ class EnvSettings(BaseSettings):
     polymarket_noaa_cdo_api_token: SecretStr | None = None
 
     polymarket_temperature_target_cities: str | None = None
+    polymarket_temperature_blacklist_cities: str | None = None
     polymarket_temperature_global_top_k_buckets: int = 20
     polymarket_temperature_max_days_ahead: int = 0
     polymarket_temperature_local_start_time: str = "07:00"
@@ -215,6 +216,10 @@ class EnvSettings(BaseSettings):
     @property
     def polymarket_temperature_target_city_names(self) -> list[str]:
         return _parse_csv_values(self.polymarket_temperature_target_cities)
+
+    @property
+    def polymarket_temperature_blacklist_city_names(self) -> list[str]:
+        return _parse_csv_values(self.polymarket_temperature_blacklist_cities)
 
     @property
     def polymarket_temperature_local_start_time_value(self) -> time:

@@ -73,6 +73,19 @@ def test_load_temperature_strategy_config_uses_max_days_ahead() -> None:
     assert config.universe.max_days_ahead == 1
 
 
+def test_load_temperature_strategy_config_reads_blacklist_without_removing_overlapping_targets() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai, London",
+        polymarket_temperature_blacklist_cities="Shenzhen, Shanghai",
+        polymarket_temperature_buy_yes=True,
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.universe.target_cities == ["Shanghai", "London"]
+    assert config.universe.blacklist_cities == ["Shenzhen", "Shanghai"]
+
+
 def test_load_temperature_strategy_config_uses_calibration_table_path() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="Shanghai",

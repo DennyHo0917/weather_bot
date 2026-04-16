@@ -18,7 +18,7 @@
 
 ## 当前真实行为
 
-- discovery 以全市场扫描为主，`POLYMARKET_TEMPERATURE_TARGET_CITIES` 只是可选过滤器。
+- discovery 以全市场扫描为主，`POLYMARKET_TEMPERATURE_TARGET_CITIES` 只是可选过滤器，`POLYMARKET_TEMPERATURE_BLACKLIST_CITIES` 用于禁止黑名单城市产生新下单。
 - runtime 现在只参与事件本地时区下的当日市场，不再让 future-day 事件进入主流程。
 - runtime 会评估 `buy_yes` 和 `buy_no` 候选，但 scheduler 当前只会真正提交风险批准后的 `buy_no` 入场 intent。
 - 次日 `buy_no` 的专门逻辑和重锚定状态已经移除。
@@ -51,7 +51,7 @@
 
 - 新温度策略统一使用 `POLYMARKET_TEMPERATURE_*`
 - 最关键的配置组：
-  - universe：`TARGET_CITIES`、`GLOBAL_TOP_K_BUCKETS`、`MAX_DAYS_AHEAD`
+  - universe：`TARGET_CITIES`、`BLACKLIST_CITIES`、`GLOBAL_TOP_K_BUCKETS`、`MAX_DAYS_AHEAD`
   - forecast：`FORECAST_PROVIDERS`、`FORECAST_MIN_QUORUM`
   - execution：`T1_SECONDS`、`MAX_QUOTE_AGE_SECONDS`、`BUY_YES`、`BUY_NO`
   - sizing：`ORDER_SHARES`、`BREAKOUT_ORDER_SHARES`、`PULLBACK_ORDER_SHARES`

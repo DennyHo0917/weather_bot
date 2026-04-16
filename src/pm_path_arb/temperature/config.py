@@ -35,6 +35,7 @@ class TemperatureBaseConfig(BaseModel):
 
 class TemperatureUniverseConfig(TemperatureBaseConfig):
     target_cities: list[str] = Field(default_factory=list)
+    blacklist_cities: list[str] = Field(default_factory=list)
     global_top_k_buckets: int = 20
     max_days_ahead: int = 0
     local_start_time: time = time(hour=7)
@@ -185,6 +186,7 @@ def load_temperature_strategy_config(
     return TemperatureStrategyConfig(
         universe=TemperatureUniverseConfig(
             target_cities=settings.polymarket_temperature_target_city_names,
+            blacklist_cities=settings.polymarket_temperature_blacklist_city_names,
             global_top_k_buckets=settings.polymarket_temperature_global_top_k_buckets,
             max_days_ahead=settings.polymarket_temperature_max_days_ahead,
             local_start_time=settings.polymarket_temperature_local_start_time_value,

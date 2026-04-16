@@ -530,6 +530,47 @@ def test_temperature_paper_automation_service_runs_end_to_end() -> None:
     assert result.session_result.run.active_city_keys == ["london"]
 
 
+def test_temperature_paper_automation_service_keeps_blacklisted_target_city_in_city_search_discovery() -> None:
+    provider = _SequencedOpenMeteoProvider(["21.0"])
+    service = TemperaturePaperAutomationService(
+        city_resolution_service=_FakeCityResolutionService(),
+        catalog_service=TemperatureMarketCatalogService(search_source=_FakeSearchSource()),
+        session_service=TemperaturePaperSessionService(
+            fill_model=PaperFillModel.NO_FILL,
+            forecast_cycle_builder=TemperatureForecastCycleBuilder(
+                forecast_service=TemperatureForecastPipelineService(
+                    registry=ForecastProviderRegistry([provider])
+                )
+            ),
+        ),
+    )
+
+    result = service.run_once(
+        strategy_config=TemperatureStrategyConfig(
+            universe=TemperatureUniverseConfig(
+                target_cities=["london"],
+                blacklist_cities=["london"],
+            ),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(),
+            risk=TemperatureRiskConfig(),
+            runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+        ),
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+        step_count=1,
+        run_id="automation-city-search-blacklist-1",
+        export_replay_dataset=False,
+    )
+
+    assert len(result.city_results) == 1
+    assert result.city_results[0].requested_name == "london"
+    assert result.eligible_event_count == 1
+    assert len(result.catalog_snapshots) == 1
+    assert result.session_result is not None
+    assert result.session_result.run.active_city_keys == ["london"]
+
+
 def test_temperature_paper_automation_service_prefers_global_scan_when_supported() -> None:
     provider = _SequencedOpenMeteoProvider(["21.0", "22.0"])
     service = TemperaturePaperAutomationService(
@@ -563,6 +604,47 @@ def test_temperature_paper_automation_service_prefers_global_scan_when_supported
     assert {city_result.requested_name for city_result in result.city_results} == {"London", "Shanghai"}
     assert result.eligible_event_count == 2
     assert len(result.catalog_snapshots) == 2
+
+
+def test_temperature_paper_automation_service_keeps_blacklisted_cities_in_global_scan_discovery() -> None:
+    provider = _SequencedOpenMeteoProvider(["21.0"])
+    service = TemperaturePaperAutomationService(
+        city_resolution_service=_FakeGlobalCityResolutionService(),
+        catalog_service=TemperatureMarketCatalogService(search_source=_FakeGlobalSearchSource()),
+        session_service=TemperaturePaperSessionService(
+            fill_model=PaperFillModel.NO_FILL,
+            forecast_cycle_builder=TemperatureForecastCycleBuilder(
+                forecast_service=TemperatureForecastPipelineService(
+                    registry=ForecastProviderRegistry([provider])
+                )
+            ),
+        ),
+    )
+
+    result = service.run_once(
+        strategy_config=TemperatureStrategyConfig(
+            universe=TemperatureUniverseConfig(
+                target_cities=[],
+                blacklist_cities=["Shanghai"],
+                global_top_k_buckets=10,
+            ),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(),
+            risk=TemperatureRiskConfig(),
+            runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.PAPER),
+        ),
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+        step_count=1,
+        run_id="automation-global-blacklist-1",
+        export_replay_dataset=False,
+    )
+
+    assert {city_result.requested_name for city_result in result.city_results} == {"London", "Shanghai"}
+    assert result.eligible_event_count == 2
+    assert len(result.catalog_snapshots) == 2
+    assert result.session_result is not None
+    assert result.session_result.run.active_city_keys == ["london", "shanghai"]
 
 
 def test_temperature_paper_automation_service_discovers_breakout_universe_from_wunderground_payloads_only() -> None:

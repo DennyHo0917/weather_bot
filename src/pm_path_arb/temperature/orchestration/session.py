@@ -129,6 +129,10 @@ class TemperaturePaperSessionService:
             execution_journal_store=execution_journal_store,
         )
 
+    @staticmethod
+    def _normalize_city_name(city_name: str) -> str:
+        return " ".join(str(city_name).split()).casefold()
+
     def run_session(
         self,
         *,
@@ -396,9 +400,20 @@ class TemperaturePaperSessionService:
         days_ahead = (cycle_input.event.target_date - local_today).days
         allow_buy_yes = strategy_config.execution.buy_yes and days_ahead == 0
         allow_buy_no = strategy_config.execution.buy_no and days_ahead == 0
+        blacklisted_city_names = {
+            TemperaturePaperSessionService._normalize_city_name(city_name)
+            for city_name in strategy_config.universe.blacklist_cities
+        }
+        city_is_blacklisted = (
+            TemperaturePaperSessionService._normalize_city_name(cycle_input.event.city_key)
+            in blacklisted_city_names
+        )
         if cycle_input.breakout_only:
             allow_buy_yes = False
             allow_buy_no = strategy_config.execution.buy_no and days_ahead == 0
+        if city_is_blacklisted:
+            allow_buy_yes = False
+            allow_buy_no = False
         return cycle_input.model_copy(
             update={
                 "allow_buy_yes": allow_buy_yes,

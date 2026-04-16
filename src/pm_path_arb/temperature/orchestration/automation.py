@@ -208,7 +208,7 @@ class TemperaturePaperAutomationService:
                 cities_by_key,
                 snapshots,
                 eligible_events,
-            ) = self._run_global_discovery()
+            ) = self._run_global_discovery(strategy_config=strategy_config)
         else:
             (
                 city_results,
@@ -361,6 +361,8 @@ class TemperaturePaperAutomationService:
 
     def _run_global_discovery(
         self,
+        *,
+        strategy_config: TemperatureStrategyConfig,
     ) -> tuple[
         list[TemperatureAutomationCityResult],
         dict[str, TemperatureCityProfile],

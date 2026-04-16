@@ -6,6 +6,8 @@ This file documents the temperature runtime knobs that matter for current behavi
 
 - `POLYMARKET_TEMPERATURE_TARGET_CITIES`
   - optional CSV filter.
+- `POLYMARKET_TEMPERATURE_BLACKLIST_CITIES`
+  - optional CSV denylist; blocks new entries for blacklisted cities while keeping discovery and inventory maintenance active.
 - `POLYMARKET_TEMPERATURE_GLOBAL_TOP_K_BUCKETS`
   - global ranking cutoff before new-entry evaluation.
 - `POLYMARKET_TEMPERATURE_MAX_DAYS_AHEAD`
