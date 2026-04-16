@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
@@ -19,12 +20,18 @@ from pm_path_arb.temperature.models.decisions import ExecutionIntent
 from pm_path_arb.temperature.models.markets import TemperatureMarketEvent, build_tradable_bucket_map
 from pm_path_arb.temperature.models.positions import PositionThesis
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
-from pm_path_arb.temperature.types import ExecutionIntentAction, TemperatureBucketShape, TemperatureEntrySource
+from pm_path_arb.temperature.types import (
+    ExecutionIntentAction,
+    TemperatureBucketShape,
+    TemperatureEntrySource,
+    TemperatureMetric,
+)
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _OBSERVED_BUCKET_ADJACENT_STOP_LOSS_REASON = "observed_bucket_adjacent_stop_loss"
 _OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON = "official_observation_market_paused"
 _OFFICIAL_OBSERVATION_STALE_REASON = "official_observation_stale_after_first_point"
+_OBSERVED_BUCKET_STOP_LOSS_START_LOCAL_TIME = time(hour=13)
 
 
 class TemperatureMaintenanceCycleResult(TemperatureBaseModel):
@@ -126,12 +133,26 @@ def _pure_ordinary_buy_no_position(position: PositionThesis) -> bool:
     )
 
 
+def _observed_bucket_stop_loss_window_open(
+    *,
+    event: TemperatureMarketEvent,
+    now: datetime,
+) -> bool:
+    if event.metric is not TemperatureMetric.DAILY_HIGH:
+        return True
+    local_now = now.astimezone(ZoneInfo(event.timezone))
+    return local_now.time() >= _OBSERVED_BUCKET_STOP_LOSS_START_LOCAL_TIME
+
+
 def _observed_bucket_adjacent_stop_loss_active(
     *,
     event: TemperatureMarketEvent,
     position: PositionThesis,
     forecast_snapshot: ForecastSnapshot | None,
+    now: datetime,
 ) -> bool:
+    if not _observed_bucket_stop_loss_window_open(event=event, now=now):
+        return False
     if not event.buckets or not _pure_ordinary_buy_no_position(position):
         return False
 
@@ -268,6 +289,7 @@ class TemperatureInventoryMaintenanceService:
                 event=event,
                 position=position,
                 forecast_snapshot=forecast_snapshot,
+                now=now,
             )
         }
         for token_id in observed_stop_loss_tokens:

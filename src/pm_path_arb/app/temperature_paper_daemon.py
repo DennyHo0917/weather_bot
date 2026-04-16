@@ -358,12 +358,9 @@ def build_temperature_execution_summary(
                 continue
 
             official_observation = output.cycle_input.forecast_snapshot.official_observation
-            current_official_temp_c = None
+            current_official_high_temp_c = None
             if official_observation is not None:
-                current_official_temp_c = (
-                    official_observation.latest_observed_temp_c
-                    or official_observation.observed_high_c
-                )
+                current_official_high_temp_c = official_observation.observed_high_c
             rows.append(
                 TemperatureIntentLogRow(
                     market_name=_format_market_name(event),
@@ -383,8 +380,8 @@ def build_temperature_execution_summary(
                         else ""
                     ),
                     official_temperature=(
-                        _format_temperature_value(current_official_temp_c, bucket.reference_unit)
-                        if candidate.side == "buy_yes"
+                        _format_temperature_value(current_official_high_temp_c, bucket.reference_unit)
+                        if current_official_high_temp_c is not None
                         else ""
                     ),
                     predicted_temperature=(
@@ -491,8 +488,6 @@ def _format_cycle_intent_table(cycle) -> str | None:
         "下单价格",
         "下单股数",
         "执行状态",
-        "模型预测概率",
-        "盘口概率",
         "当前结算源温度",
         "预测温度",
     ]
@@ -505,8 +500,6 @@ def _format_cycle_intent_table(cycle) -> str | None:
             row.price.replace("|", "/"),
             row.shares.replace("|", "/"),
             row.execution_status.replace("|", "/"),
-            row.model_probability.replace("|", "/"),
-            row.market_probability.replace("|", "/"),
             row.official_temperature.replace("|", "/"),
             row.predicted_temperature.replace("|", "/"),
         ]
@@ -544,8 +537,6 @@ def _format_cycle_intent_telegram_table(cycle) -> str | None:
         "下单价格",
         "下单股数",
         "执行状态",
-        "模型预测概率",
-        "盘口概率",
         "当前结算源温度",
         "预测温度",
     ]
@@ -559,8 +550,6 @@ def _format_cycle_intent_telegram_table(cycle) -> str | None:
             row.price.replace("|", "/"),
             row.shares.replace("|", "/"),
             row.execution_status.replace("|", "/"),
-            row.model_probability.replace("|", "/"),
-            row.market_probability.replace("|", "/"),
             row.official_temperature.replace("|", "/"),
             row.predicted_temperature.replace("|", "/"),
         ]

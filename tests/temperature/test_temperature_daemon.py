@@ -434,8 +434,8 @@ def test_temperature_paper_daemon_logs_intent_table() -> None:
     intent_log = next(message for message in logger.messages if "本轮下单执行结果" in message)
     assert "市场名称" in intent_log
     assert "执行状态" in intent_log
-    assert "模型预测概率" in intent_log
-    assert "盘口概率" in intent_log
+    assert "模型预测概率" not in intent_log
+    assert "盘口概率" not in intent_log
     assert "当前结算源温度" in intent_log
     assert "预测温度" in intent_log
     assert "+----------------" in intent_log
@@ -499,7 +499,8 @@ def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:
     assert "当地时间" in telegram_table
     assert "方向" in telegram_table
     assert "执行状态" in telegram_table
-    assert "模型预测概率" in telegram_table
+    assert "模型预测概率" not in telegram_table
+    assert "盘口概率" not in telegram_table
     assert "买YES" in telegram_table
     assert "已成交" in telegram_table
 
@@ -813,6 +814,116 @@ def test_temperature_paper_daemon_execution_status_includes_failure_reason() -> 
     assert summary.intent_rows[0].execution_status == (
         "待对账（交易接口异常：PolyApiException[status_code=None, error_message={'error': 'nonce too low'}]）"
     )
+
+
+def test_temperature_paper_daemon_official_temperature_uses_observed_high_for_all_sides() -> None:
+    now = datetime(2026, 4, 3, 10, 0, tzinfo=UTC)
+    bucket = TemperatureBucketMarket(
+        bucket_market_id="bucket-18",
+        token_id="token-18",
+        condition_id="condition-18",
+        raw_label="18C",
+        bucket_label="18C",
+        bucket_shape=TemperatureBucketShape.EXACT,
+        lower_bound_c=Decimal("18"),
+        upper_bound_c=Decimal("18"),
+        best_bid=Decimal("0.20"),
+        best_ask=Decimal("0.21"),
+        tick_size=Decimal("0.01"),
+        min_order_size=Decimal("1"),
+        active=True,
+    )
+    fair_value = SimpleNamespace(bucket_probability=Decimal("0.70"))
+    event = SimpleNamespace(
+        display_name="London",
+        target_date=datetime(2026, 4, 3, tzinfo=UTC).date(),
+        timezone="Europe/London",
+    )
+    candidate = SimpleNamespace(
+        candidate_id="cand-no",
+        side="buy_no",
+        entry_price_target=Decimal("0.79"),
+        size_target=Decimal("5"),
+        ev_net=Decimal("0.12"),
+        market_price=Decimal("0.21"),
+        reason="risk_approved_entry",
+    )
+    approved = SimpleNamespace(
+        envelope=SimpleNamespace(candidate=candidate, event=event, bucket=bucket, fair_value=fair_value)
+    )
+    entry_intent = ExecutionIntent(
+        intent_id="cand-no:create",
+        action=ExecutionIntentAction.CREATE,
+        token_id="token-18",
+        side=Side.BUY,
+        candidate_id="cand-no",
+        price=Decimal("0.79"),
+        size=Decimal("5"),
+        reason="risk_approved_entry",
+        created_at=now,
+    )
+    order = TemperatureOrder(
+        order_id="cand-no:create",
+        token_id="token-18",
+        side=Side.BUY,
+        status=TemperatureOrderState.RESTING,
+        candidate_id="cand-no",
+        price=Decimal("0.79"),
+        original_size=Decimal("5"),
+        open_size=Decimal("5"),
+        created_at=now,
+        updated_at=now,
+    )
+    transitions = [
+        OrderLifecycleUpdate(
+            order=order,
+            transitions=[
+                StateTransitionRecord(
+                    entity_type="temperature_order",
+                    entity_id="cand-no:create",
+                    from_state="submitting",
+                    to_state="resting",
+                    trigger="acknowledge_resting",
+                    ts_utc=now,
+                )
+            ],
+        )
+    ]
+    session_result = SimpleNamespace(
+        batch_result=SimpleNamespace(
+            outputs=[
+                SimpleNamespace(
+                    cycle_result=SimpleNamespace(risk_batch=SimpleNamespace(approved=[approved])),
+                    execution_result=PaperExecutionBatchResult(
+                        ledger=PaperExecutionLedger(),
+                        intent_results=[
+                            PaperExecutionIntentResult(
+                                intent=entry_intent,
+                                order=order,
+                                order_transitions=transitions,
+                                filled=False,
+                            )
+                        ],
+                    ),
+                    cycle_input=SimpleNamespace(
+                        forecast_snapshot=SimpleNamespace(
+                            official_observation=SimpleNamespace(
+                                observed_high_c=Decimal("22"),
+                                latest_observed_temp_c=Decimal("21"),
+                            ),
+                            official_forecast=None,
+                        ),
+                        distribution=SimpleNamespace(probabilities_by_temp_c={18: Decimal("1")}),
+                    ),
+                )
+            ]
+        )
+    )
+
+    summary = build_temperature_execution_summary(session_result)
+
+    assert len(summary.intent_rows) == 1
+    assert summary.intent_rows[0].official_temperature == "22°C"
 
 
 def test_temperature_paper_daemon_logs_next_run_time(monkeypatch) -> None:

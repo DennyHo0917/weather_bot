@@ -672,7 +672,7 @@ def test_temperature_inventory_maintenance_emits_required_exit_even_with_open_en
 
 
 def test_temperature_inventory_maintenance_exits_ordinary_buy_no_when_observed_bucket_is_adjacent_f_range() -> None:
-    now = datetime.now(UTC)
+    now = datetime(2026, 4, 4, 18, 0, tzinfo=UTC)  # 14:00 America/New_York
     event = TemperatureMarketEvent(
         market_event_id="event-f-range-stop",
         city_key="nyc",
@@ -809,7 +809,7 @@ def test_temperature_inventory_maintenance_exits_ordinary_buy_no_when_observed_b
 
 
 def test_temperature_inventory_maintenance_latches_required_exit_after_exact_bucket_hit() -> None:
-    now = datetime.now(UTC)
+    now = datetime(2026, 4, 15, 5, 0, tzinfo=UTC)  # 14:00 Asia/Seoul
     event = TemperatureMarketEvent(
         market_event_id="event-c-hit-stop",
         city_key="seoul",
@@ -969,6 +969,108 @@ def test_temperature_inventory_maintenance_latches_required_exit_after_exact_buc
     assert locked_result.execution_intents[0].action is ExecutionIntentAction.EXIT
     assert locked_result.execution_intents[0].reason == "required_exit"
     assert locked_result.execution_intents[0].price == Decimal("0.94")
+
+
+def test_temperature_inventory_maintenance_does_not_trigger_observed_stop_loss_before_local_one_pm() -> None:
+    now = datetime(2026, 4, 4, 3, 0, tzinfo=UTC)  # 11:00 Asia/Shanghai
+    event = TemperatureMarketEvent(
+        market_event_id="event-observed-stop-loss-gated",
+        city_key="beijing",
+        display_name="Beijing",
+        timezone="Asia/Shanghai",
+        target_date=date(2026, 4, 4),
+        event_id="evt-observed-stop-loss-gated",
+        event_slug="evt-observed-stop-loss-gated",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Asia/Shanghai",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="ZBAA",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-17-gated",
+                token_id="yes-token-17-gated",
+                yes_token_id="yes-token-17-gated",
+                no_token_id="no-token-17-gated",
+                condition_id="condition-17-gated",
+                raw_label="17C",
+                bucket_label="17C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("17"),
+                upper_bound_c=Decimal("17"),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-18-gated",
+                token_id="yes-token-18-gated",
+                yes_token_id="yes-token-18-gated",
+                no_token_id="no-token-18-gated",
+                condition_id="condition-18-gated",
+                raw_label="18C",
+                bucket_label="18C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("18"),
+                upper_bound_c=Decimal("18"),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            ),
+        ],
+    )
+    ledger = PaperExecutionLedger(
+        positions={
+            "no-token-18-gated": PositionThesis(
+                position_id="pos:no-token-18-gated",
+                token_id="no-token-18-gated",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("1"),
+                latest_fair_value=Decimal("1"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.95"),
+                current_price=Decimal("0.95"),
+                open_size=Decimal("15"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+
+    result = TemperatureInventoryMaintenanceService().review_event(
+        event=event,
+        fair_values=[],
+        forecast_snapshot=_forecast_snapshot(
+            "forecast-observed-stop-loss-gated",
+            "beijing",
+            "18",
+            official_observation=OfficialObservationSnapshot(
+                observation_id="obs-observed-stop-loss-gated",
+                source_name="wunderground.com",
+                status="success",
+                target_date=event.target_date,
+                fetched_at=now,
+                reference_unit="C",
+                latest_observed_temp_c=Decimal("17"),
+                latest_observed_temp_ref=Decimal("62.6"),
+                latest_observed_bucket_c=17,
+            ),
+        ),
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert len(result.execution_intents) == 0
+    assert ledger.positions["no-token-18-gated"].exit_required is False
 
 
 def test_temperature_inventory_maintenance_cancels_entry_when_fair_value_disappears() -> None:
@@ -1526,7 +1628,7 @@ def test_temperature_scheduler_passes_supplemental_exit_fair_values_to_execution
 
 
 def test_temperature_scheduler_triggers_adjacent_bucket_stop_loss_from_observation() -> None:
-    now = datetime.now(UTC)
+    now = datetime(2026, 4, 4, 6, 0, tzinfo=UTC)  # 14:00 Asia/Shanghai
     backend = _RecordingExecutionBackend()
     scheduler = TemperaturePaperScheduler(
         runtime=_FakeRuntime(),
