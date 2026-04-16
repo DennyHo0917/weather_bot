@@ -79,6 +79,15 @@ def _submission_failure_reason(exc: Exception) -> str:
     return _truncate_submission_failure_reason(f"{exc_name}: {details}")
 
 
+def _submission_tick_size_option(*, price: Decimal, tick_size: Decimal) -> dict[str, str] | None:
+    if tick_size <= 0:
+        return None
+    ticks = price / tick_size
+    if ticks != ticks.to_integral_value():
+        return None
+    return {"tick_size": str(tick_size)}
+
+
 class TemperatureLiveExecutionExecutor:
     def __init__(
         self,
@@ -258,6 +267,10 @@ class TemperatureLiveExecutionExecutor:
             )
         submitting = self._order_lifecycle.begin_submission(planned.order)
         self._append_order_updates(journal_store, [submitting], now)
+        submission_options = _submission_tick_size_option(
+            price=submitting.order.price,
+            tick_size=bucket.tick_size,
+        )
 
         try:
             payload = self._trading_client.create_and_submit_order(
@@ -268,7 +281,7 @@ class TemperatureLiveExecutionExecutor:
                     "side": self._resolve_side(submitting.order.side),
                     "fee_rate_bps": self._resolve_fee_rate_bps(intent.token_id),
                 },
-                options={"tick_size": str(bucket.tick_size)},
+                options=submission_options,
                 order_type=self._order_type,
             )
             external_order_id = _extract_order_id(payload)
