@@ -44,6 +44,7 @@ def test_env_settings_parse_temperature_runtime_fields() -> None:
         polymarket_temperature_breakout_order_shares="40",
         polymarket_temperature_pullback_order_shares="12",
         polymarket_temperature_forecast_providers="open_meteo, noaa_gfs, icon, open_meteo",
+        polymarket_temperature_observed_bucket_stop_loss_start_local_time="12:00",
         polymarket_temperature_session_step_count=5,
         polymarket_temperature_calibration_table_json=".runtime/temperature/calibration.json",
         polymarket_temperature_alpha_enabled=True,
@@ -62,6 +63,7 @@ def test_env_settings_parse_temperature_runtime_fields() -> None:
     assert settings.polymarket_temperature_breakout_order_shares == 40
     assert settings.polymarket_temperature_pullback_order_shares == 12
     assert settings.polymarket_temperature_forecast_provider_ids == ["open_meteo", "noaa_gfs", "icon"]
+    assert settings.polymarket_temperature_observed_bucket_stop_loss_start_local_time_value == time(hour=12)
     assert settings.polymarket_temperature_session_step_count == 5
     assert settings.polymarket_temperature_calibration_table_path is not None
     assert settings.polymarket_temperature_calibration_table_path.name == "calibration.json"

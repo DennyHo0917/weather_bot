@@ -10,6 +10,9 @@ from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.config import TemperatureExecutionConfig
 from pm_path_arb.temperature.entry_sources import entry_source_from_order
 from pm_path_arb.temperature.execution import PaperExecutionLedger, TemperatureExecutionPlanner
+from pm_path_arb.temperature.forecast.observations import (
+    _official_observed_bucket_stop_loss_start_local_time,
+)
 from pm_path_arb.temperature.market_semantics import (
     observed_high_bucket_for_unit,
     round_temperature_bucket_for_unit,
@@ -22,16 +25,19 @@ from pm_path_arb.temperature.models.positions import PositionThesis
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
 from pm_path_arb.temperature.types import (
     ExecutionIntentAction,
+    ProviderKind,
+    ProviderStatus,
     TemperatureBucketShape,
     TemperatureEntrySource,
     TemperatureMetric,
 )
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
+_OBSERVED_BUCKET_STOP_LOSS_PEAK_TIME_LEAD_HOURS = 3
+_OBSERVED_BUCKET_STOP_LOSS_PROXIMITY_BUCKETS = 1
 _OBSERVED_BUCKET_ADJACENT_STOP_LOSS_REASON = "observed_bucket_adjacent_stop_loss"
 _OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON = "official_observation_market_paused"
 _OFFICIAL_OBSERVATION_STALE_REASON = "official_observation_stale_after_first_point"
-_OBSERVED_BUCKET_STOP_LOSS_START_LOCAL_TIME = time(hour=13)
 
 
 class TemperatureMaintenanceCycleResult(TemperatureBaseModel):
@@ -45,6 +51,25 @@ def _to_fahrenheit(value_c: Decimal) -> Decimal:
 
 def _to_celsius(value_f: Decimal) -> Decimal:
     return (value_f - Decimal("32")) * Decimal("5") / Decimal("9")
+
+
+def _local_time_minutes(value: time) -> int:
+    return (value.hour * 60) + value.minute
+
+
+def _local_time_from_minutes(total_minutes: int) -> time:
+    bounded_minutes = max(0, min((23 * 60) + 59, total_minutes))
+    return time(hour=bounded_minutes // 60, minute=bounded_minutes % 60)
+
+
+def _subtract_hours_from_local_time(value: time, *, hours: int) -> time:
+    return _local_time_from_minutes(_local_time_minutes(value) - (hours * 60))
+
+
+def _later_local_time(first: time, second: time) -> time:
+    if _local_time_minutes(first) >= _local_time_minutes(second):
+        return first
+    return second
 
 
 def _risk_observed_bucket_for_market(
@@ -81,6 +106,101 @@ def _risk_observed_bucket_for_market(
         else:
             return None
     return round_temperature_bucket_for_unit(observed_temp, unit=target_unit)
+
+
+def _risk_predicted_high_bucket_for_market(
+    *,
+    forecast_snapshot: ForecastSnapshot | None,
+    market_unit: str,
+) -> int | None:
+    official_forecast = None if forecast_snapshot is None else forecast_snapshot.official_forecast
+    if official_forecast is None or official_forecast.status != "success":
+        return None
+
+    target_unit = str(market_unit or "C").upper()
+    if target_unit == "C":
+        if official_forecast.predicted_high_c is None:
+            return None
+        return round_temperature_bucket_for_unit(official_forecast.predicted_high_c, unit="C")
+
+    predicted_high = official_forecast.predicted_high_ref
+    source_unit = str(official_forecast.reference_unit or "C").upper()
+    if predicted_high is None:
+        predicted_high_c = official_forecast.predicted_high_c
+        if predicted_high_c is None:
+            return None
+        predicted_high = _to_fahrenheit(predicted_high_c)
+        source_unit = "F"
+
+    if source_unit != target_unit:
+        if source_unit == "C" and target_unit == "F":
+            predicted_high = _to_fahrenheit(predicted_high)
+        elif source_unit == "F" and target_unit == "C":
+            predicted_high = _to_celsius(predicted_high)
+        else:
+            return None
+    return round_temperature_bucket_for_unit(predicted_high, unit=target_unit)
+
+
+def _provider_peak_local_minutes(
+    provider,
+    *,
+    timezone_name: str,
+    target_date,
+) -> int | None:
+    timezone = ZoneInfo(timezone_name)
+    peak_point = None
+    for point in provider.hourly_points:
+        local_point_time = point.ts_utc.astimezone(timezone)
+        if local_point_time.date() != target_date:
+            continue
+        if peak_point is None or point.temp_c > peak_point.temp_c or (
+            point.temp_c == peak_point.temp_c and point.ts_utc < peak_point.ts_utc
+        ):
+            peak_point = point
+    if peak_point is None:
+        return None
+    local_peak_time = peak_point.ts_utc.astimezone(timezone)
+    return (local_peak_time.hour * 60) + local_peak_time.minute
+
+
+def _predicted_peak_window_start_local_time(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot | None,
+) -> time | None:
+    if forecast_snapshot is None:
+        return None
+
+    peak_minutes_by_provider: list[int] = []
+    for provider in forecast_snapshot.providers:
+        if provider.provider_kind is not ProviderKind.PRIMARY:
+            continue
+        # Only trust fresh-success providers for a hard exit gate.
+        if provider.status is not ProviderStatus.SUCCESS:
+            continue
+        peak_minutes = _provider_peak_local_minutes(
+            provider,
+            timezone_name=event.timezone,
+            target_date=event.target_date,
+        )
+        if peak_minutes is not None:
+            peak_minutes_by_provider.append(peak_minutes)
+
+    if not peak_minutes_by_provider:
+        return None
+
+    peak_minutes_by_provider.sort()
+    midpoint = len(peak_minutes_by_provider) // 2
+    median_peak_minutes = peak_minutes_by_provider[midpoint]
+    if len(peak_minutes_by_provider) % 2 == 0:
+        median_peak_minutes = (
+            peak_minutes_by_provider[midpoint - 1] + peak_minutes_by_provider[midpoint]
+        ) // 2
+    return _subtract_hours_from_local_time(
+        _local_time_from_minutes(median_peak_minutes),
+        hours=_OBSERVED_BUCKET_STOP_LOSS_PEAK_TIME_LEAD_HOURS,
+    )
 
 
 def _bucket_index_for_token(
@@ -137,11 +257,12 @@ def _observed_bucket_stop_loss_window_open(
     *,
     event: TemperatureMarketEvent,
     now: datetime,
+    start_local_time: time,
 ) -> bool:
     if event.metric is not TemperatureMetric.DAILY_HIGH:
         return True
     local_now = now.astimezone(ZoneInfo(event.timezone))
-    return local_now.time() >= _OBSERVED_BUCKET_STOP_LOSS_START_LOCAL_TIME
+    return local_now.time() >= start_local_time
 
 
 def _observed_bucket_adjacent_stop_loss_active(
@@ -150,8 +271,13 @@ def _observed_bucket_adjacent_stop_loss_active(
     position: PositionThesis,
     forecast_snapshot: ForecastSnapshot | None,
     now: datetime,
+    start_local_time: time,
 ) -> bool:
-    if not _observed_bucket_stop_loss_window_open(event=event, now=now):
+    if not _observed_bucket_stop_loss_window_open(
+        event=event,
+        now=now,
+        start_local_time=start_local_time,
+    ):
         return False
     if not event.buckets or not _pure_ordinary_buy_no_position(position):
         return False
@@ -162,6 +288,15 @@ def _observed_bucket_adjacent_stop_loss_active(
         market_unit=market_unit,
     )
     if observed_bucket is None:
+        return False
+    predicted_high_bucket = _risk_predicted_high_bucket_for_market(
+        forecast_snapshot=forecast_snapshot,
+        market_unit=market_unit,
+    )
+    if (
+        predicted_high_bucket is not None
+        and observed_bucket < predicted_high_bucket - _OBSERVED_BUCKET_STOP_LOSS_PROXIMITY_BUCKETS
+    ):
         return False
 
     observed_index = _bucket_index_for_observed_value(
@@ -281,6 +416,37 @@ class TemperatureInventoryMaintenanceService:
                 updated_position = position.model_copy(update={"exit_required": True})
                 positions_by_token[token_id] = updated_position
                 ledger.positions[token_id] = updated_position
+        observed_bucket_stop_loss_start_local_time = _official_observed_bucket_stop_loss_start_local_time(
+            city_key=event.city_key,
+            source_name=event.resolution_source.source_name,
+            default_start_local_time=execution.observed_bucket_stop_loss_start_local_time,
+        )
+        enforce_peak_window_gate = True
+        if event.buckets:
+            market_unit = str(event.buckets[0].reference_unit or "C").upper()
+            observed_bucket = _risk_observed_bucket_for_market(
+                forecast_snapshot=forecast_snapshot,
+                market_unit=market_unit,
+            )
+            predicted_high_bucket = _risk_predicted_high_bucket_for_market(
+                forecast_snapshot=forecast_snapshot,
+                market_unit=market_unit,
+            )
+            if (
+                observed_bucket is not None
+                and predicted_high_bucket is not None
+                and observed_bucket >= predicted_high_bucket
+            ):
+                enforce_peak_window_gate = False
+        predicted_peak_window_start_local_time = _predicted_peak_window_start_local_time(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+        )
+        if enforce_peak_window_gate and predicted_peak_window_start_local_time is not None:
+            observed_bucket_stop_loss_start_local_time = _later_local_time(
+                observed_bucket_stop_loss_start_local_time,
+                predicted_peak_window_start_local_time,
+            )
         observed_stop_loss_tokens = {
             token_id
             for token_id, position in positions_by_token.items()
@@ -290,6 +456,7 @@ class TemperatureInventoryMaintenanceService:
                 position=position,
                 forecast_snapshot=forecast_snapshot,
                 now=now,
+                start_local_time=observed_bucket_stop_loss_start_local_time,
             )
         }
         for token_id in observed_stop_loss_tokens:

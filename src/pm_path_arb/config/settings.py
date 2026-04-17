@@ -156,6 +156,7 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_same_day_observation_guard_local_time: str = "11:00"
     polymarket_temperature_same_day_observation_max_age_minutes: int = 90
     polymarket_temperature_same_day_observation_min_points_after_guard: int = 2
+    polymarket_temperature_observed_bucket_stop_loss_start_local_time: str = "13:00"
     polymarket_temperature_entry_ev_threshold: Decimal = Decimal("0.04")
     polymarket_temperature_exit_ev_threshold: Decimal = Decimal("0.02")
     polymarket_temperature_fill_penalty: Decimal = Decimal("0.01")
@@ -267,6 +268,25 @@ class EnvSettings(BaseSettings):
         if not self.polymarket_temperature_decision_log_jsonl:
             return None
         return Path(self.polymarket_temperature_decision_log_jsonl)
+
+    @property
+    def polymarket_temperature_observed_bucket_stop_loss_start_local_time_value(self) -> time:
+        match = _ORDER_TIME_PATTERN.match(
+            self.polymarket_temperature_observed_bucket_stop_loss_start_local_time
+        )
+        if match is None:
+            raise ConfigurationError(
+                "POLYMARKET_TEMPERATURE_OBSERVED_BUCKET_STOP_LOSS_START_LOCAL_TIME "
+                "must use HH or HH:MM format"
+            )
+        hour = int(match.group(1))
+        minute = int(match.group(2) or 0)
+        if hour > 23 or minute > 59:
+            raise ConfigurationError(
+                "POLYMARKET_TEMPERATURE_OBSERVED_BUCKET_STOP_LOSS_START_LOCAL_TIME "
+                "must be a valid local time"
+            )
+        return time(hour=hour, minute=minute)
 
     @property
     def polymarket_temperature_snapshot_path(self) -> Path | None:

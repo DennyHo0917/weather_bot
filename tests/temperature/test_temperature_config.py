@@ -17,6 +17,9 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_local_start_time="07:00",
         polymarket_temperature_forecast_providers="open_meteo,noaa_gfs,icon",
         polymarket_temperature_forecast_min_quorum=3,
+        polymarket_temperature_same_day_observation_max_age_minutes=90,
+        polymarket_temperature_same_day_observation_min_points_after_guard=2,
+        polymarket_temperature_observed_bucket_stop_loss_start_local_time="13:00",
         polymarket_temperature_alpha_enabled=False,
         polymarket_temperature_alpha_min_feature_coverage=Decimal("0.80"),
         polymarket_temperature_entry_ev_threshold=Decimal("0.04"),
@@ -43,6 +46,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.alpha.min_feature_coverage == Decimal("0.80")
     assert config.pricing.entry_ev_threshold == Decimal("0.04")
     assert config.execution.t1_seconds == 180
+    assert config.execution.observed_bucket_stop_loss_start_local_time == time(hour=13)
     assert config.execution.buy_yes is True
     assert config.execution.buy_no is False
     assert config.execution.buy_no_min_entry_price == Decimal("0.60")
@@ -217,6 +221,18 @@ def test_load_temperature_strategy_config_reads_same_day_observation_guard_setti
     assert config.forecast.same_day_observation_guard_local_time == time(hour=10, minute=30)
     assert config.forecast.same_day_observation_max_age_minutes == 50
     assert config.forecast.same_day_observation_min_points_after_guard == 3
+
+
+def test_load_temperature_strategy_config_reads_observed_bucket_stop_loss_start_local_time() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai",
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_observed_bucket_stop_loss_start_local_time="12:00",
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.execution.observed_bucket_stop_loss_start_local_time == time(hour=12)
 
 
 def test_load_temperature_strategy_config_accepts_retired_risk_caps() -> None:

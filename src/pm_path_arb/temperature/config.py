@@ -114,6 +114,7 @@ class TemperatureAlphaConfig(TemperatureBaseConfig):
 class TemperatureExecutionConfig(TemperatureBaseConfig):
     t1_seconds: int = 180
     max_quote_age_seconds: int = 900
+    observed_bucket_stop_loss_start_local_time: time = time(hour=13)
     buy_yes: bool = True
     buy_no: bool = False
     breakout_enabled: bool = True
@@ -235,6 +236,9 @@ def load_temperature_strategy_config(
         execution=TemperatureExecutionConfig(
             t1_seconds=settings.polymarket_temperature_t1_seconds,
             max_quote_age_seconds=settings.polymarket_temperature_max_quote_age_seconds,
+            observed_bucket_stop_loss_start_local_time=(
+                settings.polymarket_temperature_observed_bucket_stop_loss_start_local_time_value
+            ),
             buy_yes=settings.polymarket_temperature_buy_yes,
             buy_no=settings.polymarket_temperature_buy_no,
             breakout_enabled=settings.polymarket_temperature_breakout_enabled,

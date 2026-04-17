@@ -25,6 +25,7 @@ _PULLBACK_THRESHOLD_C = Decimal("0.2")
 _DEFAULT_PULLBACK_EFFECTIVE_LOCAL_TIME = time(hour=12, minute=30)
 _DEFAULT_PULLBACK_BREAKOUT_START_LOCAL_TIME = time(hour=13)
 _DEFAULT_WUNDERGROUND_PULLBACK_LOCAL_TIME = time(hour=15)
+_OBSERVED_BUCKET_STOP_LOSS_START_LEAD_HOURS = 3
 _NEW_HIGH_SIGNAL_MAX_AGE_MINUTES = 15
 _WUNDERGROUND_SITE_OBSERVATION_REFRESH_SECONDS = 10
 _WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON = "wunderground_observation_not_yet_available"
@@ -156,6 +157,34 @@ def _official_pullback_breakout_start_local_time(
         if _normalize_city_key_for_mapping(city_key) in _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY:
             return _DEFAULT_WUNDERGROUND_PULLBACK_LOCAL_TIME
     return _DEFAULT_PULLBACK_BREAKOUT_START_LOCAL_TIME
+
+
+def _subtract_hours_from_local_time(value: time, *, hours: int) -> time:
+    total_minutes = max(0, (value.hour * 60) + value.minute - (hours * 60))
+    return time(hour=total_minutes // 60, minute=total_minutes % 60)
+
+
+def _official_observed_bucket_stop_loss_start_local_time(
+    *,
+    city_key: str,
+    source_name: str | None,
+    default_start_local_time: time,
+) -> time:
+    if str(source_name or "").casefold() != "wunderground.com":
+        return default_start_local_time
+
+    normalized_city_key = _normalize_city_key_for_mapping(city_key)
+    if normalized_city_key not in _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY:
+        return default_start_local_time
+
+    derived_start = _subtract_hours_from_local_time(
+        _official_pullback_effective_local_time(
+            city_key=city_key,
+            source_name=source_name,
+        ),
+        hours=_OBSERVED_BUCKET_STOP_LOSS_START_LEAD_HOURS,
+    )
+    return min(default_start_local_time, derived_start)
 
 
 class TemperatureOfficialObservationService:

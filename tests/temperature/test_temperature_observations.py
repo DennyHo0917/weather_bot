@@ -10,6 +10,7 @@ from pm_path_arb.temperature.forecast.observations import (
     _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY,
     _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY,
     _normalize_city_key_for_mapping,
+    _official_observed_bucket_stop_loss_start_local_time,
     _official_pullback_breakout_start_local_time,
     _official_pullback_effective_local_time,
     _round_temperature_bucket,
@@ -290,6 +291,24 @@ def test_official_pullback_times_can_be_city_specific() -> None:
         city_key="phoenix",
         source_name="wunderground.com",
     ) == time(hour=13)
+
+
+def test_official_observed_bucket_stop_loss_start_time_uses_city_profile_when_earlier() -> None:
+    assert _official_observed_bucket_stop_loss_start_local_time(
+        city_key="shanghai",
+        source_name="wunderground.com",
+        default_start_local_time=time(hour=13),
+    ) == time(hour=11, minute=30)
+    assert _official_observed_bucket_stop_loss_start_local_time(
+        city_key="london",
+        source_name="wunderground.com",
+        default_start_local_time=time(hour=13),
+    ) == time(hour=13)
+    assert _official_observed_bucket_stop_loss_start_local_time(
+        city_key="phoenix",
+        source_name="wunderground.com",
+        default_start_local_time=time(hour=12),
+    ) == time(hour=12)
 
 
 def test_wunderground_pullback_time_map_uses_normalized_keys_and_covers_same_day_cities() -> None:
