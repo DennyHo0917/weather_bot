@@ -118,6 +118,17 @@ def _is_local_forecast_cycle_boundary(timestamp: datetime) -> bool:
     )
 
 
+def _normalize_city_name(city_name: str) -> str:
+    return " ".join(str(city_name).split()).casefold()
+
+
+def _blacklisted_city_names(strategy_config) -> set[str]:
+    return {
+        _normalize_city_name(city_name)
+        for city_name in strategy_config.universe.blacklist_cities
+    }
+
+
 def _as_maintenance_watch_cycle_inputs(
     cycle_inputs: list[TemperaturePaperCycleInput],
 ) -> list[TemperaturePaperCycleInput]:
@@ -212,7 +223,10 @@ def _filter_maintenance_watch_events(
     strategy_config,
 ) -> list[TemperatureMarketEvent]:
     filtered_events: list[TemperatureMarketEvent] = []
+    blacklisted_city_names = _blacklisted_city_names(strategy_config)
     for event in events:
+        if _normalize_city_name(event.city_key) in blacklisted_city_names:
+            continue
         local_today = now.astimezone(ZoneInfo(event.timezone)).date()
         days_ahead = (event.target_date - local_today).days
         if days_ahead != 0:
@@ -1085,10 +1099,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
         }
         if not cities_by_key:
             return []
+        blacklisted_city_names = _blacklisted_city_names(strategy_config)
         watch_inputs_by_event_id: dict[str, _PersistedLiveBreakoutWatchInput] = {}
         for snapshot in automation_result.catalog_snapshots:
             for event in snapshot.eligible_events:
                 if event.city_key not in cities_by_key:
+                    continue
+                if _normalize_city_name(event.city_key) in blacklisted_city_names:
                     continue
                 if not self._is_same_day_wunderground_breakout_event(
                     event=event,
@@ -1531,6 +1548,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
             ]
             processed_signal_times = dict(self._breakout_processed_signal_times)
             logged_observation_signatures = dict(self._breakout_observation_signatures)
+        blacklisted_city_names = _blacklisted_city_names(self._stack.strategy_config)
+        watch_inputs = [
+            watch_input
+            for watch_input in watch_inputs
+            if _normalize_city_name(watch_input.event.city_key) not in blacklisted_city_names
+        ]
         if not watch_inputs:
             return None
         logger = getattr(self._context, "logger", None)
