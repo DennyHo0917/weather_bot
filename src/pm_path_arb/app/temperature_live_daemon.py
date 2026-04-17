@@ -39,6 +39,7 @@ from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.marketdata.orderbooks import LocalOrderBookCache
 from pm_path_arb.temperature.execution import PaperExecutionLedger
+from pm_path_arb.temperature.forecast import ForecastRequest
 from pm_path_arb.temperature.market_semantics import (
     bucket_invalidated_by_observed_high,
 )
@@ -60,6 +61,9 @@ _TOP_OF_FORECAST_CYCLE_GUARD_SECONDS = 60
 _BREAKOUT_BUILD_MAX_WORKERS = 8
 _BREAKOUT_OBSERVATION_FAILURE_RETRY_SECONDS = 30
 _BREAKOUT_BUILD_HARVEST_BUDGET_SECONDS = 0.05
+_BREAKOUT_NOAA_HARVEST_BUDGET_SECONDS = 0.2
+_BREAKOUT_NOAA_SOURCE_NAME = "weather.gov"
+_BREAKOUT_NOAA_SOURCE_URL = "https://aviationweather.gov/api/data/dataserver"
 
 
 def _resume_requested() -> bool:
@@ -273,16 +277,41 @@ def _breakout_signal_key(market_event_id: str, signal_type: str) -> str:
     return f"{market_event_id}::{signal_type}"
 
 
+def _to_fahrenheit(value_c: Decimal) -> Decimal:
+    return (value_c * Decimal("9") / Decimal("5")) + Decimal("32")
+
+
+def _to_celsius(value_f: Decimal) -> Decimal:
+    return (value_f - Decimal("32")) * Decimal("5") / Decimal("9")
+
+
 def _format_breakout_temperature(
     *,
     event: TemperatureMarketEvent,
     value_c: Decimal | None,
     value_ref: Decimal | None,
+    value_source_unit: str | None = None,
 ) -> str:
     if not event.buckets:
         return "" if value_c is None else str(value_c.normalize())
     reference_unit = (event.buckets[0].reference_unit or "C").upper()
-    value = value_ref if reference_unit == "F" else value_c
+    source_unit = str(value_source_unit or "C").upper()
+    if reference_unit == "F":
+        if source_unit == "F":
+            value = value_ref
+            if value is None and value_c is not None:
+                value = _to_fahrenheit(value_c)
+        else:
+            value_in_c = value_c if value_c is not None else value_ref
+            value = None if value_in_c is None else _to_fahrenheit(value_in_c)
+    else:
+        if source_unit == "F":
+            if value_c is not None:
+                value = value_c
+            else:
+                value = None if value_ref is None else _to_celsius(value_ref)
+        else:
+            value = value_c if value_c is not None else value_ref
     if value is None:
         return ""
     normalized = value.normalize()
@@ -353,6 +382,7 @@ class TemperatureLiveDaemonConfig:
 class _PreparedBreakoutSession:
     cycle_inputs: tuple[TemperaturePaperCycleInput, ...]
     breakout_signal_times: dict[str, datetime]
+    baseline_cycle_inputs_by_event_id: dict[str, TemperaturePaperCycleInput]
 
 
 class EnvDrivenTemperatureLiveCycleRunner:
@@ -1463,6 +1493,125 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 )
             return None
 
+    @staticmethod
+    def _breakout_observation_success(observation: OfficialObservationSnapshot | None) -> bool:
+        return observation is not None and observation.status == "success"
+
+    def _build_breakout_noaa_observation_request(
+        self,
+        *,
+        watch_input: _PersistedLiveBreakoutWatchInput,
+    ) -> ForecastRequest | None:
+        resolution_source = watch_input.event.resolution_source
+        if str(resolution_source.source_name or "").casefold() != "wunderground.com":
+            return None
+        station_id = str(resolution_source.station_id or "").strip().upper()
+        if not station_id:
+            return None
+        noaa_resolution_source = resolution_source.model_copy(
+            update={
+                "source_name": _BREAKOUT_NOAA_SOURCE_NAME,
+                "station_id": station_id,
+                "url": _BREAKOUT_NOAA_SOURCE_URL,
+            }
+        )
+        city_profile = watch_input.city_profile
+        return ForecastRequest(
+            city_key=city_profile.city_key,
+            display_name=city_profile.display_name,
+            timezone=city_profile.timezone,
+            target_date=watch_input.event.target_date,
+            latitude=city_profile.latitude,
+            longitude=city_profile.longitude,
+            resolution_source=noaa_resolution_source,
+            contract_alignment_mode="breakout_noaa_fast_trigger",
+            metadata={
+                "market_event_id": watch_input.event.market_event_id,
+                "event_slug": watch_input.event.event_slug,
+                "breakout_observation_mode": "noaa_primary_trigger",
+            },
+        )
+
+    def _assess_breakout_observation_trading_guard(
+        self,
+        *,
+        request: ForecastRequest,
+        observation: OfficialObservationSnapshot,
+        started_at: datetime,
+    ) -> tuple[bool, str | None, str | None]:
+        forecast_service = getattr(self._stack, "forecast_service", None)
+        assess_guard = getattr(forecast_service, "_assess_official_observation_trading_guard", None)
+        if callable(assess_guard):
+            try:
+                return assess_guard(
+                    request=request,
+                    config=self._stack.strategy_config.forecast,
+                    built_at=started_at,
+                    official_observation=observation,
+                )
+            except Exception:
+                pass
+        latest_observed_at = observation.latest_observed_at
+        age_minutes = observation.minutes_since_latest
+        if age_minutes is None and latest_observed_at is not None:
+            age_minutes = max(0, int((started_at - latest_observed_at).total_seconds() // 60))
+        max_age_minutes = self._stack.strategy_config.forecast.same_day_observation_max_age_minutes
+        if age_minutes is not None and age_minutes >= max_age_minutes:
+            return (
+                False,
+                "official_observation_stale_after_first_point",
+                (
+                    f"latest same-day point at {latest_observed_at.isoformat() if latest_observed_at else 'unknown'} "
+                    f"is {age_minutes} minute(s) old after first observation; max allowed is {max_age_minutes}"
+                ),
+            )
+        return True, None, None
+
+    def _fetch_breakout_noaa_observation(
+        self,
+        *,
+        watch_input: _PersistedLiveBreakoutWatchInput,
+        started_at: datetime,
+    ) -> tuple[OfficialObservationSnapshot | None, tuple[bool, str | None, str | None] | None]:
+        forecast_service = getattr(self._stack, "forecast_service", None)
+        observation_service = getattr(forecast_service, "_observation_service", None)
+        fetch = getattr(observation_service, "fetch", None)
+        if not callable(fetch):
+            return None, None
+        request = self._build_breakout_noaa_observation_request(watch_input=watch_input)
+        if request is None:
+            return None, None
+        try:
+            observation = fetch(request=request, built_at=started_at)
+        except Exception:
+            return None, None
+        if not self._breakout_observation_success(observation):
+            return None, None
+        trading_guard = self._assess_breakout_observation_trading_guard(
+            request=request,
+            observation=observation,
+            started_at=started_at,
+        )
+        return observation, trading_guard
+
+    @staticmethod
+    def _with_breakout_observation(
+        *,
+        cycle_input: TemperaturePaperCycleInput,
+        observation: OfficialObservationSnapshot,
+        trading_guard: tuple[bool, str | None, str | None],
+    ) -> TemperaturePaperCycleInput:
+        trading_ok, trading_reason, trading_details = trading_guard
+        snapshot = cycle_input.forecast_snapshot.model_copy(
+            update={
+                "official_observation": observation,
+                "official_observation_trading_ok": trading_ok,
+                "official_observation_trading_reason": trading_reason,
+                "official_observation_trading_details": trading_details,
+            }
+        )
+        return cycle_input.model_copy(update={"forecast_snapshot": snapshot})
+
     def _log_breakout_observation_update(
         self,
         *,
@@ -1481,11 +1630,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 event=cycle_input.event,
                 value_c=observation.latest_observed_temp_c,
                 value_ref=observation.latest_observed_temp_ref,
+                value_source_unit=observation.reference_unit,
             ) or "未知",
             _format_breakout_temperature(
                 event=cycle_input.event,
                 value_c=observation.observed_high_c,
                 value_ref=observation.observed_high_ref,
+                value_source_unit=observation.reference_unit,
             ) or "未知",
             "未知" if latest_point is None else latest_point.ts_utc.isoformat(),
         )
@@ -1601,8 +1752,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         if not completed_by_event_id:
             return None
 
-        breakout_signal_times: dict[str, datetime] = {}
-        breakout_cycle_inputs: list[TemperaturePaperCycleInput] = []
+        completed_items: list[tuple[_PersistedLiveBreakoutWatchInput, TemperaturePaperCycleInput]] = []
         for watch_input in watch_inputs:
             completed = completed_by_event_id.get(watch_input.event.market_event_id)
             if completed is None:
@@ -1610,36 +1760,108 @@ class EnvDrivenTemperatureLiveCycleRunner:
             completed_watch_input, cycle_input = completed
             if cycle_input is None:
                 continue
+            completed_items.append((completed_watch_input, cycle_input))
+        if not completed_items:
+            return None
+
+        noaa_results_by_event_id: dict[
+            str,
+            tuple[OfficialObservationSnapshot | None, tuple[bool, str | None, str | None] | None],
+        ] = {}
+        noaa_fetch_futures = {
+            completed_watch_input.event.market_event_id: self._breakout_build_executor.submit(
+                self._fetch_breakout_noaa_observation,
+                watch_input=completed_watch_input,
+                started_at=started_at,
+            )
+            for completed_watch_input, _ in completed_items
+        }
+        if noaa_fetch_futures:
+            wait(tuple(noaa_fetch_futures.values()), timeout=_BREAKOUT_NOAA_HARVEST_BUDGET_SECONDS)
+        for market_event_id, future in noaa_fetch_futures.items():
+            if not future.done():
+                future.cancel()
+                noaa_results_by_event_id[market_event_id] = (None, None)
+                continue
+            try:
+                noaa_results_by_event_id[market_event_id] = future.result()
+            except Exception:
+                noaa_results_by_event_id[market_event_id] = (None, None)
+
+        breakout_signal_times: dict[str, datetime] = {}
+        breakout_cycle_inputs: list[TemperaturePaperCycleInput] = []
+        baseline_cycle_inputs_by_event_id: dict[str, TemperaturePaperCycleInput] = {}
+        breakout_enabled = self._stack.strategy_config.execution.breakout_enabled
+        for completed_watch_input, cycle_input in completed_items:
             observation = cycle_input.forecast_snapshot.official_observation
-            observation_signature = _breakout_observation_signature(observation)
-            if observation is None or observation.status != "success":
+            noaa_observation, noaa_trading_guard = noaa_results_by_event_id.get(
+                completed_watch_input.event.market_event_id,
+                (None, None),
+            )
+            noaa_signals = self._collect_breakout_signals(
+                observation=noaa_observation,
+                city_key=completed_watch_input.event.city_key,
+                timezone_name=completed_watch_input.event.timezone,
+                breakout_enabled=breakout_enabled,
+            )
+            if noaa_trading_guard is not None and not noaa_trading_guard[0]:
+                noaa_signals = {}
+            wu_signals = self._collect_breakout_signals(
+                observation=observation,
+                city_key=completed_watch_input.event.city_key,
+                timezone_name=completed_watch_input.event.timezone,
+                breakout_enabled=breakout_enabled,
+            )
+
+            active_cycle_input = cycle_input
+            active_observation = observation
+            active_signals = wu_signals
+            if noaa_signals and noaa_observation is not None:
+                active_observation = noaa_observation
+                active_signals = noaa_signals
+                active_cycle_input = self._with_breakout_observation(
+                    cycle_input=cycle_input,
+                    observation=noaa_observation,
+                    trading_guard=noaa_trading_guard or (True, None, None),
+                )
+            elif wu_signals:
+                pass
+            elif self._breakout_observation_success(observation):
+                active_signals = {}
+            elif self._breakout_observation_success(noaa_observation) and noaa_observation is not None:
+                active_observation = noaa_observation
+                active_signals = {}
+                active_cycle_input = self._with_breakout_observation(
+                    cycle_input=cycle_input,
+                    observation=noaa_observation,
+                    trading_guard=noaa_trading_guard or (True, None, None),
+                )
+            else:
                 with self._state_lock:
                     self._breakout_observation_retry_after[completed_watch_input.event.market_event_id] = (
                         started_at + timedelta(seconds=_BREAKOUT_OBSERVATION_FAILURE_RETRY_SECONDS)
                     )
                 continue
+
+            observation_signature = _breakout_observation_signature(active_observation)
             with self._state_lock:
                 self._breakout_observation_retry_after.pop(completed_watch_input.event.market_event_id, None)
             if (
                 observation_signature is not None
+                and active_observation is not None
                 and logged_observation_signatures.get(completed_watch_input.event.market_event_id)
                 != observation_signature
             ):
                 self._log_breakout_observation_update(
-                    cycle_input=cycle_input,
-                    observation=observation,
+                    cycle_input=active_cycle_input,
+                    observation=active_observation,
                 )
                 with self._state_lock:
                     self._breakout_observation_signatures[completed_watch_input.event.market_event_id] = (
                         observation_signature
                     )
             signal_types: list[str] = []
-            for signal_type, signal_at in self._collect_breakout_signals(
-                observation=observation,
-                city_key=completed_watch_input.event.city_key,
-                timezone_name=completed_watch_input.event.timezone,
-                breakout_enabled=self._stack.strategy_config.execution.breakout_enabled,
-            ).items():
+            for signal_type, signal_at in active_signals.items():
                 signal_key = _breakout_signal_key(completed_watch_input.event.market_event_id, signal_type)
                 previous_signal_at = processed_signal_times.get(signal_key)
                 if previous_signal_at is not None and signal_at <= previous_signal_at:
@@ -1649,7 +1871,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             if not signal_types:
                 continue
             breakout_cycle_inputs.append(
-                cycle_input.model_copy(
+                active_cycle_input.model_copy(
                     update={
                         "allow_buy_yes": False,
                         "breakout_only": True,
@@ -1658,11 +1880,15 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     }
                 )
             )
+            baseline_cycle_inputs_by_event_id[completed_watch_input.event.market_event_id] = (
+                cycle_input.model_copy(deep=True)
+            )
         if not breakout_cycle_inputs:
             return None
         return _PreparedBreakoutSession(
             cycle_inputs=tuple(breakout_cycle_inputs),
             breakout_signal_times=breakout_signal_times,
+            baseline_cycle_inputs_by_event_id=baseline_cycle_inputs_by_event_id,
         )
 
     def _filter_fresh_breakout_cycle_inputs(
@@ -1698,6 +1924,55 @@ class EnvDrivenTemperatureLiveCycleRunner:
         with self._state_lock:
             self._last_breakout_poll_at = started_at
         self._persist_maintenance_state()
+
+    @staticmethod
+    def _replace_output_cycle_input(
+        *,
+        output,
+        cycle_input: TemperaturePaperCycleInput,
+    ):
+        model_copy = getattr(output, "model_copy", None)
+        if callable(model_copy):
+            return model_copy(update={"cycle_input": cycle_input})
+        payload = dict(getattr(output, "__dict__", {}))
+        if payload:
+            payload["cycle_input"] = cycle_input
+            return SimpleNamespace(**payload)
+        return SimpleNamespace(
+            cycle_input=cycle_input,
+            execution_result=getattr(output, "execution_result", None),
+        )
+
+    def _sanitize_breakout_outputs_for_downstream(
+        self,
+        *,
+        outputs,
+        baseline_cycle_inputs_by_event_id: dict[str, TemperaturePaperCycleInput],
+    ) -> list:
+        sanitized_outputs: list = []
+        for output in outputs:
+            cycle_input = getattr(output, "cycle_input", None)
+            if cycle_input is None:
+                sanitized_outputs.append(output)
+                continue
+            baseline_cycle_input = baseline_cycle_inputs_by_event_id.get(cycle_input.event.market_event_id)
+            if baseline_cycle_input is None:
+                sanitized_outputs.append(output)
+                continue
+            sanitized_cycle_input = cycle_input.model_copy(
+                update={
+                    # NOAA observation is used only for breakout trigger timing; keep downstream
+                    # resolution/maintenance semantics anchored to the original WU snapshot.
+                    "forecast_snapshot": baseline_cycle_input.forecast_snapshot.model_copy(deep=True),
+                }
+            )
+            sanitized_outputs.append(
+                self._replace_output_cycle_input(
+                    output=output,
+                    cycle_input=sanitized_cycle_input,
+                )
+            )
+        return sanitized_outputs
 
     def _execute_prepared_breakout_session(
         self,
@@ -1744,13 +2019,17 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 self._tracked_events_by_id[output.cycle_input.event.market_event_id] = (
                     output.cycle_input.event
                 )
+            downstream_outputs = self._sanitize_breakout_outputs_for_downstream(
+                outputs=session_result.batch_result.outputs,
+                baseline_cycle_inputs_by_event_id=prepared_session.baseline_cycle_inputs_by_event_id,
+            )
             self._apply_official_observation_resolutions(
-                cycle_outputs=session_result.batch_result.outputs,
+                cycle_outputs=downstream_outputs,
                 now=started_at,
             )
             successful_outputs = [
                 output
-                for output in session_result.batch_result.outputs
+                for output in downstream_outputs
                 if _breakout_output_has_submitted_entry(output)
             ]
             if successful_outputs:
