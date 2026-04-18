@@ -114,7 +114,7 @@ class TemperatureAlphaConfig(TemperatureBaseConfig):
 class TemperatureExecutionConfig(TemperatureBaseConfig):
     t1_seconds: int = 180
     max_quote_age_seconds: int = 900
-    observed_bucket_stop_loss_start_local_time: time = time(hour=13)
+    observed_bucket_stop_loss_start_local_time: time = time(hour=11)
     buy_yes: bool = True
     buy_no: bool = False
     breakout_enabled: bool = True

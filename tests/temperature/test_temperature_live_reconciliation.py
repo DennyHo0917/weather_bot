@@ -627,6 +627,84 @@ def test_temperature_live_reconciliation_backfills_resting_exit_fill_from_observ
     assert fill_records[0].remaining_order_size == Decimal("0")
 
 
+def test_temperature_live_reconciliation_backfills_exit_fill_from_matched_open_order_without_overfill(
+    tmp_path,
+) -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    journal_store = FileExecutionJournalStore(tmp_path / "execution")
+    service = TemperatureLivePortfolioReconciliationService(
+        portfolio_service=_FakePortfolioService(
+            LivePortfolioSnapshot(
+                funder_address="0xabc",
+                api_credentials_loaded=True,
+                current_positions=[LivePositionSnapshot(asset="token-1", size=Decimal("50"))],
+                closed_positions=[],
+                recent_activity=[],
+                open_orders=[
+                    {
+                        "id": "pos:token-1:exit",
+                        "asset_id": "token-1",
+                        "side": "SELL",
+                        "price": "0.59",
+                        "size": "40",
+                    }
+                ],
+                generated_at=now,
+            )
+        ),
+        execution_journal_store=journal_store,
+    )
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "pos:token-1:exit": TemperatureOrder(
+                order_id="pos:token-1:exit",
+                token_id="token-1",
+                side=Side.SELL,
+                status=TemperatureOrderState.RESTING,
+                position_id="pos:token-1",
+                price=Decimal("0.59"),
+                original_size=Decimal("100"),
+                open_size=Decimal("100"),
+                created_at=now,
+                updated_at=now,
+            )
+        },
+        positions={
+            "token-1": PositionThesis(
+                position_id="pos:token-1",
+                token_id="token-1",
+                status=PositionState.REDUCING,
+                entry_fair_value=Decimal("0.40"),
+                latest_fair_value=Decimal("0.42"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.21"),
+                current_price=Decimal("0.23"),
+                open_size=Decimal("100"),
+                created_at=now,
+                updated_at=now,
+            )
+        },
+    )
+
+    result = service.reconcile(
+        ledger=ledger,
+        now=now,
+    )
+
+    restored_order = result.ledger.open_orders["pos:token-1:exit"]
+    assert restored_order.status is TemperatureOrderState.RESTING
+    assert restored_order.open_size == Decimal("40")
+    assert result.ledger.positions["token-1"].open_size == Decimal("50")
+    assert result.ledger.positions["token-1"].status is PositionState.REDUCING
+    assert result.reconciliation.snapshot.healthy is True
+
+    fill_records = journal_store.load_fill_records()
+    assert fill_records[0].fill_role == "exit"
+    assert fill_records[0].size == Decimal("50")
+    assert fill_records[0].remaining_order_size == Decimal("40")
+
+
 def test_temperature_live_reconciliation_synthesizes_missing_observed_position() -> None:
     now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
     service = TemperatureLivePortfolioReconciliationService(

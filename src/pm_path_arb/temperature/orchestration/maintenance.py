@@ -10,9 +10,6 @@ from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.config import TemperatureExecutionConfig
 from pm_path_arb.temperature.entry_sources import entry_source_from_order
 from pm_path_arb.temperature.execution import PaperExecutionLedger, TemperatureExecutionPlanner
-from pm_path_arb.temperature.forecast.observations import (
-    _official_observed_bucket_stop_loss_start_local_time,
-)
 from pm_path_arb.temperature.market_semantics import (
     observed_high_bucket_for_unit,
     round_temperature_bucket_for_unit,
@@ -33,7 +30,7 @@ from pm_path_arb.temperature.types import (
 )
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
-_OBSERVED_BUCKET_STOP_LOSS_PEAK_TIME_LEAD_HOURS = 3
+_OBSERVED_BUCKET_STOP_LOSS_PEAK_TIME_LEAD_HOURS = 2
 _OBSERVED_BUCKET_STOP_LOSS_PROXIMITY_BUCKETS = 1
 _OBSERVED_BUCKET_ADJACENT_STOP_LOSS_REASON = "observed_bucket_adjacent_stop_loss"
 _OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON = "official_observation_market_paused"
@@ -64,12 +61,6 @@ def _local_time_from_minutes(total_minutes: int) -> time:
 
 def _subtract_hours_from_local_time(value: time, *, hours: int) -> time:
     return _local_time_from_minutes(_local_time_minutes(value) - (hours * 60))
-
-
-def _later_local_time(first: time, second: time) -> time:
-    if _local_time_minutes(first) >= _local_time_minutes(second):
-        return first
-    return second
 
 
 def _risk_observed_bucket_for_market(
@@ -416,37 +407,15 @@ class TemperatureInventoryMaintenanceService:
                 updated_position = position.model_copy(update={"exit_required": True})
                 positions_by_token[token_id] = updated_position
                 ledger.positions[token_id] = updated_position
-        observed_bucket_stop_loss_start_local_time = _official_observed_bucket_stop_loss_start_local_time(
-            city_key=event.city_key,
-            source_name=event.resolution_source.source_name,
-            default_start_local_time=execution.observed_bucket_stop_loss_start_local_time,
+        observed_bucket_stop_loss_start_local_time = (
+            execution.observed_bucket_stop_loss_start_local_time
         )
-        enforce_peak_window_gate = True
-        if event.buckets:
-            market_unit = str(event.buckets[0].reference_unit or "C").upper()
-            observed_bucket = _risk_observed_bucket_for_market(
-                forecast_snapshot=forecast_snapshot,
-                market_unit=market_unit,
-            )
-            predicted_high_bucket = _risk_predicted_high_bucket_for_market(
-                forecast_snapshot=forecast_snapshot,
-                market_unit=market_unit,
-            )
-            if (
-                observed_bucket is not None
-                and predicted_high_bucket is not None
-                and observed_bucket >= predicted_high_bucket
-            ):
-                enforce_peak_window_gate = False
         predicted_peak_window_start_local_time = _predicted_peak_window_start_local_time(
             event=event,
             forecast_snapshot=forecast_snapshot,
         )
-        if enforce_peak_window_gate and predicted_peak_window_start_local_time is not None:
-            observed_bucket_stop_loss_start_local_time = _later_local_time(
-                observed_bucket_stop_loss_start_local_time,
-                predicted_peak_window_start_local_time,
-            )
+        if predicted_peak_window_start_local_time is not None:
+            observed_bucket_stop_loss_start_local_time = predicted_peak_window_start_local_time
         observed_stop_loss_tokens = {
             token_id
             for token_id, position in positions_by_token.items()

@@ -985,8 +985,8 @@ def test_temperature_inventory_maintenance_latches_required_exit_after_exact_buc
     assert locked_result.execution_intents[0].price == Decimal("0.94")
 
 
-def test_temperature_inventory_maintenance_does_not_trigger_observed_stop_loss_before_local_one_pm() -> None:
-    now = datetime(2026, 4, 4, 3, 0, tzinfo=UTC)  # 11:00 Asia/Shanghai
+def test_temperature_inventory_maintenance_does_not_trigger_observed_stop_loss_before_local_eleven_am() -> None:
+    now = datetime(2026, 4, 4, 2, 0, tzinfo=UTC)  # 10:00 Asia/Shanghai
     event = TemperatureMarketEvent(
         market_event_id="event-observed-stop-loss-gated",
         city_key="beijing",
@@ -1611,7 +1611,7 @@ def test_temperature_inventory_maintenance_waits_for_predicted_peak_window_befor
         ),
         ledger=after_window_ledger,
         execution=execution,
-        now=observation_time,  # 12:05 Asia/Shanghai
+        now=datetime(2026, 4, 4, 5, 5, tzinfo=UTC),  # 13:05 Asia/Shanghai
         configured_order_shares=Decimal("30"),
     )
 
@@ -1622,7 +1622,7 @@ def test_temperature_inventory_maintenance_waits_for_predicted_peak_window_befor
     assert after_window_ledger.positions["no-token-12-peak-window"].exit_required is True
 
 
-def test_temperature_inventory_maintenance_does_not_block_observed_stop_loss_after_reaching_predicted_high() -> None:
+def test_temperature_inventory_maintenance_keeps_observed_stop_loss_gated_until_peak_window_even_after_reaching_predicted_high() -> None:
     now = datetime(2026, 4, 4, 2, 30, tzinfo=UTC)  # 10:30 Asia/Shanghai
     event = TemperatureMarketEvent(
         market_event_id="event-observed-stop-loss-reached-predicted-high",
@@ -1777,10 +1777,9 @@ def test_temperature_inventory_maintenance_does_not_block_observed_stop_loss_aft
     )
 
     assert len(result.execution_intents) == 1
-    assert result.execution_intents[0].action is ExecutionIntentAction.EXIT
-    assert result.execution_intents[0].reason == "required_exit"
-    assert result.execution_intents[0].price == Decimal("0.94")
-    assert ledger.positions["no-token-13-reached-predicted-high"].exit_required is True
+    assert result.execution_intents[0].action is ExecutionIntentAction.HOLD
+    assert result.execution_intents[0].reason == "hold_preferred"
+    assert ledger.positions["no-token-13-reached-predicted-high"].exit_required is False
 
 
 def test_temperature_inventory_maintenance_ignores_stale_provider_peak_window_for_observed_stop_loss() -> None:

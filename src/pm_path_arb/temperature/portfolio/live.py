@@ -1077,8 +1077,26 @@ class TemperatureLivePortfolioReconciliationService:
         if matched_open_order is not None:
             max_fill_size = max(original_open_size - matched_open_order.open_size, Decimal("0"))
             fill_size = min(position_delta, max_fill_size)
-        else:
-            fill_size = min(position_delta, order.open_size)
+            if fill_size <= 0:
+                return order, existing_position
+
+            updated_position = self._apply_exit_fill_to_position(
+                position=existing_position,
+                fill_price=order.price,
+                remaining_size=observed_position_size,
+                exit_order_visible=True,
+                now=now,
+            )
+            self._append_fill_event(
+                order=order,
+                position=updated_position,
+                fill_size=fill_size,
+                fill_role="exit",
+                now=now,
+            )
+            return order, updated_position
+
+        fill_size = min(position_delta, order.open_size)
         if fill_size <= 0:
             return order, existing_position
 
