@@ -369,7 +369,7 @@ def test_temperature_inventory_maintenance_synthesizes_exit_for_held_no_token_wi
     assert result.execution_intents[0].price == Decimal("0.99")
 
 
-def test_temperature_inventory_maintenance_pauses_market_when_observation_guard_is_unhealthy() -> None:
+def test_temperature_inventory_maintenance_cancels_resting_exits_when_observation_guard_is_stale() -> None:
     now = datetime.now(UTC)
     event = _no_event("event-paused", "token-paused", "london")
     ledger = PaperExecutionLedger(
@@ -441,13 +441,12 @@ def test_temperature_inventory_maintenance_pauses_market_when_observation_guard_
     )
 
     assert len(result.execution_intents) == 1
-    assert result.execution_intents[0].action is ExecutionIntentAction.REPLACE
-    assert result.execution_intents[0].reason == "required_exit"
+    assert result.execution_intents[0].action is ExecutionIntentAction.CANCEL
+    assert result.execution_intents[0].reason == "official_observation_stale_after_first_point"
     assert result.execution_intents[0].order_id == "exit-paused"
-    assert result.execution_intents[0].price == Decimal("0.20")
 
 
-def test_temperature_inventory_maintenance_cancels_entry_and_exits_position_when_observation_guard_is_unhealthy() -> None:
+def test_temperature_inventory_maintenance_cancels_entry_without_forcing_exit_when_observation_guard_is_stale() -> None:
     now = datetime.now(UTC)
     event = _no_event("event-paused-entry", "token-paused-entry", "london")
     ledger = PaperExecutionLedger(
@@ -518,14 +517,11 @@ def test_temperature_inventory_maintenance_cancels_entry_and_exits_position_when
         configured_order_shares=Decimal("15"),
     )
 
-    assert len(result.execution_intents) == 2
+    assert len(result.execution_intents) == 1
     assert result.execution_intents[0].action is ExecutionIntentAction.CANCEL
     assert result.execution_intents[0].order_id == "entry-paused"
     assert result.execution_intents[0].reason == "official_observation_stale_after_first_point"
-    assert result.execution_intents[1].action is ExecutionIntentAction.EXIT
-    assert result.execution_intents[1].position_id == "pos-paused-entry"
-    assert result.execution_intents[1].reason == "required_exit"
-    assert result.execution_intents[1].price == Decimal("0.20")
+    assert ledger.positions["token-paused-entry"].exit_required is False
 
 
 def test_temperature_inventory_maintenance_does_not_force_exit_for_non_stale_observation_pause() -> None:

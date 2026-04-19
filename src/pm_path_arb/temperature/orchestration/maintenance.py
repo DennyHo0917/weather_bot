@@ -394,19 +394,16 @@ class TemperatureInventoryMaintenanceService:
                     created_at=now,
                 )
                 for order in sorted(open_orders, key=lambda item: (item.token_id, item.order_id))
-                if order.position_id is None
+                if order.position_id is None or stale_observation_pause
             )
+            if stale_observation_pause:
+                # Stale official observations should only block new exposure and avoid
+                # forcing maintenance exits for already-open positions.
+                return TemperatureMaintenanceCycleResult(
+                    execution_intents=intents,
+                    supplemental_fair_values=[],
+                )
             open_orders = [order for order in open_orders if order.position_id is not None]
-            for token_id, position in positions_by_token.items():
-                if (
-                    not stale_observation_pause
-                    or token_id not in no_token_ids
-                    or position.exit_required
-                ):
-                    continue
-                updated_position = position.model_copy(update={"exit_required": True})
-                positions_by_token[token_id] = updated_position
-                ledger.positions[token_id] = updated_position
         observed_bucket_stop_loss_start_local_time = (
             execution.observed_bucket_stop_loss_start_local_time
         )
