@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 import logging
 import threading
+import time
 from zoneinfo import ZoneInfo
 
 from pm_path_arb.common.errors import ExternalApiUnavailableError
@@ -92,6 +93,13 @@ def _latest_same_day_observed_at(official_observation) -> datetime | None:
     if official_observation.hourly_points:
         return official_observation.hourly_points[-1].ts_utc
     return None
+
+
+def _observation_data_age_seconds(*, built_at: datetime, official_observation) -> float | None:
+    latest_observed_at = _latest_same_day_observed_at(official_observation)
+    if latest_observed_at is None:
+        return None
+    return max(0.0, (built_at - latest_observed_at).total_seconds())
 
 
 class TemperatureForecastPipelineService:
@@ -284,10 +292,39 @@ class TemperatureForecastPipelineService:
         log_official_warnings: bool = True,
     ) -> EnsembleBuildResult:
         fetched_at = built_at or datetime.now(UTC)
+        observation_fetch_started = time.perf_counter()
         official_observation = self._observation_service.fetch(
             request=request,
             built_at=fetched_at,
         )
+        observation_fetch_elapsed_ms = (time.perf_counter() - observation_fetch_started) * 1000.0
+        observation_status = None if official_observation is None else official_observation.status
+        observation_age_seconds = _observation_data_age_seconds(
+            built_at=fetched_at,
+            official_observation=official_observation,
+        )
+        breakout_mode = str(request.metadata.get("breakout_observation_mode") or "").strip()
+        if self._logger is not None and (official_observation_only or breakout_mode):
+            self._logger.info(
+                "forecast 埋点：official city=%s date=%s mode=%s status=%s fetch_ms=%.1f "
+                "data_age_s=%s source=%s reason=%s",
+                request.city_key,
+                request.target_date.isoformat(),
+                "official_only" if official_observation_only else breakout_mode,
+                observation_status or "none",
+                observation_fetch_elapsed_ms,
+                (
+                    "none"
+                    if observation_age_seconds is None
+                    else f"{observation_age_seconds:.1f}"
+                ),
+                None if official_observation is None else official_observation.source_name,
+                (
+                    None
+                    if official_observation is None
+                    else official_observation.metadata.get("reason")
+                ),
+            )
         if (
             official_observation is not None
             and official_observation.status == "failed"
@@ -312,11 +349,24 @@ class TemperatureForecastPipelineService:
             )
         official_forecast = None
         if not official_observation_only:
+            official_forecast_fetch_started = time.perf_counter()
             official_forecast = self._official_forecast_service.fetch(
                 request=request,
                 built_at=fetched_at,
                 official_observation=official_observation,
             )
+            official_forecast_fetch_elapsed_ms = (
+                time.perf_counter() - official_forecast_fetch_started
+            ) * 1000.0
+            if self._logger is not None and breakout_mode:
+                self._logger.info(
+                    "forecast 埋点：official_forecast city=%s date=%s mode=%s status=%s fetch_ms=%.1f",
+                    request.city_key,
+                    request.target_date.isoformat(),
+                    breakout_mode,
+                    None if official_forecast is None else official_forecast.status,
+                    official_forecast_fetch_elapsed_ms,
+                )
         if (
             official_forecast is not None
             and official_forecast.status == "failed"

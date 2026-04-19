@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+import logging
+import time
 from typing import Any
 
 import httpx
@@ -88,6 +90,21 @@ def _submission_tick_size_option(*, price: Decimal, tick_size: Decimal) -> dict[
     return {"tick_size": str(tick_size)}
 
 
+def _format_ms_stats(samples: list[float]) -> str:
+    if not samples:
+        return "n=0"
+    sorted_samples = sorted(samples)
+    sample_count = len(sorted_samples)
+    p50 = sorted_samples[(sample_count - 1) // 2]
+    p90 = sorted_samples[min(sample_count - 1, int((sample_count - 1) * 0.9))]
+    return f"n={sample_count} p50={p50:.1f} p90={p90:.1f} max={sorted_samples[-1]:.1f}"
+
+
+def _enum_value(value: Any) -> str:
+    raw_value = getattr(value, "value", value)
+    return str(raw_value)
+
+
 class TemperatureLiveExecutionExecutor:
     def __init__(
         self,
@@ -97,12 +114,14 @@ class TemperatureLiveExecutionExecutor:
         order_lifecycle: TemperatureOrderLifecycleService | None = None,
         position_lifecycle: TemperaturePositionLifecycleService | None = None,
         order_type: str = "GTC",
+        logger: logging.Logger | None = None,
     ) -> None:
         self._trading_client = trading_client
         self._public_client = public_client
         self._order_lifecycle = order_lifecycle or TemperatureOrderLifecycleService()
         self._position_lifecycle = position_lifecycle or TemperaturePositionLifecycleService()
         self._order_type = order_type
+        self._logger = logger
 
     def execute_batch(
         self,
@@ -116,19 +135,45 @@ class TemperatureLiveExecutionExecutor:
         journal_store: FileExecutionJournalStore | None = None,
     ) -> PaperExecutionBatchResult:
         del distribution_id
+        batch_started = time.perf_counter()
         working = ledger.model_copy(deep=True) if ledger is not None else PaperExecutionLedger()
         results: list[PaperExecutionIntentResult] = []
+        intent_elapsed_ms_samples: list[float] = []
 
         for intent in intents:
-            results.append(
-                self._execute_one(
-                    intent=intent,
-                    buckets_by_token=buckets_by_token,
-                    fair_values_by_token=fair_values_by_token,
-                    now=now,
-                    ledger=working,
-                    journal_store=journal_store,
+            intent_started = time.perf_counter()
+            intent_result = self._execute_one(
+                intent=intent,
+                buckets_by_token=buckets_by_token,
+                fair_values_by_token=fair_values_by_token,
+                now=now,
+                ledger=working,
+                journal_store=journal_store,
+            )
+            intent_elapsed_ms = (time.perf_counter() - intent_started) * 1000.0
+            intent_elapsed_ms_samples.append(intent_elapsed_ms)
+            results.append(intent_result)
+            if self._logger is not None:
+                order_status = (
+                    None
+                    if intent_result.order is None
+                    else _enum_value(intent_result.order.status)
                 )
+                self._logger.info(
+                    "execution 埋点：intent token=%s action=%s reason=%s elapsed_ms=%.1f status=%s",
+                    intent.token_id,
+                    _enum_value(intent.action),
+                    intent.reason,
+                    intent_elapsed_ms,
+                    order_status or "none",
+                )
+
+        if self._logger is not None:
+            self._logger.info(
+                "execution 埋点：batch intents=%s elapsed_ms=%.1f intent_ms[%s]",
+                len(intents),
+                (time.perf_counter() - batch_started) * 1000.0,
+                _format_ms_stats(intent_elapsed_ms_samples),
             )
 
         return PaperExecutionBatchResult(ledger=working, intent_results=results)
@@ -271,7 +316,11 @@ class TemperatureLiveExecutionExecutor:
             price=submitting.order.price,
             tick_size=bucket.tick_size,
         )
+        fee_rate_started = time.perf_counter()
+        fee_rate_bps = self._resolve_fee_rate_bps(intent.token_id)
+        fee_rate_elapsed_ms = (time.perf_counter() - fee_rate_started) * 1000.0
 
+        submission_started = time.perf_counter()
         try:
             payload = self._trading_client.create_and_submit_order(
                 {
@@ -279,19 +328,33 @@ class TemperatureLiveExecutionExecutor:
                     "price": str(submitting.order.price),
                     "size": str(submitting.order.original_size),
                     "side": self._resolve_side(submitting.order.side),
-                    "fee_rate_bps": self._resolve_fee_rate_bps(intent.token_id),
+                    "fee_rate_bps": fee_rate_bps,
                 },
                 options=submission_options,
                 order_type=self._order_type,
             )
+            submission_elapsed_ms = (time.perf_counter() - submission_started) * 1000.0
             external_order_id = _extract_order_id(payload)
             if external_order_id is None:
                 raise RuntimeError("missing order id in trading response")
         except Exception as exc:
+            submission_elapsed_ms = (time.perf_counter() - submission_started) * 1000.0
             failure = self._classify_submission_failure(submitting.order, exc)
             if failure.order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE:
                 ledger.open_orders[failure.order.order_id] = failure.order
             self._append_order_updates(journal_store, [failure], now)
+            if self._logger is not None:
+                self._logger.info(
+                    "execution 埋点：submit token=%s action=%s fee_bps=%s fee_ms=%.1f "
+                    "submit_ms=%.1f status=%s error=%s",
+                    intent.token_id,
+                    _enum_value(intent.action),
+                    fee_rate_bps,
+                    fee_rate_elapsed_ms,
+                    submission_elapsed_ms,
+                    _enum_value(failure.order.status),
+                    _submission_failure_reason(exc),
+                )
             return PaperExecutionIntentResult(
                 intent=intent,
                 order=failure.order,
@@ -308,6 +371,19 @@ class TemperatureLiveExecutionExecutor:
         position = None
         if intent.action is ExecutionIntentAction.EXIT:
             position = self._mark_exit_live(intent=intent, ledger=ledger)
+
+        if self._logger is not None:
+            self._logger.info(
+                "execution 埋点：submit token=%s action=%s fee_bps=%s fee_ms=%.1f "
+                "submit_ms=%.1f status=%s external_order_id=%s",
+                intent.token_id,
+                _enum_value(intent.action),
+                fee_rate_bps,
+                fee_rate_elapsed_ms,
+                submission_elapsed_ms,
+                _enum_value(acknowledged.order.status),
+                external_order_id,
+            )
 
         return PaperExecutionIntentResult(
             intent=intent,

@@ -215,6 +215,7 @@ def build_temperature_live_stack(
         trading_client=trading_client,
         public_client=public_client,
         order_type=context.runtime_config.trading.order_type,
+        logger=context.logger,
     )
     live_reconciliation_service = TemperatureLivePortfolioReconciliationService(
         portfolio_service=portfolio_service,
