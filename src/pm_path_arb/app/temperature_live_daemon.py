@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from pm_path_arb.app.bootstrap import BootstrapContext
@@ -40,7 +41,7 @@ from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.marketdata.orderbooks import LocalOrderBookCache
 from pm_path_arb.temperature.execution import PaperExecutionLedger
-from pm_path_arb.temperature.forecast import ForecastRequest
+from pm_path_arb.temperature.forecast import ForecastRequest, TemperatureOfficialObservationService
 from pm_path_arb.temperature.market_semantics import (
     bucket_invalidated_by_observed_high,
 )
@@ -66,6 +67,7 @@ _BREAKOUT_BUILD_HARVEST_BUDGET_SECONDS = 0.05
 # NOAA/AWC fetch p50 is typically >200ms in live traffic; keep a slightly wider
 # harvest budget so breakout can actually collect completed observations.
 _BREAKOUT_NOAA_HARVEST_BUDGET_SECONDS = 1.5
+_BREAKOUT_NOAA_FETCH_TIMEOUT_SECONDS = 4.0
 _BREAKOUT_NOAA_SOURCE_NAME = "weather.gov"
 _BREAKOUT_NOAA_SOURCE_URL = "https://aviationweather.gov/api/data/dataserver"
 
@@ -471,6 +473,27 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._breakout_build_futures: dict[str, Future[_BreakoutCycleBuildResult]] = {}
         self._breakout_build_watch_inputs: dict[str, _PersistedLiveBreakoutWatchInput] = {}
         self._breakout_noaa_futures: dict[str, Future[_BreakoutNoaaFetchResult]] = {}
+        forecast_service = getattr(self._stack, "forecast_service", None)
+        injected_observation_service = getattr(forecast_service, "_observation_service", None)
+        injected_fetch = getattr(injected_observation_service, "fetch", None)
+        if callable(injected_fetch) and not isinstance(
+            injected_observation_service,
+            TemperatureOfficialObservationService,
+        ):
+            # Respect test/runtime injected observation service hooks.
+            self._breakout_noaa_observation_service = injected_observation_service
+        else:
+            # Keep NOAA breakout fetches on an independent low-timeout client.
+            self._breakout_noaa_observation_service = TemperatureOfficialObservationService(
+                http_client=httpx.Client(
+                    timeout=_BREAKOUT_NOAA_FETCH_TIMEOUT_SECONDS,
+                    headers={"User-Agent": "Mozilla/5.0 pm-temperature-bot"},
+                    limits=httpx.Limits(
+                        max_connections=_BREAKOUT_NOAA_MAX_WORKERS,
+                        max_keepalive_connections=_BREAKOUT_NOAA_MAX_WORKERS,
+                    ),
+                )
+            )
         self._last_forecast_cycle_at = None
         self._maintenance_hour_start = None
         self._next_cycle_mode = "global_scan"
@@ -1645,8 +1668,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
         watch_input: _PersistedLiveBreakoutWatchInput,
         started_at: datetime,
     ) -> _BreakoutNoaaFetchResult:
-        forecast_service = getattr(self._stack, "forecast_service", None)
-        observation_service = getattr(forecast_service, "_observation_service", None)
+        observation_service = self._breakout_noaa_observation_service
+        if observation_service is None:
+            forecast_service = getattr(self._stack, "forecast_service", None)
+            observation_service = getattr(forecast_service, "_observation_service", None)
         fetch = getattr(observation_service, "fetch", None)
         fetch_started = time.perf_counter()
         if not callable(fetch):
@@ -1819,6 +1844,16 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 future = self._breakout_build_futures.pop(market_event_id)
                 future.cancel()
                 self._breakout_build_watch_inputs.pop(market_event_id, None)
+            stale_noaa_event_ids = set(self._breakout_noaa_futures).difference(active_event_ids)
+            for market_event_id in stale_noaa_event_ids:
+                future = self._breakout_noaa_futures.get(market_event_id)
+                if future is None:
+                    continue
+                if future.done():
+                    self._breakout_noaa_futures.pop(market_event_id, None)
+                    continue
+                if future.cancel():
+                    self._breakout_noaa_futures.pop(market_event_id, None)
             for watch_input in watch_inputs:
                 market_event_id = watch_input.event.market_event_id
                 if market_event_id in self._breakout_build_futures:
@@ -1891,16 +1926,25 @@ class EnvDrivenTemperatureLiveCycleRunner:
             return None
 
         noaa_results_by_event_id: dict[str, _BreakoutNoaaFetchResult] = {}
-        noaa_fetch_futures = {
-            completed_watch_input.event.market_event_id: self._breakout_noaa_executor.submit(
-                self._fetch_breakout_noaa_observation,
-                watch_input=completed_watch_input,
-                started_at=started_at,
-            )
-            for completed_watch_input, _ in completed_items
-        }
+        noaa_fetch_futures: dict[str, Future[_BreakoutNoaaFetchResult]] = {}
+        noaa_submitted_count = 0
+        noaa_reused_count = 0
         with self._state_lock:
-            self._breakout_noaa_futures.update(noaa_fetch_futures)
+            for completed_watch_input, _ in completed_items:
+                market_event_id = completed_watch_input.event.market_event_id
+                existing_future = self._breakout_noaa_futures.get(market_event_id)
+                if existing_future is not None:
+                    noaa_fetch_futures[market_event_id] = existing_future
+                    noaa_reused_count += 1
+                    continue
+                submitted_future = self._breakout_noaa_executor.submit(
+                    self._fetch_breakout_noaa_observation,
+                    watch_input=completed_watch_input,
+                    started_at=started_at,
+                )
+                self._breakout_noaa_futures[market_event_id] = submitted_future
+                noaa_fetch_futures[market_event_id] = submitted_future
+                noaa_submitted_count += 1
         noaa_wait_started = time.perf_counter()
         if noaa_fetch_futures:
             wait(tuple(noaa_fetch_futures.values()), timeout=_BREAKOUT_NOAA_HARVEST_BUDGET_SECONDS)
@@ -1909,7 +1953,6 @@ class EnvDrivenTemperatureLiveCycleRunner:
         for market_event_id, future in noaa_fetch_futures.items():
             if not future.done():
                 noaa_timeout_count += 1
-                future.cancel()
                 noaa_results_by_event_id[market_event_id] = _BreakoutNoaaFetchResult(
                     observation=None,
                     trading_guard=None,
@@ -1926,10 +1969,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     elapsed_ms=0.0,
                     data_age_seconds=None,
                 )
-        with self._state_lock:
-            for market_event_id, submitted_future in noaa_fetch_futures.items():
+            with self._state_lock:
                 current_future = self._breakout_noaa_futures.get(market_event_id)
-                if current_future is submitted_future:
+                if current_future is future:
                     self._breakout_noaa_futures.pop(market_event_id, None)
 
         noaa_elapsed_ms_samples = [
@@ -2077,7 +2119,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
         if logger is not None:
             logger.info(
                 "breakout 埋点：prepare watch=%s build_done=%s build_success=%s "
-                "build_wait_ms=%.1f build_ms[%s] noaa_req=%s noaa_done=%s noaa_timeout=%s "
+                "build_wait_ms=%.1f build_ms[%s] noaa_req=%s noaa_new=%s noaa_reuse=%s "
+                "noaa_done=%s noaa_timeout=%s "
                 "noaa_wait_ms=%.1f noaa_ms[%s] wu_age[%s] noaa_age[%s] active_age[%s] "
                 "picked_noaa=%s picked_wu=%s fallback_wu=%s fallback_noaa=%s deferred=%s "
                 "signal_types=%s cycle_inputs=%s total_ms=%.1f",
@@ -2087,6 +2130,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 build_wait_elapsed_ms,
                 _format_ms_stats(build_elapsed_ms_samples),
                 len(noaa_fetch_futures),
+                noaa_submitted_count,
+                noaa_reused_count,
                 max(len(noaa_fetch_futures) - noaa_timeout_count, 0),
                 noaa_timeout_count,
                 noaa_wait_elapsed_ms,
