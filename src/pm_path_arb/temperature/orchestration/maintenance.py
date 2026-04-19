@@ -32,7 +32,7 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _OBSERVED_BUCKET_STOP_LOSS_PEAK_TIME_LEAD_HOURS = 2
 _OBSERVED_BUCKET_STOP_LOSS_PROXIMITY_BUCKETS = 1
-_OBSERVED_BUCKET_ADJACENT_STOP_LOSS_REASON = "observed_bucket_adjacent_stop_loss"
+_OBSERVED_BUCKET_EXACT_STOP_LOSS_REASON = "observed_bucket_exact_stop_loss"
 _OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON = "official_observation_market_paused"
 _OFFICIAL_OBSERVATION_STALE_REASON = "official_observation_stale_after_first_point"
 
@@ -256,7 +256,7 @@ def _observed_bucket_stop_loss_window_open(
     return local_now.time() >= start_local_time
 
 
-def _observed_bucket_adjacent_stop_loss_active(
+def _observed_bucket_exact_stop_loss_active(
     *,
     event: TemperatureMarketEvent,
     position: PositionThesis,
@@ -301,7 +301,7 @@ def _observed_bucket_adjacent_stop_loss_active(
     )
     if observed_index is None or position_index is None:
         return False
-    return observed_index in {position_index - 1, position_index}
+    return observed_index == position_index
 
 
 def _synthetic_buy_no_exit_fair_value(
@@ -420,7 +420,7 @@ class TemperatureInventoryMaintenanceService:
             token_id
             for token_id, position in positions_by_token.items()
             if token_id in no_token_ids
-            and _observed_bucket_adjacent_stop_loss_active(
+            and _observed_bucket_exact_stop_loss_active(
                 event=event,
                 position=position,
                 forecast_snapshot=forecast_snapshot,
@@ -457,7 +457,7 @@ class TemperatureInventoryMaintenanceService:
                             order_id=order.order_id,
                             candidate_id=order.candidate_id,
                             position_id=order.position_id,
-                            reason=_OBSERVED_BUCKET_ADJACENT_STOP_LOSS_REASON,
+                            reason=_OBSERVED_BUCKET_EXACT_STOP_LOSS_REASON,
                             created_at=now,
                         )
                     )

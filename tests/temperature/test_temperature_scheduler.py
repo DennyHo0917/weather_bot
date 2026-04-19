@@ -685,7 +685,7 @@ def test_temperature_inventory_maintenance_emits_required_exit_even_with_open_en
     assert result.execution_intents[1].price == Decimal("0.20")
 
 
-def test_temperature_inventory_maintenance_exits_ordinary_buy_no_when_observed_bucket_is_adjacent_f_range() -> None:
+def test_temperature_inventory_maintenance_does_not_require_exit_when_observed_bucket_is_adjacent_f_range() -> None:
     now = datetime(2026, 4, 4, 18, 0, tzinfo=UTC)  # 14:00 America/New_York
     event = TemperatureMarketEvent(
         market_event_id="event-f-range-stop",
@@ -818,8 +818,9 @@ def test_temperature_inventory_maintenance_exits_ordinary_buy_no_when_observed_b
     assert len(result.execution_intents) == 1
     assert result.execution_intents[0].action is ExecutionIntentAction.EXIT
     assert result.execution_intents[0].token_id == "no-token-74-75"
-    assert result.execution_intents[0].reason == "required_exit"
-    assert result.execution_intents[0].price == Decimal("0.94")
+    assert result.execution_intents[0].reason == "passive_exit"
+    assert result.execution_intents[0].price == Decimal("0.99")
+    assert ledger.positions["no-token-74-75"].exit_required is False
 
 
 def test_temperature_inventory_maintenance_latches_required_exit_after_exact_bucket_hit() -> None:
@@ -1087,7 +1088,7 @@ def test_temperature_inventory_maintenance_does_not_trigger_observed_stop_loss_b
     assert ledger.positions["no-token-18-gated"].exit_required is False
 
 
-def test_temperature_inventory_maintenance_triggers_observed_stop_loss_at_configured_local_noon() -> None:
+def test_temperature_inventory_maintenance_does_not_trigger_observed_stop_loss_at_configured_local_noon_when_only_adjacent() -> None:
     now = datetime(2026, 4, 4, 4, 5, tzinfo=UTC)  # 12:05 Asia/Shanghai
     event = TemperatureMarketEvent(
         market_event_id="event-observed-stop-loss-noon",
@@ -1196,9 +1197,9 @@ def test_temperature_inventory_maintenance_triggers_observed_stop_loss_at_config
 
     assert len(result.execution_intents) == 1
     assert result.execution_intents[0].action is ExecutionIntentAction.EXIT
-    assert result.execution_intents[0].reason == "required_exit"
-    assert result.execution_intents[0].price == Decimal("0.94")
-    assert ledger.positions["no-token-18-noon"].exit_required is True
+    assert result.execution_intents[0].reason == "passive_exit"
+    assert result.execution_intents[0].price == Decimal("0.99")
+    assert ledger.positions["no-token-18-noon"].exit_required is False
 
 
 def test_temperature_inventory_maintenance_requires_observed_high_to_be_close_to_predicted_high() -> None:
@@ -2497,7 +2498,7 @@ def test_temperature_scheduler_passes_supplemental_exit_fair_values_to_execution
     assert ExecutionIntentAction.EXIT.value in backend.seen_actions
 
 
-def test_temperature_scheduler_triggers_adjacent_bucket_stop_loss_from_observation() -> None:
+def test_temperature_scheduler_does_not_trigger_adjacent_bucket_stop_loss_from_observation() -> None:
     now = datetime(2026, 4, 4, 6, 0, tzinfo=UTC)  # 14:00 Asia/Shanghai
     backend = _RecordingExecutionBackend()
     scheduler = TemperaturePaperScheduler(
@@ -2623,6 +2624,10 @@ def test_temperature_scheduler_triggers_adjacent_bucket_stop_loss_from_observati
 
     assert "no-token-18" in backend.seen_fair_value_tokens
     assert backend.seen_actions == ["exit"]
+    assert len(backend.seen_intents) == 1
+    assert backend.seen_intents[0].reason == "passive_exit"
+    assert backend.seen_ledger is not None
+    assert backend.seen_ledger.positions["no-token-18"].exit_required is False
 
 
 def test_temperature_scheduler_preserves_inventory_for_events_outside_current_iteration() -> None:

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import os
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -59,9 +60,12 @@ from pm_path_arb.temperature.risk import TemperatureExposureBuilder, Temperature
 _USDC_SCALE = Decimal("1000000")
 _TOP_OF_FORECAST_CYCLE_GUARD_SECONDS = 60
 _BREAKOUT_BUILD_MAX_WORKERS = 8
+_BREAKOUT_NOAA_MAX_WORKERS = 32
 _BREAKOUT_OBSERVATION_FAILURE_RETRY_SECONDS = 30
 _BREAKOUT_BUILD_HARVEST_BUDGET_SECONDS = 0.05
-_BREAKOUT_NOAA_HARVEST_BUDGET_SECONDS = 0.2
+# NOAA/AWC fetch p50 is typically >200ms in live traffic; keep a slightly wider
+# harvest budget so breakout can actually collect completed observations.
+_BREAKOUT_NOAA_HARVEST_BUDGET_SECONDS = 1.5
 _BREAKOUT_NOAA_SOURCE_NAME = "weather.gov"
 _BREAKOUT_NOAA_SOURCE_URL = "https://aviationweather.gov/api/data/dataserver"
 
@@ -332,6 +336,41 @@ def _breakout_observation_signature(observation: OfficialObservationSnapshot | N
     )
 
 
+def _observation_data_age_seconds(
+    *,
+    observation: OfficialObservationSnapshot | None,
+    reference_time: datetime,
+) -> float | None:
+    if observation is None or observation.status != "success":
+        return None
+    latest_observed_at = observation.latest_observed_at
+    if latest_observed_at is None and observation.hourly_points:
+        latest_observed_at = observation.hourly_points[-1].ts_utc
+    if latest_observed_at is None:
+        return None
+    return max(0.0, (reference_time - latest_observed_at).total_seconds())
+
+
+def _format_ms_stats(samples: list[float]) -> str:
+    if not samples:
+        return "n=0"
+    sorted_samples = sorted(samples)
+    sample_count = len(sorted_samples)
+    p50 = sorted_samples[(sample_count - 1) // 2]
+    p90 = sorted_samples[min(sample_count - 1, int((sample_count - 1) * 0.9))]
+    return f"n={sample_count} p50={p50:.1f} p90={p90:.1f} max={sorted_samples[-1]:.1f}"
+
+
+def _format_second_stats(samples: list[float]) -> str:
+    if not samples:
+        return "n=0"
+    sorted_samples = sorted(samples)
+    sample_count = len(sorted_samples)
+    p50 = sorted_samples[(sample_count - 1) // 2]
+    p90 = sorted_samples[min(sample_count - 1, int((sample_count - 1) * 0.9))]
+    return f"n={sample_count} p50={p50:.1f}s p90={p90:.1f}s max={sorted_samples[-1]:.1f}s"
+
+
 class TemperatureLiveDaemonReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -385,6 +424,20 @@ class _PreparedBreakoutSession:
     baseline_cycle_inputs_by_event_id: dict[str, TemperaturePaperCycleInput]
 
 
+@dataclass(frozen=True, slots=True)
+class _BreakoutCycleBuildResult:
+    cycle_input: TemperaturePaperCycleInput | None
+    elapsed_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class _BreakoutNoaaFetchResult:
+    observation: OfficialObservationSnapshot | None
+    trading_guard: tuple[bool, str | None, str | None] | None
+    elapsed_ms: float
+    data_age_seconds: float | None
+
+
 class EnvDrivenTemperatureLiveCycleRunner:
     def __init__(
         self,
@@ -411,8 +464,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
             max_workers=_BREAKOUT_BUILD_MAX_WORKERS,
             thread_name_prefix="temperature-breakout-build",
         )
-        self._breakout_build_futures: dict[str, Future[TemperaturePaperCycleInput | None]] = {}
+        self._breakout_noaa_executor = ThreadPoolExecutor(
+            max_workers=_BREAKOUT_NOAA_MAX_WORKERS,
+            thread_name_prefix="temperature-breakout-noaa",
+        )
+        self._breakout_build_futures: dict[str, Future[_BreakoutCycleBuildResult]] = {}
         self._breakout_build_watch_inputs: dict[str, _PersistedLiveBreakoutWatchInput] = {}
+        self._breakout_noaa_futures: dict[str, Future[_BreakoutNoaaFetchResult]] = {}
         self._last_forecast_cycle_at = None
         self._maintenance_hour_start = None
         self._next_cycle_mode = "global_scan"
@@ -480,6 +538,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 future.cancel()
             self._breakout_build_futures = {}
             self._breakout_build_watch_inputs = {}
+            for future in self._breakout_noaa_futures.values():
+                future.cancel()
+            self._breakout_noaa_futures = {}
             self._last_forecast_cycle_at = None
             self._maintenance_hour_start = None
             self._next_cycle_mode = "global_scan"
@@ -1469,12 +1530,16 @@ class EnvDrivenTemperatureLiveCycleRunner:
         watch_input: _PersistedLiveBreakoutWatchInput,
         started_at: datetime,
         logger,
-    ) -> TemperaturePaperCycleInput | None:
+    ) -> _BreakoutCycleBuildResult:
         forecast_cycle_builder = getattr(self._stack, "forecast_cycle_builder", None)
+        build_started = time.perf_counter()
         if forecast_cycle_builder is None:
-            return None
+            return _BreakoutCycleBuildResult(
+                cycle_input=None,
+                elapsed_ms=(time.perf_counter() - build_started) * 1000.0,
+            )
         try:
-            return forecast_cycle_builder.build_cycle_input(
+            cycle_input = forecast_cycle_builder.build_cycle_input(
                 event=watch_input.event,
                 city=watch_input.city_profile,
                 forecast=self._stack.strategy_config.forecast,
@@ -1491,7 +1556,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     watch_input.event.target_date.isoformat(),
                     exc,
                 )
-            return None
+            return _BreakoutCycleBuildResult(
+                cycle_input=None,
+                elapsed_ms=(time.perf_counter() - build_started) * 1000.0,
+            )
+        return _BreakoutCycleBuildResult(
+            cycle_input=cycle_input,
+            elapsed_ms=(time.perf_counter() - build_started) * 1000.0,
+        )
 
     @staticmethod
     def _breakout_observation_success(observation: OfficialObservationSnapshot | None) -> bool:
@@ -1572,27 +1644,56 @@ class EnvDrivenTemperatureLiveCycleRunner:
         *,
         watch_input: _PersistedLiveBreakoutWatchInput,
         started_at: datetime,
-    ) -> tuple[OfficialObservationSnapshot | None, tuple[bool, str | None, str | None] | None]:
+    ) -> _BreakoutNoaaFetchResult:
         forecast_service = getattr(self._stack, "forecast_service", None)
         observation_service = getattr(forecast_service, "_observation_service", None)
         fetch = getattr(observation_service, "fetch", None)
+        fetch_started = time.perf_counter()
         if not callable(fetch):
-            return None, None
+            return _BreakoutNoaaFetchResult(
+                observation=None,
+                trading_guard=None,
+                elapsed_ms=(time.perf_counter() - fetch_started) * 1000.0,
+                data_age_seconds=None,
+            )
         request = self._build_breakout_noaa_observation_request(watch_input=watch_input)
         if request is None:
-            return None, None
+            return _BreakoutNoaaFetchResult(
+                observation=None,
+                trading_guard=None,
+                elapsed_ms=(time.perf_counter() - fetch_started) * 1000.0,
+                data_age_seconds=None,
+            )
         try:
             observation = fetch(request=request, built_at=started_at)
         except Exception:
-            return None, None
+            return _BreakoutNoaaFetchResult(
+                observation=None,
+                trading_guard=None,
+                elapsed_ms=(time.perf_counter() - fetch_started) * 1000.0,
+                data_age_seconds=None,
+            )
         if not self._breakout_observation_success(observation):
-            return None, None
+            return _BreakoutNoaaFetchResult(
+                observation=None,
+                trading_guard=None,
+                elapsed_ms=(time.perf_counter() - fetch_started) * 1000.0,
+                data_age_seconds=None,
+            )
         trading_guard = self._assess_breakout_observation_trading_guard(
             request=request,
             observation=observation,
             started_at=started_at,
         )
-        return observation, trading_guard
+        return _BreakoutNoaaFetchResult(
+            observation=observation,
+            trading_guard=trading_guard,
+            elapsed_ms=(time.perf_counter() - fetch_started) * 1000.0,
+            data_age_seconds=_observation_data_age_seconds(
+                observation=observation,
+                reference_time=started_at,
+            ),
+        )
 
     @staticmethod
     def _with_breakout_observation(
@@ -1710,6 +1811,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         logger = getattr(self._context, "logger", None)
         if getattr(self._stack, "forecast_cycle_builder", None) is None:
             return None
+        prepare_started = time.perf_counter()
         active_event_ids = {watch_input.event.market_event_id for watch_input in watch_inputs}
         with self._state_lock:
             stale_event_ids = set(self._breakout_build_futures).difference(active_event_ids)
@@ -1729,10 +1831,15 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     logger=logger,
                 )
             pending_futures = tuple(self._breakout_build_futures.values())
+        build_wait_started = time.perf_counter()
         if pending_futures:
             wait(pending_futures, timeout=_BREAKOUT_BUILD_HARVEST_BUDGET_SECONDS)
+        build_wait_elapsed_ms = (time.perf_counter() - build_wait_started) * 1000.0
 
-        completed_by_event_id: dict[str, tuple[_PersistedLiveBreakoutWatchInput, TemperaturePaperCycleInput | None]] = {}
+        completed_by_event_id: dict[
+            str,
+            tuple[_PersistedLiveBreakoutWatchInput, _BreakoutCycleBuildResult],
+        ] = {}
         with self._state_lock:
             completed_event_ids = [
                 market_event_id
@@ -1745,59 +1852,129 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 if watch_input is None:
                     continue
                 try:
-                    cycle_input = future.result()
+                    build_result = future.result()
                 except Exception:
-                    cycle_input = None
-                completed_by_event_id[market_event_id] = (watch_input, cycle_input)
+                    build_result = _BreakoutCycleBuildResult(cycle_input=None, elapsed_ms=0.0)
+                completed_by_event_id[market_event_id] = (watch_input, build_result)
         if not completed_by_event_id:
+            if logger is not None:
+                logger.info(
+                    "breakout 埋点：prepare watch=%s build_done=0 build_wait_ms=%.1f total_ms=%.1f",
+                    len(watch_inputs),
+                    build_wait_elapsed_ms,
+                    (time.perf_counter() - prepare_started) * 1000.0,
+                )
             return None
 
         completed_items: list[tuple[_PersistedLiveBreakoutWatchInput, TemperaturePaperCycleInput]] = []
+        build_elapsed_ms_samples: list[float] = []
         for watch_input in watch_inputs:
             completed = completed_by_event_id.get(watch_input.event.market_event_id)
             if completed is None:
                 continue
-            completed_watch_input, cycle_input = completed
-            if cycle_input is None:
+            completed_watch_input, build_result = completed
+            build_elapsed_ms_samples.append(build_result.elapsed_ms)
+            if build_result.cycle_input is None:
                 continue
-            completed_items.append((completed_watch_input, cycle_input))
+            completed_items.append((completed_watch_input, build_result.cycle_input))
         if not completed_items:
+            if logger is not None:
+                logger.info(
+                    "breakout 埋点：prepare watch=%s build_done=%s build_success=0 "
+                    "build_wait_ms=%.1f build_ms[%s] total_ms=%.1f",
+                    len(watch_inputs),
+                    len(completed_by_event_id),
+                    build_wait_elapsed_ms,
+                    _format_ms_stats(build_elapsed_ms_samples),
+                    (time.perf_counter() - prepare_started) * 1000.0,
+                )
             return None
 
-        noaa_results_by_event_id: dict[
-            str,
-            tuple[OfficialObservationSnapshot | None, tuple[bool, str | None, str | None] | None],
-        ] = {}
+        noaa_results_by_event_id: dict[str, _BreakoutNoaaFetchResult] = {}
         noaa_fetch_futures = {
-            completed_watch_input.event.market_event_id: self._breakout_build_executor.submit(
+            completed_watch_input.event.market_event_id: self._breakout_noaa_executor.submit(
                 self._fetch_breakout_noaa_observation,
                 watch_input=completed_watch_input,
                 started_at=started_at,
             )
             for completed_watch_input, _ in completed_items
         }
+        with self._state_lock:
+            self._breakout_noaa_futures.update(noaa_fetch_futures)
+        noaa_wait_started = time.perf_counter()
         if noaa_fetch_futures:
             wait(tuple(noaa_fetch_futures.values()), timeout=_BREAKOUT_NOAA_HARVEST_BUDGET_SECONDS)
+        noaa_wait_elapsed_ms = (time.perf_counter() - noaa_wait_started) * 1000.0
+        noaa_timeout_count = 0
         for market_event_id, future in noaa_fetch_futures.items():
             if not future.done():
+                noaa_timeout_count += 1
                 future.cancel()
-                noaa_results_by_event_id[market_event_id] = (None, None)
+                noaa_results_by_event_id[market_event_id] = _BreakoutNoaaFetchResult(
+                    observation=None,
+                    trading_guard=None,
+                    elapsed_ms=0.0,
+                    data_age_seconds=None,
+                )
                 continue
             try:
                 noaa_results_by_event_id[market_event_id] = future.result()
             except Exception:
-                noaa_results_by_event_id[market_event_id] = (None, None)
+                noaa_results_by_event_id[market_event_id] = _BreakoutNoaaFetchResult(
+                    observation=None,
+                    trading_guard=None,
+                    elapsed_ms=0.0,
+                    data_age_seconds=None,
+                )
+        with self._state_lock:
+            for market_event_id, submitted_future in noaa_fetch_futures.items():
+                current_future = self._breakout_noaa_futures.get(market_event_id)
+                if current_future is submitted_future:
+                    self._breakout_noaa_futures.pop(market_event_id, None)
+
+        noaa_elapsed_ms_samples = [
+            result.elapsed_ms
+            for result in noaa_results_by_event_id.values()
+            if result.elapsed_ms > 0
+        ]
+        noaa_age_seconds_samples = [
+            result.data_age_seconds
+            for result in noaa_results_by_event_id.values()
+            if result.data_age_seconds is not None
+        ]
 
         breakout_signal_times: dict[str, datetime] = {}
         breakout_cycle_inputs: list[TemperaturePaperCycleInput] = []
         baseline_cycle_inputs_by_event_id: dict[str, TemperaturePaperCycleInput] = {}
         breakout_enabled = self._stack.strategy_config.execution.breakout_enabled
+        wu_age_seconds_samples: list[float] = []
+        active_age_seconds_samples: list[float] = []
+        selected_noaa_count = 0
+        selected_wu_count = 0
+        fallback_wu_only_count = 0
+        fallback_noaa_only_count = 0
+        deferred_retry_count = 0
+        total_signal_type_count = 0
         for completed_watch_input, cycle_input in completed_items:
             observation = cycle_input.forecast_snapshot.official_observation
-            noaa_observation, noaa_trading_guard = noaa_results_by_event_id.get(
-                completed_watch_input.event.market_event_id,
-                (None, None),
+            wu_age_seconds = _observation_data_age_seconds(
+                observation=observation,
+                reference_time=started_at,
             )
+            if wu_age_seconds is not None:
+                wu_age_seconds_samples.append(wu_age_seconds)
+
+            noaa_result = noaa_results_by_event_id.get(
+                completed_watch_input.event.market_event_id,
+                _BreakoutNoaaFetchResult(
+                    observation=None,
+                    trading_guard=None,
+                    elapsed_ms=0.0,
+                    data_age_seconds=None,
+                ),
+            )
+            noaa_observation = noaa_result.observation
+            noaa_trading_guard = noaa_result.trading_guard
             noaa_signals = self._collect_breakout_signals(
                 observation=noaa_observation,
                 city_key=completed_watch_input.event.city_key,
@@ -1817,6 +1994,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             active_observation = observation
             active_signals = wu_signals
             if noaa_signals and noaa_observation is not None:
+                selected_noaa_count += 1
                 active_observation = noaa_observation
                 active_signals = noaa_signals
                 active_cycle_input = self._with_breakout_observation(
@@ -1825,10 +2003,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     trading_guard=noaa_trading_guard or (True, None, None),
                 )
             elif wu_signals:
-                pass
+                selected_wu_count += 1
             elif self._breakout_observation_success(observation):
+                fallback_wu_only_count += 1
                 active_signals = {}
             elif self._breakout_observation_success(noaa_observation) and noaa_observation is not None:
+                fallback_noaa_only_count += 1
                 active_observation = noaa_observation
                 active_signals = {}
                 active_cycle_input = self._with_breakout_observation(
@@ -1837,11 +2017,19 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     trading_guard=noaa_trading_guard or (True, None, None),
                 )
             else:
+                deferred_retry_count += 1
                 with self._state_lock:
                     self._breakout_observation_retry_after[completed_watch_input.event.market_event_id] = (
                         started_at + timedelta(seconds=_BREAKOUT_OBSERVATION_FAILURE_RETRY_SECONDS)
                     )
                 continue
+
+            active_age_seconds = _observation_data_age_seconds(
+                observation=active_observation,
+                reference_time=started_at,
+            )
+            if active_age_seconds is not None:
+                active_age_seconds_samples.append(active_age_seconds)
 
             observation_signature = _breakout_observation_signature(active_observation)
             with self._state_lock:
@@ -1870,6 +2058,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 breakout_signal_times[signal_key] = signal_at
             if not signal_types:
                 continue
+            total_signal_type_count += len(signal_types)
             breakout_cycle_inputs.append(
                 active_cycle_input.model_copy(
                     update={
@@ -1882,6 +2071,37 @@ class EnvDrivenTemperatureLiveCycleRunner:
             )
             baseline_cycle_inputs_by_event_id[completed_watch_input.event.market_event_id] = (
                 cycle_input.model_copy(deep=True)
+            )
+
+        prepare_elapsed_ms = (time.perf_counter() - prepare_started) * 1000.0
+        if logger is not None:
+            logger.info(
+                "breakout 埋点：prepare watch=%s build_done=%s build_success=%s "
+                "build_wait_ms=%.1f build_ms[%s] noaa_req=%s noaa_done=%s noaa_timeout=%s "
+                "noaa_wait_ms=%.1f noaa_ms[%s] wu_age[%s] noaa_age[%s] active_age[%s] "
+                "picked_noaa=%s picked_wu=%s fallback_wu=%s fallback_noaa=%s deferred=%s "
+                "signal_types=%s cycle_inputs=%s total_ms=%.1f",
+                len(watch_inputs),
+                len(completed_by_event_id),
+                len(completed_items),
+                build_wait_elapsed_ms,
+                _format_ms_stats(build_elapsed_ms_samples),
+                len(noaa_fetch_futures),
+                max(len(noaa_fetch_futures) - noaa_timeout_count, 0),
+                noaa_timeout_count,
+                noaa_wait_elapsed_ms,
+                _format_ms_stats(noaa_elapsed_ms_samples),
+                _format_second_stats(wu_age_seconds_samples),
+                _format_second_stats(noaa_age_seconds_samples),
+                _format_second_stats(active_age_seconds_samples),
+                selected_noaa_count,
+                selected_wu_count,
+                fallback_wu_only_count,
+                fallback_noaa_only_count,
+                deferred_retry_count,
+                total_signal_type_count,
+                len(breakout_cycle_inputs),
+                prepare_elapsed_ms,
             )
         if not breakout_cycle_inputs:
             return None
@@ -1980,24 +2200,48 @@ class EnvDrivenTemperatureLiveCycleRunner:
         prepared_session: _PreparedBreakoutSession,
         started_at: datetime,
     ):
+        logger = getattr(self._context, "logger", None)
+        execute_started = time.perf_counter()
         session_service = getattr(self._stack, "session_service", None)
         if session_service is None:
             self._mark_breakout_poll_complete(started_at=started_at)
+            if logger is not None:
+                logger.info(
+                    "breakout 埋点：execute skipped reason=session_service_missing total_ms=%.1f",
+                    (time.perf_counter() - execute_started) * 1000.0,
+                )
             return None
         with self._execution_lock:
             with self._state_lock:
                 if self._global_scan_inflight:
+                    if logger is not None:
+                        logger.info(
+                            "breakout 埋点：execute skipped reason=global_scan_inflight total_ms=%.1f",
+                            (time.perf_counter() - execute_started) * 1000.0,
+                        )
                     return None
+            filter_started = time.perf_counter()
             breakout_cycle_inputs, breakout_signal_times = self._filter_fresh_breakout_cycle_inputs(
                 cycle_inputs=prepared_session.cycle_inputs,
                 breakout_signal_times=prepared_session.breakout_signal_times,
             )
+            filter_elapsed_ms = (time.perf_counter() - filter_started) * 1000.0
             if not breakout_cycle_inputs:
                 self._mark_breakout_poll_complete(started_at=started_at)
+                if logger is not None:
+                    logger.info(
+                        "breakout 埋点：execute skipped reason=no_fresh_inputs "
+                        "filter_ms=%.1f total_ms=%.1f",
+                        filter_elapsed_ms,
+                        (time.perf_counter() - execute_started) * 1000.0,
+                    )
                 return None
+            overlay_started = time.perf_counter()
             breakout_cycle_inputs = self._overlay_live_breakout_orderbooks(
                 breakout_cycle_inputs
             )
+            overlay_elapsed_ms = (time.perf_counter() - overlay_started) * 1000.0
+            session_run_started = time.perf_counter()
             session_result = session_service.run_session(
                 strategy_config=self._stack.strategy_config,
                 cycle_inputs=breakout_cycle_inputs,
@@ -2009,6 +2253,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
                 apply_top_k_selection=False,
             )
+            session_run_elapsed_ms = (time.perf_counter() - session_run_started) * 1000.0
             self._ledger = session_result.batch_result.ledger.model_copy(deep=True)
             self._exposure = session_result.batch_result.exposure.model_copy(deep=True)
             self._same_day_no_anchor_states = {
@@ -2058,6 +2303,24 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 self._last_breakout_poll_at = started_at
             self._persist_same_day_no_anchor_states()
             self._persist_maintenance_state()
+            if logger is not None:
+                intent_result_count = sum(
+                    len(getattr(getattr(output, "execution_result", None), "intent_results", []) or [])
+                    for output in downstream_outputs
+                )
+                logger.info(
+                    "breakout 埋点：execute prepared_inputs=%s fresh_inputs=%s "
+                    "submitted_outputs=%s intent_results=%s filter_ms=%.1f "
+                    "overlay_ms=%.1f session_ms=%.1f total_ms=%.1f",
+                    len(prepared_session.cycle_inputs),
+                    len(breakout_cycle_inputs),
+                    len(successful_outputs),
+                    intent_result_count,
+                    filter_elapsed_ms,
+                    overlay_elapsed_ms,
+                    session_run_elapsed_ms,
+                    (time.perf_counter() - execute_started) * 1000.0,
+                )
             return session_result
 
     def run_background_breakout_poll(self):
