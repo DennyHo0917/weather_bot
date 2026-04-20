@@ -1150,6 +1150,88 @@ def test_temperature_risk_policy_rejects_ordinary_buy_no_when_ordinary_slot_is_a
     assert result.rejected[0].reason == "buy_no_size_limit_reached"
 
 
+def test_temperature_risk_policy_allows_dual_source_entries_but_only_one_per_source_for_same_token() -> None:
+    event = _event()
+    bucket = event.buckets[0].model_copy(update={"token_id": "no-token-shared"})
+    fair_value = BucketFairValue(
+        pricing_id="pricing-no-token-shared",
+        token_id="no-token-shared",
+        bucket_probability=Decimal("1"),
+        fair_value=Decimal("1"),
+        entry_price_target=Decimal("0.80"),
+        exit_price_target=Decimal("0.99"),
+        ev_net_entry=Decimal("0.19"),
+        ev_net_exit=Decimal("1"),
+        explanation=PricingExplanation(
+            provider_ids=[],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0"),
+            stale_penalty=Decimal("0"),
+            entry_price_assumption=Decimal("0.80"),
+            exit_price_assumption=Decimal("0.99"),
+        ),
+    )
+    ordinary_1 = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-ordinary-1",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id="no-token-shared",
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=Decimal("0.80"),
+            edge=Decimal("0.20"),
+            ev_net=Decimal("0.19"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="same_day_prediction_outside_range_no",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.80"),
+    )
+    ordinary_2 = ordinary_1.model_copy(
+        update={
+            "candidate": ordinary_1.candidate.model_copy(update={"candidate_id": "cand-ordinary-2"}),
+        }
+    )
+    breakout = ordinary_1.model_copy(
+        update={
+            "candidate": ordinary_1.candidate.model_copy(
+                update={
+                    "candidate_id": "cand-breakout-1",
+                    "decision_reason": "official_new_high_invalidated_lower_exact_bucket",
+                }
+            )
+        }
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[ordinary_1, ordinary_2, breakout],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10"), breakout_order_shares=Decimal("23")),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 3, 13, tzinfo=UTC),
+    )
+
+    assert [approved.envelope.candidate.candidate_id for approved in result.approved] == [
+        "cand-ordinary-1",
+        "cand-breakout-1",
+    ]
+    assert [approved.decision.proposed_size for approved in result.approved] == [
+        Decimal("10.000000"),
+        Decimal("23.000000"),
+    ]
+    assert len(result.rejected) == 1
+    assert result.rejected[0].candidate_id == "cand-ordinary-2"
+    assert result.rejected[0].reason == "buy_no_size_limit_reached"
+
+
 def test_temperature_risk_policy_keeps_ordinary_buy_no_size_unchanged_by_breakout_inventory() -> None:
     event = _event()
     bucket = event.buckets[0].model_copy(update={"token_id": "no-token-ordinary"})

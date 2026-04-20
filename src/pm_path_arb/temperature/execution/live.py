@@ -211,6 +211,11 @@ class TemperatureLiveExecutionExecutor:
                 journal_store=journal_store,
                 reopen_exit_position=False,
             )
+            # For BUY reprices in live mode, do not immediately submit a replacement in the
+            # same tick. Waiting for the next cycle gives reconciliation a chance to absorb
+            # late fills from the canceled order and avoids accidental double exposure.
+            if existing.side is Side.BUY:
+                return cancel_result
             if (
                 cancel_result.order is None
                 or cancel_result.order.status is not TemperatureOrderState.CANCELED
