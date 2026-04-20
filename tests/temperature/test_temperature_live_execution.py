@@ -14,6 +14,7 @@ from pm_path_arb.temperature.types import (
     ExecutionIntentAction,
     PositionState,
     TemperatureBucketShape,
+    TemperatureEntrySource,
     TemperatureOrderState,
 )
 
@@ -21,11 +22,19 @@ from pm_path_arb.temperature.types import (
 class _FakeTradingClient:
     def __init__(self) -> None:
         self.created_orders = []
+        self.submitted_order_types = []
         self.canceled_orders = []
         self.fail_submit = None
+        self.fail_submit_by_order_type = {}
         self.fail_cancel = None
+        self.balance_allowance_payload = None
 
     def create_and_submit_order(self, order_args, *, options=None, order_type="GTC"):
+        order_type = str(order_type).upper()
+        self.submitted_order_types.append(order_type)
+        configured_failure = self.fail_submit_by_order_type.get(order_type)
+        if configured_failure is not None:
+            raise configured_failure
         if self.fail_submit is not None:
             raise self.fail_submit
         self.created_orders.append((order_args, options, order_type))
@@ -37,14 +46,38 @@ class _FakeTradingClient:
         self.canceled_orders.append(order_id)
         return {"canceled": order_id}
 
+    def get_balance_allowance(self, *, asset_type: str):
+        assert asset_type == "COLLATERAL"
+        if self.balance_allowance_payload is None:
+            return {"available": "1000"}
+        return self.balance_allowance_payload
+
 
 class _FakePublicClient:
+    def __init__(self) -> None:
+        self.fail_orderbook = None
+
     def get_fee_rate(self, token_id: str):
         assert token_id == "yes-token-1"
         return {"fee_rate_bps": "7"}
 
+    def get_orderbook(self, token_id: str):
+        assert token_id == "yes-token-1"
+        if self.fail_orderbook is not None:
+            raise self.fail_orderbook
+        return {
+            "asset_id": token_id,
+            "bids": [{"price": "0.20", "size": "10"}],
+            "asks": [{"price": "0.24", "size": "10"}],
+        }
 
-def _bucket() -> TemperatureBucketMarket:
+
+def _bucket(
+    *,
+    best_bid: str = "0.20",
+    best_ask: str = "0.24",
+    min_order_size: str = "1",
+) -> TemperatureBucketMarket:
     return TemperatureBucketMarket(
         bucket_market_id="bucket-1",
         token_id="yes-token-1",
@@ -54,10 +87,10 @@ def _bucket() -> TemperatureBucketMarket:
         bucket_shape=TemperatureBucketShape.EXACT,
         lower_bound_c=Decimal("21"),
         upper_bound_c=Decimal("21"),
-        best_bid=Decimal("0.20"),
-        best_ask=Decimal("0.24"),
+        best_bid=Decimal(best_bid),
+        best_ask=Decimal(best_ask),
         tick_size=Decimal("0.01"),
-        min_order_size=Decimal("1"),
+        min_order_size=Decimal(min_order_size),
         active=True,
     )
 
@@ -81,7 +114,16 @@ def _fair_value() -> BucketFairValue:
     )
 
 
-def _intent(action: ExecutionIntentAction, *, order_id=None, position_id=None, side=Side.BUY) -> ExecutionIntent:
+def _intent(
+    action: ExecutionIntentAction,
+    *,
+    order_id=None,
+    position_id=None,
+    side=Side.BUY,
+    reason: str = "test",
+    price: str | None = None,
+    size: str = "5",
+) -> ExecutionIntent:
     return ExecutionIntent(
         intent_id=f"intent-{action.value}",
         action=action,
@@ -90,9 +132,13 @@ def _intent(action: ExecutionIntentAction, *, order_id=None, position_id=None, s
         candidate_id="candidate-1" if action in {ExecutionIntentAction.CREATE, ExecutionIntentAction.REPLACE} else None,
         position_id=position_id,
         order_id=order_id,
-        price=Decimal("0.23") if side is Side.BUY else Decimal("0.35"),
-        size=Decimal("5"),
-        reason="test",
+        price=(
+            Decimal(price)
+            if price is not None
+            else (Decimal("0.23") if side is Side.BUY else Decimal("0.35"))
+        ),
+        size=Decimal(size),
+        reason=reason,
         created_at=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
     )
 
@@ -208,6 +254,150 @@ def test_temperature_live_execution_executor_replace_buy_cancels_without_immedia
     assert result.intent_results[0].order.repricing_count == 1
     assert trading.created_orders == []
     assert trading.canceled_orders == ["existing-1"]
+
+
+def test_temperature_live_execution_executor_replace_breakout_buy_resubmits_immediately() -> None:
+    trading = _FakeTradingClient()
+    executor = TemperatureLiveExecutionExecutor(trading_client=trading)
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    ledger = PaperExecutionLedger(
+        open_orders={
+            "existing-1": TemperatureOrder(
+                order_id="existing-1",
+                token_id="yes-token-1",
+                side=Side.BUY,
+                status=TemperatureOrderState.RESTING,
+                candidate_id="candidate-1",
+                entry_source=TemperatureEntrySource.BREAKOUT,
+                rationale="buy_no_same_day_new_high_breakout_entry",
+                price=Decimal("0.22"),
+                original_size=Decimal("5"),
+                open_size=Decimal("5"),
+                repricing_count=1,
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+
+    result = executor.execute_batch(
+        intents=[_intent(ExecutionIntentAction.REPLACE, order_id="existing-1", reason="t1_reprice")],
+        buckets_by_token={"yes-token-1": _bucket()},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=now,
+        ledger=ledger,
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.RESTING
+    assert trading.canceled_orders == ["existing-1"]
+    assert len(trading.created_orders) == 1
+    assert trading.created_orders[0][2] == "FAK"
+
+
+def test_temperature_live_execution_executor_breakout_uses_fak_then_falls_back_to_gtc() -> None:
+    trading = _FakeTradingClient()
+    trading.fail_submit_by_order_type["FAK"] = ValueError("fak rejected")
+    executor = TemperatureLiveExecutionExecutor(trading_client=trading)
+
+    result = executor.execute_batch(
+        intents=[
+            _intent(
+                ExecutionIntentAction.CREATE,
+                reason="buy_no_same_day_new_high_breakout_entry",
+            )
+        ],
+        buckets_by_token={"yes-token-1": _bucket()},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.RESTING
+    assert trading.submitted_order_types == ["FAK", "GTC"]
+    assert [order_type for _args, _opts, order_type in trading.created_orders] == ["GTC"]
+
+
+def test_temperature_live_execution_executor_clips_buy_size_to_available_balance() -> None:
+    trading = _FakeTradingClient()
+    trading.balance_allowance_payload = {"available": "0.5"}
+    executor = TemperatureLiveExecutionExecutor(trading_client=trading)
+
+    result = executor.execute_batch(
+        intents=[_intent(ExecutionIntentAction.CREATE, size="5", price="0.23")],
+        buckets_by_token={"yes-token-1": _bucket()},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.RESTING
+    assert result.intent_results[0].order.original_size == Decimal("2.173913")
+    assert trading.created_orders[0][0]["size"] == "2.173913"
+
+
+def test_temperature_live_execution_executor_ignores_non_monetary_allowances_map_for_share_sizing() -> None:
+    trading = _FakeTradingClient()
+    trading.balance_allowance_payload = {
+        "balance": "105305134",
+        "allowances": {"0xspender": "1"},
+    }
+    executor = TemperatureLiveExecutionExecutor(trading_client=trading)
+
+    result = executor.execute_batch(
+        intents=[_intent(ExecutionIntentAction.CREATE, size="5", price="0.23")],
+        buckets_by_token={"yes-token-1": _bucket()},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.RESTING
+    assert result.intent_results[0].order.original_size == Decimal("5")
+    assert trading.created_orders[0][0]["size"] == "5"
+
+
+def test_temperature_live_execution_executor_rejects_when_balance_clip_is_below_min_order_size() -> None:
+    trading = _FakeTradingClient()
+    trading.balance_allowance_payload = {"available": "0.1"}
+    executor = TemperatureLiveExecutionExecutor(trading_client=trading)
+
+    result = executor.execute_batch(
+        intents=[_intent(ExecutionIntentAction.CREATE, size="5", price="0.23")],
+        buckets_by_token={"yes-token-1": _bucket(min_order_size="1")},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.REJECTED
+    assert result.intent_results[0].order_transitions[-1].transitions[0].reason == "insufficient_balance_allowance"
+    assert trading.created_orders == []
+
+
+def test_temperature_live_execution_executor_rejects_when_live_orderbook_is_missing() -> None:
+    trading = _FakeTradingClient()
+    public_client = _FakePublicClient()
+    public_client.fail_orderbook = RuntimeError("the orderbook 123 does not exist")
+    executor = TemperatureLiveExecutionExecutor(trading_client=trading, public_client=public_client)
+
+    result = executor.execute_batch(
+        intents=[_intent(ExecutionIntentAction.CREATE)],
+        buckets_by_token={"yes-token-1": _bucket()},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.REJECTED
+    assert result.intent_results[0].order_transitions[-1].transitions[0].reason == "orderbook_not_found"
+    assert trading.created_orders == []
 
 
 def test_temperature_live_execution_executor_marks_ambiguous_submission_for_reconcile() -> None:

@@ -61,6 +61,14 @@ def _is_ordinary_buy_no_order(order: TemperatureOrder) -> bool:
     )
 
 
+def _is_breakout_buy_no_order(order: TemperatureOrder) -> bool:
+    return (
+        order.side is Side.BUY
+        and order.position_id is None
+        and entry_source_from_order(order) is TemperatureEntrySource.BREAKOUT
+    )
+
+
 def _is_buy_no_entry_order(order: TemperatureOrder) -> bool:
     return order.side is Side.BUY and order.position_id is None and entry_source_from_order(order) is not None
 
@@ -643,6 +651,17 @@ class TemperatureExecutionPlanner:
                 candidate_id=order.candidate_id,
                 position_id=order.position_id,
                 reason="min_quote_lifetime_not_reached",
+                created_at=now,
+            )
+        if _is_breakout_buy_no_order(order):
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                candidate_id=order.candidate_id,
+                position_id=order.position_id,
+                reason="breakout_reprice_suppressed",
                 created_at=now,
             )
 

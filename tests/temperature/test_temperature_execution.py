@@ -514,7 +514,7 @@ def test_review_resting_entry_cancels_buy_no_below_entry_floor() -> None:
     assert intent.reason == "buy_no_entry_price_below_floor"
 
 
-def test_review_resting_entry_still_replaces_breakout_buy_no() -> None:
+def test_review_resting_entry_suppresses_breakout_buy_no_reprice_churn() -> None:
     planner = TemperatureExecutionPlanner()
     now = datetime.now(UTC)
     order = _resting_order(
@@ -532,9 +532,8 @@ def test_review_resting_entry_still_replaces_breakout_buy_no() -> None:
         now=now,
     )
 
-    assert intent.action is ExecutionIntentAction.REPLACE
-    assert intent.price == Decimal("0.21")
-    assert intent.size == Decimal("50")
+    assert intent.action is ExecutionIntentAction.HOLD
+    assert intent.reason == "breakout_reprice_suppressed"
 
 
 def test_review_resting_entry_holds_or_cancels_on_boundary_conditions() -> None:

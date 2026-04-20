@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_FLOOR
 import logging
 import time
 from typing import Any
@@ -10,6 +10,7 @@ import httpx
 
 from pm_path_arb.common.errors import ConfigurationError
 from pm_path_arb.common.types import Side
+from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.temperature.execution.lifecycle import (
     FillLifecycleUpdate,
     OrderLifecycleUpdate,
@@ -27,10 +28,18 @@ from pm_path_arb.temperature.models.orders import TemperatureOrder
 from pm_path_arb.temperature.models.positions import PositionThesis
 from pm_path_arb.temperature.models.pricing import BucketFairValue
 from pm_path_arb.temperature.persistence import FileExecutionJournalStore
-from pm_path_arb.temperature.types import ExecutionIntentAction, PositionState, TemperatureOrderState
+from pm_path_arb.temperature.types import (
+    ExecutionIntentAction,
+    PositionState,
+    TemperatureEntrySource,
+    TemperatureOrderState,
+)
 
 
 _MAX_SUBMISSION_FAILURE_REASON_CHARS = 400
+_MARKETABLE_BUY_MIN_NOTIONAL_USD = Decimal("1")
+_USDC_SCALE = Decimal("1000000")
+_SIZE_QUANT = Decimal("0.000001")
 
 
 def _extract_order_id(payload: Any) -> str | None:
@@ -103,6 +112,90 @@ def _format_ms_stats(samples: list[float]) -> str:
 def _enum_value(value: Any) -> str:
     raw_value = getattr(value, "value", value)
     return str(raw_value)
+
+
+def _normalize_collateral_amount(payload: dict[str, Any], value: Any) -> Decimal:
+    amount = parse_decimal(value)
+    if isinstance(payload.get("allowances"), dict):
+        text = str(value).strip()
+        if text and text.lstrip("-").isdigit():
+            return amount / _USDC_SCALE
+    return amount
+
+
+def _extract_collateral_balance_usd(payload: Any) -> Decimal | None:
+    if not isinstance(payload, dict):
+        return None
+    for key in ("available", "balance", "balance_available", "available_balance"):
+        value = payload.get(key)
+        if value in (None, ""):
+            continue
+        return _normalize_collateral_amount(payload, value)
+    return None
+
+
+def _extract_collateral_allowance_usd(payload: Any) -> Decimal | None:
+    if not isinstance(payload, dict):
+        return None
+    # Do not infer monetary allowance from `allowances` mapping values: in live payloads
+    # this mapping can be non-monetary flags. Only trust explicit allowance amount fields.
+    for key in ("allowance", "allowance_available", "available_allowance"):
+        value = payload.get(key)
+        if value in (None, ""):
+            continue
+        return _normalize_collateral_amount(payload, value)
+    return None
+
+
+def _effective_spend_limit_usd(*, balance_usd: Decimal | None, allowance_usd: Decimal | None) -> Decimal | None:
+    if balance_usd is None and allowance_usd is None:
+        return None
+    if balance_usd is None:
+        return max(allowance_usd or Decimal("0"), Decimal("0"))
+    if allowance_usd is None:
+        return max(balance_usd, Decimal("0"))
+    return max(min(balance_usd, allowance_usd), Decimal("0"))
+
+
+def _extract_best_price(levels: Any, *, is_bid: bool) -> Decimal | None:
+    if not isinstance(levels, list):
+        return None
+    prices: list[Decimal] = []
+    for level in levels:
+        if not isinstance(level, dict):
+            continue
+        raw_price = level.get("price")
+        if raw_price in (None, ""):
+            continue
+        try:
+            prices.append(parse_decimal(raw_price))
+        except Exception:
+            continue
+    if not prices:
+        return None
+    return max(prices) if is_bid else min(prices)
+
+
+def _extract_best_bid_ask(payload: Any) -> tuple[Decimal | None, Decimal | None]:
+    if not isinstance(payload, dict):
+        return None, None
+    best_bid = _extract_best_price(payload.get("bids"), is_bid=True)
+    best_ask = _extract_best_price(payload.get("asks"), is_bid=False)
+    return best_bid, best_ask
+
+
+def _floor_size(value: Decimal) -> Decimal:
+    if value <= 0:
+        return Decimal("0")
+    return value.quantize(_SIZE_QUANT, rounding=ROUND_FLOOR)
+
+
+def _is_breakout_buy_entry_order(order: TemperatureOrder) -> bool:
+    return (
+        order.side is Side.BUY
+        and order.position_id is None
+        and order.entry_source is TemperatureEntrySource.BREAKOUT
+    )
 
 
 class TemperatureLiveExecutionExecutor:
@@ -211,10 +304,10 @@ class TemperatureLiveExecutionExecutor:
                 journal_store=journal_store,
                 reopen_exit_position=False,
             )
-            # For BUY reprices in live mode, do not immediately submit a replacement in the
-            # same tick. Waiting for the next cycle gives reconciliation a chance to absorb
-            # late fills from the canceled order and avoids accidental double exposure.
-            if existing.side is Side.BUY:
+            # For BUY reprices, ordinary entries keep the cancel-only behavior so reconciliation
+            # can absorb possible late fills. Breakout entries are latency-sensitive and resubmit
+            # immediately after a confirmed cancel.
+            if existing.side is Side.BUY and existing.entry_source is not TemperatureEntrySource.BREAKOUT:
                 return cancel_result
             if (
                 cancel_result.order is None
@@ -300,6 +393,7 @@ class TemperatureLiveExecutionExecutor:
         journal_store: FileExecutionJournalStore | None,
         previous_order: TemperatureOrder | None,
     ) -> PaperExecutionIntentResult:
+        effective_intent = intent
         planned = self._order_lifecycle.create_order_from_intent(
             intent=intent,
             pricing_id=fair_value.pricing_id,
@@ -315,53 +409,129 @@ class TemperatureLiveExecutionExecutor:
                 ),
                 transitions=planned.transitions,
             )
-        submitting = self._order_lifecycle.begin_submission(planned.order)
-        self._append_order_updates(journal_store, [submitting], now)
-        submission_options = _submission_tick_size_option(
-            price=submitting.order.price,
-            tick_size=bucket.tick_size,
+        attempts, preflight_failure_reason = self._build_submission_attempts(
+            order=planned.order,
+            bucket=bucket,
         )
+        submitting_order = planned.order
+        if attempts:
+            first_attempt = attempts[0]
+            effective_intent = intent.model_copy(
+                update={
+                    "price": first_attempt["price"],
+                    "size": first_attempt["size"],
+                }
+            )
+            submitting_order = planned.order.model_copy(
+                update={
+                    "price": first_attempt["price"],
+                    "original_size": first_attempt["size"],
+                    "open_size": first_attempt["size"],
+                }
+            )
+        submitting = self._order_lifecycle.begin_submission(submitting_order)
+        self._append_order_updates(journal_store, [submitting], now)
+
+        if not attempts:
+            failure = self._order_lifecycle.reject_submission(
+                submitting.order,
+                reason=preflight_failure_reason or "preflight_submission_blocked",
+            )
+            self._append_order_updates(journal_store, [failure], now)
+            return PaperExecutionIntentResult(
+                intent=effective_intent,
+                order=failure.order,
+                order_transitions=[submitting, failure],
+            )
+
         fee_rate_started = time.perf_counter()
         fee_rate_bps = self._resolve_fee_rate_bps(intent.token_id)
         fee_rate_elapsed_ms = (time.perf_counter() - fee_rate_started) * 1000.0
 
         submission_started = time.perf_counter()
-        try:
-            payload = self._trading_client.create_and_submit_order(
-                {
-                    "token_id": intent.token_id,
-                    "price": str(submitting.order.price),
-                    "size": str(submitting.order.original_size),
-                    "side": self._resolve_side(submitting.order.side),
-                    "fee_rate_bps": fee_rate_bps,
-                },
-                options=submission_options,
-                order_type=self._order_type,
+        external_order_id: str | None = None
+        selected_order_type = str(self._order_type).upper()
+        selected_order = submitting.order
+        selected_exc: Exception | None = None
+        final_failure: OrderLifecycleUpdate | None = None
+        for index, attempt in enumerate(attempts):
+            attempt_order_type = str(attempt["order_type"]).upper()
+            attempt_price = attempt["price"]
+            attempt_size = attempt["size"]
+            attempt_order = submitting.order.model_copy(
+                update={
+                    "price": attempt_price,
+                    "original_size": attempt_size,
+                    "open_size": attempt_size,
+                }
             )
-            submission_elapsed_ms = (time.perf_counter() - submission_started) * 1000.0
-            external_order_id = _extract_order_id(payload)
-            if external_order_id is None:
-                raise RuntimeError("missing order id in trading response")
-        except Exception as exc:
-            submission_elapsed_ms = (time.perf_counter() - submission_started) * 1000.0
-            failure = self._classify_submission_failure(submitting.order, exc)
+            submission_options = _submission_tick_size_option(
+                price=attempt_price,
+                tick_size=bucket.tick_size,
+            )
+            try:
+                payload = self._trading_client.create_and_submit_order(
+                    {
+                        "token_id": intent.token_id,
+                        "price": str(attempt_order.price),
+                        "size": str(attempt_order.original_size),
+                        "side": self._resolve_side(attempt_order.side),
+                        "fee_rate_bps": fee_rate_bps,
+                    },
+                    options=submission_options,
+                    order_type=attempt_order_type,
+                )
+                external_order_id = _extract_order_id(payload)
+                if external_order_id is None:
+                    raise RuntimeError("missing order id in trading response")
+                selected_order = attempt_order
+                selected_order_type = attempt_order_type
+                effective_intent = effective_intent.model_copy(
+                    update={
+                        "price": attempt_order.price,
+                        "size": attempt_order.original_size,
+                    }
+                )
+                break
+            except Exception as exc:
+                failure = self._classify_submission_failure(attempt_order, exc)
+                if (
+                    index < len(attempts) - 1
+                    and failure.order.status is TemperatureOrderState.REJECTED
+                ):
+                    continue
+                final_failure = failure
+                selected_exc = exc
+                selected_order = attempt_order
+                selected_order_type = attempt_order_type
+                break
+
+        submission_elapsed_ms = (time.perf_counter() - submission_started) * 1000.0
+        submitting = OrderLifecycleUpdate(order=selected_order, transitions=submitting.transitions)
+
+        if external_order_id is None:
+            failure = final_failure or self._order_lifecycle.mark_submission_ambiguous(
+                selected_order,
+                reason="submission_failed_without_error",
+            )
             if failure.order.status is TemperatureOrderState.ERROR_PENDING_RECONCILE:
                 ledger.open_orders[failure.order.order_id] = failure.order
             self._append_order_updates(journal_store, [failure], now)
             if self._logger is not None:
                 self._logger.info(
-                    "execution 埋点：submit token=%s action=%s fee_bps=%s fee_ms=%.1f "
+                    "execution 埋点：submit token=%s action=%s order_type=%s fee_bps=%s fee_ms=%.1f "
                     "submit_ms=%.1f status=%s error=%s",
                     intent.token_id,
                     _enum_value(intent.action),
+                    selected_order_type,
                     fee_rate_bps,
                     fee_rate_elapsed_ms,
                     submission_elapsed_ms,
                     _enum_value(failure.order.status),
-                    _submission_failure_reason(exc),
+                    "" if selected_exc is None else _submission_failure_reason(selected_exc),
                 )
             return PaperExecutionIntentResult(
-                intent=intent,
+                intent=effective_intent,
                 order=failure.order,
                 order_transitions=[submitting, failure],
             )
@@ -379,10 +549,11 @@ class TemperatureLiveExecutionExecutor:
 
         if self._logger is not None:
             self._logger.info(
-                "execution 埋点：submit token=%s action=%s fee_bps=%s fee_ms=%.1f "
+                "execution 埋点：submit token=%s action=%s order_type=%s fee_bps=%s fee_ms=%.1f "
                 "submit_ms=%.1f status=%s external_order_id=%s",
                 intent.token_id,
                 _enum_value(intent.action),
+                selected_order_type,
                 fee_rate_bps,
                 fee_rate_elapsed_ms,
                 submission_elapsed_ms,
@@ -391,10 +562,117 @@ class TemperatureLiveExecutionExecutor:
             )
 
         return PaperExecutionIntentResult(
-            intent=intent,
+            intent=effective_intent,
             order=acknowledged.order,
             position=position,
             order_transitions=[submitting, acknowledged],
+        )
+
+    def _build_submission_attempts(
+        self,
+        *,
+        order: TemperatureOrder,
+        bucket: TemperatureBucketMarket,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        order_types = self._candidate_order_types(order)
+        best_bid: Decimal | None = None
+        best_ask: Decimal | None = None
+        book_failure_reason: str | None = None
+        orderbook_checked = False
+
+        if order.side is Side.BUY:
+            best_bid, best_ask, book_failure_reason, orderbook_checked = self._load_live_best_bid_ask(
+                order.token_id
+            )
+            if book_failure_reason is not None:
+                return [], book_failure_reason
+            if orderbook_checked and best_ask is None:
+                return [], "orderbook_missing_asks"
+
+        spend_limit_usd = self._effective_collateral_spend_limit_usd() if order.side is Side.BUY else None
+        attempts: list[dict[str, Any]] = []
+        latest_skip_reason: str | None = None
+
+        for order_type in order_types:
+            price = order.price
+            if _is_breakout_buy_entry_order(order):
+                if order_type in {"FAK", "FOK"} and best_ask is not None:
+                    price = min(best_ask + bucket.tick_size, Decimal("0.99"))
+                elif best_bid is not None and best_bid > 0:
+                    price = best_bid
+
+            if price <= 0 or price >= 1:
+                latest_skip_reason = "non_tradable_submission_price"
+                continue
+
+            size = order.original_size
+            if spend_limit_usd is not None:
+                affordable_size = _floor_size(spend_limit_usd / price)
+                size = min(size, affordable_size)
+
+            if size < bucket.min_order_size:
+                latest_skip_reason = "insufficient_balance_allowance"
+                continue
+
+            is_marketable_buy = (
+                order.side is Side.BUY
+                and best_ask is not None
+                and price >= best_ask
+            )
+            if is_marketable_buy and (price * size) < _MARKETABLE_BUY_MIN_NOTIONAL_USD:
+                latest_skip_reason = "marketable_notional_below_minimum"
+                continue
+
+            attempts.append(
+                {
+                    "order_type": order_type,
+                    "price": price,
+                    "size": size,
+                }
+            )
+
+        if attempts:
+            return attempts, None
+        return [], latest_skip_reason or "preflight_submission_blocked"
+
+    def _candidate_order_types(self, order: TemperatureOrder) -> list[str]:
+        default_order_type = str(self._order_type).upper()
+        if _is_breakout_buy_entry_order(order):
+            if default_order_type == "FAK":
+                return ["FAK"]
+            return ["FAK", default_order_type]
+        return [default_order_type]
+
+    def _load_live_best_bid_ask(
+        self,
+        token_id: str,
+    ) -> tuple[Decimal | None, Decimal | None, str | None, bool]:
+        if self._public_client is None:
+            return None, None, None, False
+        get_orderbook = getattr(self._public_client, "get_orderbook", None)
+        if not callable(get_orderbook):
+            return None, None, None, False
+        try:
+            payload = get_orderbook(token_id)
+        except Exception as exc:
+            reason = _submission_failure_reason(exc).lower()
+            if "does not exist" in reason:
+                return None, None, "orderbook_not_found", False
+            return None, None, None, False
+        best_bid, best_ask = _extract_best_bid_ask(payload)
+        return best_bid, best_ask, None, True
+
+    def _effective_collateral_spend_limit_usd(self) -> Decimal | None:
+        getter = getattr(self._trading_client, "get_balance_allowance", None)
+        if not callable(getter):
+            return None
+        try:
+            payload = getter(asset_type="COLLATERAL")
+        except Exception:
+            return None
+        return _effective_spend_limit_usd(
+            balance_usd=_extract_collateral_balance_usd(payload),
+            allowance_usd=_extract_collateral_allowance_usd(payload),
         )
 
     def _resolve_fee_rate_bps(self, token_id: str) -> int:
