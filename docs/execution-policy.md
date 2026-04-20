@@ -16,6 +16,7 @@ This document describes the current execution behavior implemented by the temper
 - breakout / pullback `buy_no`
   - use the live ask side directly.
   - new-high breakout can use `best_ask + tick`.
+  - breakout entry cap uses `POLYMARKET_TEMPERATURE_BREAKOUT_BUY_NO_MAX_ENTRY_PRICE` against the actual breakout quote.
 
 ## Scheduler Reality
 
@@ -30,7 +31,7 @@ This document describes the current execution behavior implemented by the temper
 - A stale ordinary `buy_no` is replaced with:
   - `best_bid` on a wide spread, or
   - `best_ask` otherwise.
-- `buy_no` entry orders are canceled if the live ask drops below `buy_no_min_entry_price` or rises above `buy_no_max_entry_price`.
+- ordinary `buy_no` entry orders are canceled if the live ask drops below `buy_no_min_entry_price` or rises above `buy_no_max_entry_price`.
 
 ## Exit Behavior
 

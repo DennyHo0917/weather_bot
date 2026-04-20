@@ -28,6 +28,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_buy_yes=True,
         polymarket_temperature_buy_no=False,
         polymarket_temperature_buy_no_min_entry_price=Decimal("0.60"),
+        polymarket_temperature_breakout_buy_no_max_entry_price=Decimal("0.95"),
         polymarket_temperature_max_global_notional_usd=Decimal("120"),
     )
 
@@ -50,6 +51,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.execution.buy_yes is True
     assert config.execution.buy_no is False
     assert config.execution.buy_no_min_entry_price == Decimal("0.60")
+    assert config.execution.breakout_buy_no_max_entry_price == Decimal("0.95")
     assert config.risk.max_global_notional_usd == Decimal("120")
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER
 
@@ -169,6 +171,18 @@ def test_load_temperature_strategy_config_reads_buy_no_min_entry_price() -> None
     config = load_temperature_strategy_config(env_settings=settings)
 
     assert config.execution.buy_no_min_entry_price == Decimal("0.72")
+
+
+def test_load_temperature_strategy_config_reads_breakout_buy_no_max_entry_price() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_breakout_buy_no_max_entry_price=Decimal("0.97"),
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.execution.breakout_buy_no_max_entry_price == Decimal("0.97")
 
 
 def test_load_temperature_strategy_config_rejects_buy_no_floor_above_ceiling() -> None:

@@ -40,6 +40,7 @@ def test_env_settings_parse_temperature_runtime_fields() -> None:
         polymarket_temperature_breakout_enabled=False,
         polymarket_temperature_pullback_enabled=True,
         polymarket_temperature_buy_no_max_entry_price="0.91",
+        polymarket_temperature_breakout_buy_no_max_entry_price="0.96",
         polymarket_temperature_order_shares="25",
         polymarket_temperature_breakout_order_shares="40",
         polymarket_temperature_pullback_order_shares="12",
@@ -59,6 +60,7 @@ def test_env_settings_parse_temperature_runtime_fields() -> None:
     assert settings.polymarket_temperature_breakout_enabled is False
     assert settings.polymarket_temperature_pullback_enabled is True
     assert settings.polymarket_temperature_buy_no_max_entry_price == Decimal("0.91")
+    assert settings.polymarket_temperature_breakout_buy_no_max_entry_price == Decimal("0.96")
     assert settings.polymarket_temperature_order_shares == 25
     assert settings.polymarket_temperature_breakout_order_shares == 40
     assert settings.polymarket_temperature_pullback_order_shares == 12

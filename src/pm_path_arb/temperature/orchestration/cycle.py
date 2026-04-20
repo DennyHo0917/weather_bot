@@ -53,7 +53,6 @@ from pm_path_arb.temperature.types import (
 )
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
-_BUY_NO_MIN_PROFIT = Decimal("0.05")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 2
 _DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME = time(hour=3)
 _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY = {
@@ -63,7 +62,7 @@ _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 
 
-def _buy_no_top_of_book_is_within_entry_bounds(
+def _ordinary_buy_no_top_of_book_is_within_entry_bounds(
     *,
     no_bucket: TemperatureBucketMarket,
     execution: TemperatureExecutionConfig,
@@ -631,7 +630,7 @@ def _build_predicted_no_band_candidates(
         ):
             continue
         no_bucket = bucket.as_no_bucket()
-        if no_bucket is None or not _buy_no_top_of_book_is_within_entry_bounds(
+        if no_bucket is None or not _ordinary_buy_no_top_of_book_is_within_entry_bounds(
             no_bucket=no_bucket,
             execution=execution,
         ):
@@ -764,14 +763,13 @@ def _build_invalidated_no_fair_values(
         if not bucket_invalidated_by_observed_high(bucket, observation):
             continue
         no_bucket = bucket.as_no_bucket()
-        if no_bucket is None or not _buy_no_top_of_book_is_within_entry_bounds(
-            no_bucket=no_bucket,
-            execution=execution,
-        ):
+        if no_bucket is None or no_bucket.best_ask is None or no_bucket.best_ask <= 0:
             continue
         breakout_entry_price = no_bucket.best_ask + no_bucket.tick_size
+        if breakout_entry_price > execution.breakout_buy_no_max_entry_price:
+            continue
         profit_room = _BUY_NO_EXIT_PRICE - breakout_entry_price
-        if profit_room < _BUY_NO_MIN_PROFIT:
+        if profit_room <= 0:
             continue
         target_exit = _BUY_NO_EXIT_PRICE - (
             Decimal(execution.exit_buffer_ticks) * no_bucket.tick_size
