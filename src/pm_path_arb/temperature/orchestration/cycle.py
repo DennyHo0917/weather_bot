@@ -55,7 +55,7 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_MIN_PROFIT = Decimal("0.05")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 2
-_DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME = time(hour=1)
+_DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME = time(hour=3)
 _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY = {
     "seoul": time(hour=4),
 }

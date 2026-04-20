@@ -1268,9 +1268,9 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
     }
 
 
-def test_temperature_entry_cycle_same_day_buy_no_opens_at_1am_for_non_seoul_cities() -> None:
+def test_temperature_entry_cycle_same_day_buy_no_opens_at_3am_for_non_seoul_cities() -> None:
     service = TemperatureEntryCycleService()
-    now = datetime(2026, 4, 2, 0, 30, tzinfo=UTC)
+    now = datetime(2026, 4, 2, 2, 30, tzinfo=UTC)
     event = _same_day_buy_no_event(
         city_key="london",
         display_name="London",
@@ -2760,7 +2760,7 @@ def test_temperature_entry_cycle_breakout_only_skips_shanghai_pullback_before_ci
     assert result.execution_intents == []
 
 
-def test_temperature_entry_cycle_allows_same_day_band_buy_no_after_local_one_am() -> None:
+def test_temperature_entry_cycle_allows_same_day_band_buy_no_after_local_three_am() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 2, 30, tzinfo=UTC)
     event = TemperatureMarketEvent(
