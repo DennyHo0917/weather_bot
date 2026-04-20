@@ -4163,6 +4163,103 @@ def test_env_driven_temperature_live_cycle_runner_uses_discovery_events_for_init
     assert initial_exposure.ordinary_open_position_size(token_id) == Decimal("0")
 
 
+def test_env_driven_temperature_live_cycle_runner_overlays_live_books_for_split_forecast_steps() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-orderbook-overlay")
+    city_profile = _city_profile()
+    base_cycle_input = _maintenance_cycle_input(now).model_copy(update={"event": event})
+
+    class _SplitDiscoveryAutomationService:
+        def discover_once(self, **kwargs) -> TemperaturePaperDiscoveryResult:
+            del kwargs
+            return TemperaturePaperDiscoveryResult(
+                city_results=[
+                    TemperatureAutomationCityResult(
+                        requested_name=city_profile.requested_name or city_profile.display_name,
+                        status="resolved",
+                        city_profile=city_profile,
+                    )
+                ],
+                cities_by_key={city_profile.city_key: city_profile},
+                catalog_snapshots=[
+                    CatalogSnapshot(
+                        city_key=city_profile.city_key,
+                        eligible_events=[event],
+                    )
+                ],
+                eligible_events=[event],
+            )
+
+    class _CapturingSplitSessionService:
+        def __init__(self) -> None:
+            self.timeline_calls = []
+
+        def build_forecast_t1_steps(self, **kwargs):
+            return [SimpleNamespace(at=kwargs["now"], cycle_inputs=[base_cycle_input])]
+
+        def run_timeline(self, **kwargs) -> TemperaturePaperSessionResult:
+            self.timeline_calls.append(kwargs)
+            step_at = kwargs["steps"][0].at
+            return TemperaturePaperSessionResult(
+                run=TemperatureRun(
+                    run_id=kwargs["run_id"],
+                    mode=TemperatureRuntimeMode.LIVE,
+                    active_city_keys=[city_profile.city_key],
+                    started_at=step_at,
+                    updated_at=step_at,
+                ),
+                batch_result=TemperaturePaperBatchResult(
+                    outputs=[],
+                    ledger=kwargs["initial_ledger"].model_copy(deep=True),
+                    exposure=kwargs["initial_exposure"].model_copy(deep=True),
+                ),
+            )
+
+    session_service = _CapturingSplitSessionService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        automation_service=_SplitDiscoveryAutomationService(),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    orderbook_cache = _FakeOrderBookCache(
+        {
+            "token-1": (Decimal("0.33"), Decimal("0.37")),
+            "token-1-no": (Decimal("0.62"), Decimal("0.66")),
+        }
+    )
+    runner._orderbook_cache = orderbook_cache
+
+    runner._run_forecast_cycle(cycle_number=1, started_at=now)
+
+    assert len(session_service.timeline_calls) == 1
+    step_cycle_input = session_service.timeline_calls[0]["steps"][0].cycle_inputs[0]
+    bucket = step_cycle_input.event.buckets[0]
+    assert bucket.best_bid == Decimal("0.33")
+    assert bucket.best_ask == Decimal("0.37")
+    assert bucket.no_best_bid == Decimal("0.62")
+    assert bucket.no_best_ask == Decimal("0.66")
+    assert orderbook_cache.prefetch_calls == [
+        {"token_ids": ["token-1", "token-1-no"], "refresh": True}
+    ]
+    assert orderbook_cache.get_calls == ["token-1", "token-1-no"]
+
+
 def test_env_driven_temperature_live_cycle_runner_applies_settlement_feedback_to_positions() -> None:
     automation_service = _FakeAutomationService()
     stack = SimpleNamespace(

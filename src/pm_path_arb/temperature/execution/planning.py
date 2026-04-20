@@ -757,6 +757,9 @@ class TemperatureExecutionPlanner:
                 fair_value=fair_value,
                 execution=execution,
             )
+            # Once forced-exit is active, never drift to a less aggressive quote.
+            if next_quote > order.price:
+                next_quote = order.price
             if next_quote <= 0 or next_quote >= 1:
                 return ExecutionIntent(
                     intent_id=f"{order.order_id}:cancel",

@@ -149,7 +149,8 @@ def test_temperature_market_catalog_service_normalizes_gamma_event_payload() -> 
     assert event.resolution_source.metadata["parse_status"] == "parsed"
     assert [bucket.token_id for bucket in event.buckets] == ["yes-token-1", "yes-token-2"]
     assert event.buckets[0].no_token_id == "no-token-1"
-    assert event.buckets[0].no_best_ask == Decimal("0.79")
+    assert event.buckets[0].no_best_bid is None
+    assert event.buckets[0].no_best_ask is None
     assert snapshot.rejected_events == []
 
 

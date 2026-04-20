@@ -193,6 +193,26 @@ def test_review_resting_exit_reprices_required_exit_immediately_to_best_bid() ->
     assert intent.reason == "required_exit"
 
 
+def test_review_resting_exit_does_not_relax_required_exit_quote() -> None:
+    planner = TemperatureExecutionPlanner()
+    now = datetime.now(UTC)
+
+    intent = planner.review_resting_exit(
+        position=_position(exit_required=True, open_size="14.91", status=PositionState.OPEN),
+        order=_resting_exit_order().model_copy(
+            update={"created_at": now, "price": Decimal("0.23")}
+        ),
+        bucket=_bucket(best_bid="0.80", best_ask="0.81"),
+        fair_value=_fair_value(exit_target="0.56", ev_net_exit="-0.01"),
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("15"),
+    )
+
+    assert intent.action is ExecutionIntentAction.HOLD
+    assert intent.reason == "quote_aligned_with_book"
+
+
 def test_review_resting_exit_reprices_threshold_sell_to_99c() -> None:
     planner = TemperatureExecutionPlanner()
     now = datetime.now(UTC)

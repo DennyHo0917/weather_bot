@@ -799,6 +799,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 if use_split_global_scan:
                     session_result = None
                     if prepared_steps:
+                        prepared_steps = self._overlay_live_orderbooks_for_steps(prepared_steps)
                         session_result = session_service.run_timeline(
                             strategy_config=self._stack.strategy_config,
                             steps=prepared_steps,
@@ -1362,6 +1363,29 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     )
                 )
             return refreshed_inputs
+
+    def _overlay_live_orderbooks_for_steps(self, steps):
+        if self._orderbook_cache is None or not steps:
+            return steps
+        refreshed_steps = []
+        for step in steps:
+            cycle_inputs = getattr(step, "cycle_inputs", None)
+            if not cycle_inputs:
+                refreshed_steps.append(step)
+                continue
+            refreshed_cycle_inputs = self._overlay_live_orderbooks(list(cycle_inputs))
+            if hasattr(step, "model_copy"):
+                refreshed_steps.append(
+                    step.model_copy(update={"cycle_inputs": refreshed_cycle_inputs})
+                )
+            else:
+                refreshed_steps.append(
+                    SimpleNamespace(
+                        at=getattr(step, "at"),
+                        cycle_inputs=refreshed_cycle_inputs,
+                    )
+                )
+        return refreshed_steps
 
     @staticmethod
     def _breakout_target_no_token_ids(

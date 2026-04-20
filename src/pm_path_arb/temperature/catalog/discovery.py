@@ -533,8 +533,6 @@ class TemperatureMarketCatalogService:
                     upper_bound_c=parsed.upper_bound_c,
                     best_bid=best_bid,
                     best_ask=best_ask,
-                    no_best_bid=_derive_no_best_bid(best_ask),
-                    no_best_ask=_derive_no_best_ask(best_bid),
                     tick_size=parse_decimal(market_payload.get("tickSize"), "0.01"),
                     min_order_size=parse_decimal(market_payload.get("minOrderSize"), "1"),
                     active=bool(market_payload.get("active", True)),
@@ -658,24 +656,6 @@ def _infer_temperature_metric(event_payload: dict[str, Any]) -> TemperatureMetri
     if low_match and not high_match:
         return TemperatureMetric.DAILY_LOW
     return None
-
-
-def _derive_no_best_bid(best_ask: Any) -> Any:
-    if best_ask is None:
-        return None
-    derived = parse_decimal("1") - best_ask
-    if derived <= 0 or derived >= 1:
-        return None
-    return derived
-
-
-def _derive_no_best_ask(best_bid: Any) -> Any:
-    if best_bid is None:
-        return None
-    derived = parse_decimal("1") - best_bid
-    if derived <= 0 or derived >= 1:
-        return None
-    return derived
 
 
 def _clean_city_name(value: str) -> str | None:
