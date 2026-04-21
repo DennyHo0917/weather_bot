@@ -3,14 +3,22 @@ from __future__ import annotations
 import csv
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pyarrow.parquet as pq
 
+from pm_path_arb.temperature.history.exporter import HistoryDatasetExporter
 from pm_path_arb.temperature.history.jobs.backfill_last_100_days import HistoryBackfillJob
-from pm_path_arb.temperature.history.models.schema import HistoryMarketInput
+from pm_path_arb.temperature.history.models.schema import (
+    BackfillManifest,
+    ForecastFetchRequest,
+    HistoryMarketInput,
+    ObservationFetchRequest,
+    StationMappingRecord,
+)
+from pm_path_arb.temperature.history.utils.station_matcher import StationMatcher
 
 _INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|]+')
 
@@ -99,6 +107,126 @@ def run_live_station_history_export(
     }
 
 
+def backfill_station_history_date_range(
+    *,
+    output_dir: str | Path,
+    start_date: date,
+    end_date: date,
+    runtime_state_path: str | Path = ".runtime/temperature/state/live_maintenance_state.json",
+    dataset_dir_name: str | None = None,
+    manual_overrides_path: str | Path | None = None,
+    max_workers: int = 1,
+    source_models: tuple[str, ...] = ("best_match",),
+    include_noaa_asos_5min: bool = False,
+) -> dict[str, Path | list[Path]]:
+    del max_workers
+    output_root = Path(output_dir)
+    output_root.mkdir(parents=True, exist_ok=True)
+
+    markets = load_live_cycle_markets(runtime_state_path)
+    markets_path = output_root / "markets.json"
+    if not markets and markets_path.exists():
+        markets = _load_markets_snapshot(markets_path)
+    if not markets:
+        raise ValueError(f"no live cycle markets found in {runtime_state_path}")
+    markets_path.write_text(
+        json.dumps({"markets": [market.model_dump(mode="json") for market in markets]}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    dataset_dir = output_root / (
+        dataset_dir_name
+        or f"_history_dataset_{start_date.isoformat().replace('-', '')}_{end_date.isoformat().replace('-', '')}"
+    )
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+
+    station_matcher = StationMatcher(manual_overrides_path=manual_overrides_path)
+    station_mappings = _dedupe_station_mappings(station_matcher.match_markets(markets))
+    HistoryDatasetExporter(dataset_dir).export_station_mapping(station_mappings)
+
+    manifest_path = dataset_dir / "manifest.json"
+    manifest = _load_or_init_manifest(
+        manifest_path=manifest_path,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    manifest.station_mapping_complete = True
+    HistoryBackfillJob._persist_manifest(manifest_path, manifest)
+
+    checkpoints_dir = dataset_dir / ".checkpoints"
+    observations_dir = checkpoints_dir / "observations"
+    forecasts_dir = checkpoints_dir / "forecasts"
+    observations_dir.mkdir(parents=True, exist_ok=True)
+    forecasts_dir.mkdir(parents=True, exist_ok=True)
+
+    service = HistoryBackfillJob()._build_service(dataset_dir / ".cache")
+    service._enable_noaa_asos_5min = include_noaa_asos_5min
+
+    for station in station_mappings:
+        observation_path = observations_dir / f"{station.station_id}.json"
+        observation_rows = _compact_observation_rows(_load_checkpoint_rows(observation_path))
+        for segment_start, segment_end in _missing_date_segments(
+            observation_rows,
+            start_date=start_date,
+            end_date=end_date,
+            time_fields=("obs_time_utc",),
+        ):
+            fetched = service.fetch_observations(
+                ObservationFetchRequest(
+                    station=station,
+                    start_date=segment_start,
+                    end_date=segment_end,
+                )
+            )
+            observation_rows = _merge_observation_rows(
+                observation_rows,
+                _compact_observation_rows([row.model_dump(mode="json") for row in fetched]),
+            )
+            HistoryBackfillJob._persist_checkpoint(observation_path, observation_rows)
+        if station.station_id not in manifest.obs_completed_station_ids:
+            manifest.obs_completed_station_ids.append(station.station_id)
+            HistoryBackfillJob._persist_manifest(manifest_path, manifest)
+
+        forecast_path = forecasts_dir / f"{station.station_id}.json"
+        forecast_rows = _compact_forecast_rows(_load_checkpoint_rows(forecast_path))
+        for segment_start, segment_end in _missing_date_segments(
+            forecast_rows,
+            start_date=start_date,
+            end_date=end_date,
+            time_fields=("target_time_utc", "issue_time_utc", "valid_from_utc"),
+        ):
+            fetched = service.fetch_forecasts(
+                ForecastFetchRequest(
+                    station=station,
+                    start_date=segment_start,
+                    end_date=segment_end,
+                    source_models=source_models,
+                )
+            )
+            forecast_rows = _merge_forecast_rows(
+                forecast_rows,
+                _compact_forecast_rows([row.model_dump(mode="json") for row in fetched]),
+            )
+            HistoryBackfillJob._persist_checkpoint(forecast_path, forecast_rows)
+        if station.station_id not in manifest.forecast_completed_station_ids:
+            manifest.forecast_completed_station_ids.append(station.station_id)
+            HistoryBackfillJob._persist_manifest(manifest_path, manifest)
+
+    csv_paths = recover_station_csvs_from_checkpoints(
+        dataset_dir=dataset_dir,
+        output_dir=output_root,
+        markets=markets,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    return {
+        "markets": markets_path,
+        "dataset_dir": dataset_dir,
+        "csv_paths": csv_paths,
+        "manifest": manifest_path,
+    }
+
+
 def export_station_csvs(
     *,
     dataset_dir: str | Path,
@@ -146,6 +274,8 @@ def recover_station_csvs_from_checkpoints(
     dataset_dir: str | Path,
     output_dir: str | Path,
     markets: list[HistoryMarketInput] | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> list[Path]:
     dataset_root = Path(dataset_dir)
     output_root = Path(output_dir)
@@ -180,6 +310,8 @@ def recover_station_csvs_from_checkpoints(
             observation_values=_aggregate_hourly_observations_from_raw_rows(observation_rows),
             forecast_values=_select_hourly_forecasts_from_raw_rows(forecast_rows),
             forecast_daily_highs=_select_daily_forecast_highs_from_raw_rows(forecast_rows),
+            start_date=start_date,
+            end_date=end_date,
         )
         csv_paths.append(csv_path)
 
@@ -370,17 +502,181 @@ def _load_checkpoint_rows(path: Path) -> list[dict[str, Any]]:
     return payload if isinstance(payload, list) else []
 
 
+def _load_or_init_manifest(
+    *,
+    manifest_path: Path,
+    start_date: date,
+    end_date: date,
+) -> BackfillManifest:
+    if manifest_path.exists():
+        manifest = BackfillManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    else:
+        manifest = BackfillManifest(
+            generated_at=datetime.now().astimezone(),
+            history_days=(end_date - start_date).days + 1,
+        )
+    manifest.metadata["start_date"] = start_date.isoformat()
+    manifest.metadata["end_date"] = end_date.isoformat()
+    return manifest
+
+
+def _dedupe_station_mappings(mappings: list[StationMappingRecord]) -> list[StationMappingRecord]:
+    deduped: dict[str, StationMappingRecord] = {}
+    for mapping in mappings:
+        existing = deduped.get(mapping.station_id)
+        if existing is None:
+            deduped[mapping.station_id] = mapping
+            continue
+        merged_notes = ", ".join(value for value in (existing.notes, mapping.notes) if value) or None
+        deduped[mapping.station_id] = existing.model_copy(update={"notes": merged_notes})
+    return list(deduped.values())
+
+
+def _missing_date_segments(
+    rows: list[dict[str, Any]],
+    *,
+    start_date: date,
+    end_date: date,
+    time_fields: tuple[str, ...],
+) -> list[tuple[date, date]]:
+    if not rows:
+        return [(start_date, end_date)]
+
+    row_dates = [_extract_row_date(row, time_fields=time_fields) for row in rows]
+    row_dates = [value for value in row_dates if value is not None]
+    if not row_dates:
+        return [(start_date, end_date)]
+
+    covered_start = min(row_dates)
+    covered_end = max(row_dates)
+    segments: list[tuple[date, date]] = []
+    if start_date < covered_start:
+        segments.append((start_date, min(end_date, covered_start - timedelta(days=1))))
+    if end_date > covered_end:
+        segments.append((max(start_date, covered_end + timedelta(days=1)), end_date))
+    return [segment for segment in segments if segment[0] <= segment[1]]
+
+
+def _extract_row_date(row: dict[str, Any], *, time_fields: tuple[str, ...]) -> date | None:
+    for field in time_fields:
+        raw_value = row.get(field)
+        if raw_value in {None, ""}:
+            continue
+        return datetime.fromisoformat(str(raw_value).replace("Z", "+00:00")).date()
+    return None
+
+
+def _merge_observation_rows(
+    existing_rows: list[dict[str, Any]],
+    new_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    merged: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in existing_rows + new_rows:
+        merged[_observation_row_key(row)] = row
+    return sorted(
+        merged.values(),
+        key=lambda row: (
+            str(row.get("obs_time_utc") or ""),
+            str(row.get("source") or ""),
+            str(row.get("raw_text") or ""),
+        ),
+    )
+
+
+def _merge_forecast_rows(
+    existing_rows: list[dict[str, Any]],
+    new_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    merged: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in existing_rows + new_rows:
+        merged[_forecast_row_key(row)] = row
+    return sorted(
+        merged.values(),
+        key=lambda row: (
+            str(row.get("target_time_utc") or row.get("issue_time_utc") or row.get("valid_from_utc") or ""),
+            str(row.get("source") or ""),
+            str(row.get("record_type") or ""),
+        ),
+    )
+
+
+def _observation_row_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        row.get("source"),
+        row.get("obs_time_utc"),
+        row.get("temperature_c"),
+        row.get("source_priority"),
+    )
+
+
+def _forecast_row_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        row.get("record_type"),
+        row.get("source"),
+        row.get("target_time_utc"),
+        row.get("issue_time_utc"),
+        row.get("valid_from_utc"),
+        row.get("source_model"),
+        row.get("temperature_2m_c"),
+        row.get("source_priority"),
+    )
+
+
+def _compact_observation_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    compacted = []
+    for row in rows:
+        compacted.append(
+            {
+                "station_id": row.get("station_id"),
+                "icao": row.get("icao"),
+                "source": row.get("source"),
+                "obs_time_utc": row.get("obs_time_utc"),
+                "obs_time_local": row.get("obs_time_local"),
+                "temperature_c": row.get("temperature_c"),
+                "source_priority": row.get("source_priority"),
+            }
+        )
+    return compacted
+
+
+def _compact_forecast_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    compacted = []
+    for row in rows:
+        compacted.append(
+            {
+                "station_id": row.get("station_id"),
+                "icao": row.get("icao"),
+                "source": row.get("source"),
+                "record_type": row.get("record_type"),
+                "target_time_utc": row.get("target_time_utc"),
+                "target_time_local": row.get("target_time_local"),
+                "temperature_2m_c": row.get("temperature_2m_c"),
+                "source_model": row.get("source_model"),
+                "issue_time_utc": row.get("issue_time_utc"),
+                "valid_from_utc": row.get("valid_from_utc"),
+                "source_priority": row.get("source_priority"),
+            }
+        )
+    return compacted
+
+
 def _write_station_csv(
     *,
     csv_path: Path,
     observation_values: dict[str, float | None],
     forecast_values: dict[str, float | None],
     forecast_daily_highs: dict[str, float | None],
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> None:
     local_times = sorted(set(observation_values) | set(forecast_values), key=_parse_local_time)
     rows = []
     for local_time in local_times:
         local_date = _parse_local_time(local_time).date().isoformat()
+        if start_date is not None and local_date < start_date.isoformat():
+            continue
+        if end_date is not None and local_date > end_date.isoformat():
+            continue
         rows.append(
             {
                 "local_time": local_time,

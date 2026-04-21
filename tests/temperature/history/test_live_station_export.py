@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from pm_path_arb.temperature.history.jobs.backfill_last_100_days import HistoryBackfillJob
 from pm_path_arb.temperature.history.live_station_export import (
+    backfill_station_history_date_range,
     load_live_cycle_markets,
     recover_station_csvs_from_checkpoints,
     run_live_station_history_export,
@@ -257,3 +258,63 @@ def test_recover_station_csvs_from_checkpoints_rebuilds_csvs(tmp_path, monkeypat
         rows = list(csv.DictReader(handle))
     assert rows
     assert any(row["hourly_forecast_temp_c"] == "18.0" for row in rows)
+
+
+def test_backfill_station_history_date_range_merges_existing_checkpoints(tmp_path, monkeypatch) -> None:
+    runtime_state = tmp_path / "live_maintenance_state.json"
+    runtime_state.write_text(
+        json.dumps(
+            {
+                "cycle_inputs": [
+                    {
+                        "event": {
+                            "city_key": "Chicago",
+                            "display_name": "Chicago",
+                            "timezone": "America/Chicago",
+                            "target_date": "2026-04-21",
+                            "resolution_source": {
+                                "source_name": "wunderground.com",
+                                "station_id": "KORD",
+                                "station_name": "Chicago Airport",
+                                "url": "https://example.test/history/KORD",
+                            },
+                        },
+                        "city_profile": {
+                            "display_name": "Chicago",
+                            "latitude": 41.88,
+                            "longitude": -87.63,
+                            "country": "US",
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(HistoryBackfillJob, "_build_service", lambda self, cache_dir: _FakeService())
+
+    first = backfill_station_history_date_range(
+        output_dir=tmp_path / "data",
+        runtime_state_path=runtime_state,
+        start_date=datetime(2026, 4, 20).date(),
+        end_date=datetime(2026, 4, 21).date(),
+        dataset_dir_name="_history_dataset_range",
+    )
+    second = backfill_station_history_date_range(
+        output_dir=tmp_path / "data",
+        runtime_state_path=runtime_state,
+        start_date=datetime(2026, 4, 19).date(),
+        end_date=datetime(2026, 4, 21).date(),
+        dataset_dir_name="_history_dataset_range",
+    )
+
+    checkpoint_path = first["dataset_dir"] / ".checkpoints" / "observations" / "KORD.json"
+    checkpoint_rows = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    assert len(checkpoint_rows) == 3
+
+    with second["csv_paths"][0].open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+
+    assert rows[0]["local_time"].startswith("2026-04-19")
+    assert rows[-1]["local_time"].startswith("2026-04-21")

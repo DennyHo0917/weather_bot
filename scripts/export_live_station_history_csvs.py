@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+from datetime import date
 
 from pm_path_arb.temperature.history.live_station_export import (
+    backfill_station_history_date_range,
     recover_station_csvs_from_checkpoints,
     run_live_station_history_export,
 )
@@ -26,6 +28,13 @@ def main() -> None:
     parser.add_argument("--manual-overrides", help="Optional JSON/CSV station override file")
     parser.add_argument("--max-workers", type=int, default=2, help="Concurrent worker count")
     parser.add_argument("--source-model", action="append", dest="source_models", help="Open-Meteo source model")
+    parser.add_argument("--start-date", help="Explicit start date in YYYY-MM-DD")
+    parser.add_argument("--end-date", help="Explicit end date in YYYY-MM-DD")
+    parser.add_argument(
+        "--include-noaa-asos-5min",
+        action="store_true",
+        help="Include NOAA ASOS 5-minute observations for US stations",
+    )
     parser.add_argument(
         "--recover-only",
         action="store_true",
@@ -40,6 +49,23 @@ def main() -> None:
         )
         print(f"dataset_dir: {args.output_dir}/_history_dataset")
         for csv_path in csv_paths:
+            print(f"csv: {csv_path}")
+        return
+
+    if args.start_date and args.end_date:
+        outputs = backfill_station_history_date_range(
+            output_dir=args.output_dir,
+            start_date=date.fromisoformat(args.start_date),
+            end_date=date.fromisoformat(args.end_date),
+            runtime_state_path=args.runtime_state,
+            manual_overrides_path=args.manual_overrides,
+            max_workers=args.max_workers,
+            source_models=tuple(args.source_models or ["best_match"]),
+            include_noaa_asos_5min=args.include_noaa_asos_5min,
+        )
+        print(f"markets: {outputs['markets']}")
+        print(f"dataset_dir: {outputs['dataset_dir']}")
+        for csv_path in outputs["csv_paths"]:
             print(f"csv: {csv_path}")
         return
 

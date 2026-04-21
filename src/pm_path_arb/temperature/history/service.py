@@ -27,6 +27,7 @@ class TemperatureHistoryBackfillService:
         noaa_asos_5min_provider: NoaaAsosFiveMinuteProvider,
         openmeteo_provider: OpenMeteoHistoricalForecastProvider,
         iem_taf_provider: IemTafProvider,
+        enable_noaa_asos_5min: bool = True,
     ) -> None:
         self._iem_metar_provider = iem_metar_provider
         self._ogimet_metar_provider = ogimet_metar_provider
@@ -34,13 +35,14 @@ class TemperatureHistoryBackfillService:
         self._noaa_asos_5min_provider = noaa_asos_5min_provider
         self._openmeteo_provider = openmeteo_provider
         self._iem_taf_provider = iem_taf_provider
+        self._enable_noaa_asos_5min = enable_noaa_asos_5min
 
     def fetch_observations(self, request: ObservationFetchRequest) -> list[ObservationRawRecord]:
         records = self._iem_metar_provider.fetch(request)
         if not records:
             records.extend(self._ogimet_metar_provider.fetch(request))
 
-        if request.station.icao and request.station.icao.startswith("K"):
+        if self._enable_noaa_asos_5min and request.station.icao and request.station.icao.startswith("K"):
             records.extend(self._noaa_asos_5min_provider.fetch(request))
 
         records.extend(self._noaa_isd_provider.fetch(request))
