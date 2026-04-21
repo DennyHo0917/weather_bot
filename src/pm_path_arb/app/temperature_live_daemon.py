@@ -70,6 +70,7 @@ _BREAKOUT_NOAA_HARVEST_BUDGET_SECONDS = 1.5
 _BREAKOUT_NOAA_FETCH_TIMEOUT_SECONDS = 4.0
 _BREAKOUT_NOAA_SOURCE_NAME = "weather.gov"
 _BREAKOUT_NOAA_SOURCE_URL = "https://aviationweather.gov/api/data/dataserver"
+_BREAKOUT_TELEMETRY_SLOW_MS = 2000.0
 
 
 def _resume_requested() -> bool:
@@ -371,6 +372,31 @@ def _format_second_stats(samples: list[float]) -> str:
     p50 = sorted_samples[(sample_count - 1) // 2]
     p90 = sorted_samples[min(sample_count - 1, int((sample_count - 1) * 0.9))]
     return f"n={sample_count} p50={p50:.1f}s p90={p90:.1f}s max={sorted_samples[-1]:.1f}s"
+
+
+def _should_log_breakout_prepare_telemetry(
+    *,
+    total_elapsed_ms: float,
+    signal_type_count: int = 0,
+    cycle_input_count: int = 0,
+    noaa_timeout_count: int = 0,
+    deferred_retry_count: int = 0,
+) -> bool:
+    return (
+        signal_type_count > 0
+        or cycle_input_count > 0
+        or noaa_timeout_count > 0
+        or deferred_retry_count > 0
+        or total_elapsed_ms >= _BREAKOUT_TELEMETRY_SLOW_MS
+    )
+
+
+def _should_log_breakout_execute_telemetry(
+    *,
+    submitted_output_count: int,
+    total_elapsed_ms: float,
+) -> bool:
+    return submitted_output_count > 0 or total_elapsed_ms >= _BREAKOUT_TELEMETRY_SLOW_MS
 
 
 class TemperatureLiveDaemonReport(BaseModel):
@@ -2017,12 +2043,15 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     build_result = _BreakoutCycleBuildResult(cycle_input=None, elapsed_ms=0.0)
                 completed_by_event_id[market_event_id] = (watch_input, build_result)
         if not completed_by_event_id:
-            if logger is not None:
+            total_elapsed_ms = (time.perf_counter() - prepare_started) * 1000.0
+            if logger is not None and _should_log_breakout_prepare_telemetry(
+                total_elapsed_ms=total_elapsed_ms
+            ):
                 logger.info(
                     "breakout 埋点：prepare watch=%s build_done=0 build_wait_ms=%.1f total_ms=%.1f",
                     len(watch_inputs),
                     build_wait_elapsed_ms,
-                    (time.perf_counter() - prepare_started) * 1000.0,
+                    total_elapsed_ms,
                 )
             return None
 
@@ -2038,7 +2067,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 continue
             completed_items.append((completed_watch_input, build_result.cycle_input))
         if not completed_items:
-            if logger is not None:
+            total_elapsed_ms = (time.perf_counter() - prepare_started) * 1000.0
+            if logger is not None and _should_log_breakout_prepare_telemetry(
+                total_elapsed_ms=total_elapsed_ms
+            ):
                 logger.info(
                     "breakout 埋点：prepare watch=%s build_done=%s build_success=0 "
                     "build_wait_ms=%.1f build_ms[%s] total_ms=%.1f",
@@ -2046,7 +2078,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     len(completed_by_event_id),
                     build_wait_elapsed_ms,
                     _format_ms_stats(build_elapsed_ms_samples),
-                    (time.perf_counter() - prepare_started) * 1000.0,
+                    total_elapsed_ms,
                 )
             return None
 
@@ -2241,7 +2273,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
             )
 
         prepare_elapsed_ms = (time.perf_counter() - prepare_started) * 1000.0
-        if logger is not None:
+        if logger is not None and _should_log_breakout_prepare_telemetry(
+            total_elapsed_ms=prepare_elapsed_ms,
+            signal_type_count=total_signal_type_count,
+            cycle_input_count=len(breakout_cycle_inputs),
+            noaa_timeout_count=noaa_timeout_count,
+            deferred_retry_count=deferred_retry_count,
+        ):
             logger.info(
                 "breakout 埋点：prepare watch=%s build_done=%s build_success=%s "
                 "build_wait_ms=%.1f build_ms[%s] noaa_req=%s noaa_new=%s noaa_reuse=%s "
@@ -2384,11 +2422,6 @@ class EnvDrivenTemperatureLiveCycleRunner:
         with self._execution_lock:
             with self._state_lock:
                 if self._global_scan_inflight:
-                    if logger is not None:
-                        logger.info(
-                            "breakout 埋点：execute skipped reason=global_scan_inflight total_ms=%.1f",
-                            (time.perf_counter() - execute_started) * 1000.0,
-                        )
                     return None
             filter_started = time.perf_counter()
             breakout_cycle_inputs, breakout_signal_times = self._filter_fresh_breakout_cycle_inputs(
@@ -2398,13 +2431,6 @@ class EnvDrivenTemperatureLiveCycleRunner:
             filter_elapsed_ms = (time.perf_counter() - filter_started) * 1000.0
             if not breakout_cycle_inputs:
                 self._mark_breakout_poll_complete(started_at=started_at)
-                if logger is not None:
-                    logger.info(
-                        "breakout 埋点：execute skipped reason=no_fresh_inputs "
-                        "filter_ms=%.1f total_ms=%.1f",
-                        filter_elapsed_ms,
-                        (time.perf_counter() - execute_started) * 1000.0,
-                    )
                 return None
             overlay_started = time.perf_counter()
             breakout_cycle_inputs = self._overlay_live_breakout_orderbooks(
@@ -2473,7 +2499,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 self._last_breakout_poll_at = started_at
             self._persist_same_day_no_anchor_states()
             self._persist_maintenance_state()
-            if logger is not None:
+            total_elapsed_ms = (time.perf_counter() - execute_started) * 1000.0
+            if logger is not None and _should_log_breakout_execute_telemetry(
+                submitted_output_count=len(successful_outputs),
+                total_elapsed_ms=total_elapsed_ms,
+            ):
                 intent_result_count = sum(
                     len(getattr(getattr(output, "execution_result", None), "intent_results", []) or [])
                     for output in downstream_outputs
@@ -2489,7 +2519,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     filter_elapsed_ms,
                     overlay_elapsed_ms,
                     session_run_elapsed_ms,
-                    (time.perf_counter() - execute_started) * 1000.0,
+                    total_elapsed_ms,
                 )
             return session_result
 

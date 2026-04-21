@@ -40,6 +40,7 @@ _MAX_SUBMISSION_FAILURE_REASON_CHARS = 400
 _MARKETABLE_BUY_MIN_NOTIONAL_USD = Decimal("1")
 _USDC_SCALE = Decimal("1000000")
 _SIZE_QUANT = Decimal("0.000001")
+_EXECUTION_BATCH_TELEMETRY_SLOW_MS = 250.0
 
 
 def _extract_order_id(payload: Any) -> str | None:
@@ -107,6 +108,12 @@ def _format_ms_stats(samples: list[float]) -> str:
     p50 = sorted_samples[(sample_count - 1) // 2]
     p90 = sorted_samples[min(sample_count - 1, int((sample_count - 1) * 0.9))]
     return f"n={sample_count} p50={p50:.1f} p90={p90:.1f} max={sorted_samples[-1]:.1f}"
+
+
+def _should_log_execution_batch(*, intents: list[ExecutionIntent], elapsed_ms: float) -> bool:
+    return elapsed_ms >= _EXECUTION_BATCH_TELEMETRY_SLOW_MS or any(
+        intent.action is not ExecutionIntentAction.HOLD for intent in intents
+    )
 
 
 def _enum_value(value: Any) -> str:
@@ -246,26 +253,17 @@ class TemperatureLiveExecutionExecutor:
             intent_elapsed_ms = (time.perf_counter() - intent_started) * 1000.0
             intent_elapsed_ms_samples.append(intent_elapsed_ms)
             results.append(intent_result)
-            if self._logger is not None:
-                order_status = (
-                    None
-                    if intent_result.order is None
-                    else _enum_value(intent_result.order.status)
-                )
-                self._logger.info(
-                    "execution 埋点：intent token=%s action=%s reason=%s elapsed_ms=%.1f status=%s",
-                    intent.token_id,
-                    _enum_value(intent.action),
-                    intent.reason,
-                    intent_elapsed_ms,
-                    order_status or "none",
-                )
 
-        if self._logger is not None:
+        batch_elapsed_ms = (time.perf_counter() - batch_started) * 1000.0
+        if self._logger is not None and _should_log_execution_batch(
+            intents=intents,
+            elapsed_ms=batch_elapsed_ms,
+        ):
             self._logger.info(
-                "execution 埋点：batch intents=%s elapsed_ms=%.1f intent_ms[%s]",
+                "execution 埋点：batch intents=%s actionable=%s elapsed_ms=%.1f intent_ms[%s]",
                 len(intents),
-                (time.perf_counter() - batch_started) * 1000.0,
+                sum(1 for intent in intents if intent.action is not ExecutionIntentAction.HOLD),
+                batch_elapsed_ms,
                 _format_ms_stats(intent_elapsed_ms_samples),
             )
 

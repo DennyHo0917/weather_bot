@@ -23,6 +23,8 @@ from pm_path_arb.temperature.models.forecasts import (
 from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, ProviderStatus
 
 _OFFICIAL_WARNING_THROTTLE_SECONDS = 300
+_OFFICIAL_TELEMETRY_SLOW_FETCH_MS = 1000.0
+_OFFICIAL_OBSERVATION_TELEMETRY_STALE_DATA_AGE_SECONDS = 1800.0
 
 
 def _format_official_reason(reason: str | None) -> str:
@@ -100,6 +102,26 @@ def _observation_data_age_seconds(*, built_at: datetime, official_observation) -
     if latest_observed_at is None:
         return None
     return max(0.0, (built_at - latest_observed_at).total_seconds())
+
+
+def _should_log_official_observation_telemetry(
+    *,
+    status: str | None,
+    fetch_elapsed_ms: float,
+    data_age_seconds: float | None,
+) -> bool:
+    return (
+        status == "failed"
+        or fetch_elapsed_ms >= _OFFICIAL_TELEMETRY_SLOW_FETCH_MS
+        or (
+            data_age_seconds is not None
+            and data_age_seconds >= _OFFICIAL_OBSERVATION_TELEMETRY_STALE_DATA_AGE_SECONDS
+        )
+    )
+
+
+def _should_log_official_forecast_telemetry(*, status: str | None, fetch_elapsed_ms: float) -> bool:
+    return status == "failed" or fetch_elapsed_ms >= _OFFICIAL_TELEMETRY_SLOW_FETCH_MS
 
 
 class TemperatureForecastPipelineService:
@@ -304,7 +326,15 @@ class TemperatureForecastPipelineService:
             official_observation=official_observation,
         )
         breakout_mode = str(request.metadata.get("breakout_observation_mode") or "").strip()
-        if self._logger is not None and (official_observation_only or breakout_mode):
+        if (
+            self._logger is not None
+            and (official_observation_only or breakout_mode)
+            and _should_log_official_observation_telemetry(
+                status=observation_status,
+                fetch_elapsed_ms=observation_fetch_elapsed_ms,
+                data_age_seconds=observation_age_seconds,
+            )
+        ):
             self._logger.info(
                 "forecast 埋点：official city=%s date=%s mode=%s status=%s fetch_ms=%.1f "
                 "data_age_s=%s source=%s reason=%s",
@@ -358,7 +388,14 @@ class TemperatureForecastPipelineService:
             official_forecast_fetch_elapsed_ms = (
                 time.perf_counter() - official_forecast_fetch_started
             ) * 1000.0
-            if self._logger is not None and breakout_mode:
+            if (
+                self._logger is not None
+                and breakout_mode
+                and _should_log_official_forecast_telemetry(
+                    status=None if official_forecast is None else official_forecast.status,
+                    fetch_elapsed_ms=official_forecast_fetch_elapsed_ms,
+                )
+            ):
                 self._logger.info(
                     "forecast 埋点：official_forecast city=%s date=%s mode=%s status=%s fetch_ms=%.1f",
                     request.city_key,
