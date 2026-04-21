@@ -14,19 +14,19 @@ _URL = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
 
 
 def _fahrenheit_to_celsius(value: str | None) -> float | None:
-    if value in {None, "", "M"}:
+    if value in {None, "", "M", "null"}:
         return None
     return round((float(value) - 32.0) * (5.0 / 9.0), 3)
 
 
 def _knots_to_mps(value: str | None) -> float | None:
-    if value in {None, "", "M"}:
+    if value in {None, "", "M", "null"}:
         return None
     return round(float(value) * 0.514444, 3)
 
 
 def _int_or_none(value: str | None) -> int | None:
-    if value in {None, "", "M"}:
+    if value in {None, "", "M", "null"}:
         return None
     return int(float(value))
 
