@@ -140,6 +140,7 @@ class LocalOrderBookCache:
                 "market": str(snapshot.orderbook.market_id),
                 "asset_id": token_id,
                 "timestamp": str(int(timestamp.timestamp() * 1000)),
+                "local_timestamp": snapshot.orderbook.ts_local.isoformat(),
                 "min_order_size": str(snapshot.min_order_size),
                 "tick_size": str(snapshot.tick_size),
                 "neg_risk": snapshot.neg_risk,

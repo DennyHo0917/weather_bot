@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from pm_path_arb.marketdata.orderbooks import LocalOrderBookCache
 
 
@@ -63,3 +65,29 @@ def test_local_orderbook_cache_prefetch_fallback_only_for_failed_batch() -> None
     assert set(client.orderbook_calls) == set(failed_batch)
     for batch in succeeded_batches:
         assert set(batch).isdisjoint(client.orderbook_calls)
+
+
+def test_local_orderbook_cache_export_payloads_include_local_timestamp() -> None:
+    client = _RecordingPublicClient()
+    cache = LocalOrderBookCache(client)
+    cache.prefetch(["token-1"], refresh=True)
+    snapshot = cache.get("token-1")
+    snapshot.orderbook = snapshot.orderbook.model_copy(
+        update={"ts_local": datetime(2026, 4, 21, 1, 2, 3, tzinfo=UTC)}
+    )
+
+    payloads = cache.export_payloads(["token-1"])
+
+    assert payloads == [
+        {
+            "market": "market-token-1",
+            "asset_id": "token-1",
+            "timestamp": "1710000000000",
+            "local_timestamp": "2026-04-21T01:02:03+00:00",
+            "min_order_size": "1",
+            "tick_size": "0.01",
+            "neg_risk": False,
+            "bids": [{"price": "0.45", "size": "10"}],
+            "asks": [{"price": "0.55", "size": "10"}],
+        }
+    ]

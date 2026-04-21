@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from pm_path_arb.marketdata.breakout_orderbooks import BreakoutTopBookCache
@@ -84,3 +85,32 @@ def test_breakout_top_book_cache_promotes_better_price_change_into_top_two() -> 
 
     assert [level.price for level in snapshot.bid_levels] == [Decimal("0.46"), Decimal("0.45")]
     assert snapshot.needs_resync is False
+
+
+def test_breakout_top_book_cache_preserves_exported_local_timestamp_staleness() -> None:
+    cache = BreakoutTopBookCache()
+    payload = _payload("token-stale")
+    payload["local_timestamp"] = (datetime.now(UTC) - timedelta(seconds=30)).isoformat()
+
+    cache.seed_payloads([payload])
+
+    assert cache.is_stale("token-stale", 1500) is True
+
+
+def test_breakout_top_book_cache_does_not_overwrite_newer_seed_with_older_payload() -> None:
+    cache = BreakoutTopBookCache()
+    newer_payload = _payload("token-1")
+    newer_payload["local_timestamp"] = datetime(2026, 4, 21, 9, 0, tzinfo=UTC).isoformat()
+    older_payload = _payload("token-1")
+    older_payload["local_timestamp"] = datetime(2026, 4, 21, 8, 59, tzinfo=UTC).isoformat()
+    older_payload["bids"] = [{"price": "0.44", "size": "8"}]
+    older_payload["asks"] = [{"price": "0.56", "size": "7"}]
+
+    cache.seed_payloads([newer_payload])
+    cache.seed_payloads([older_payload])
+
+    snapshot = cache.get("token-1")
+
+    assert snapshot.best_bid == Decimal("0.45")
+    assert snapshot.best_ask == Decimal("0.55")
+    assert snapshot.ts_local == datetime(2026, 4, 21, 9, 0, tzinfo=UTC)

@@ -7,7 +7,7 @@ from typing import Any
 
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.domain.value_objects.price_level import PriceLevel
-from pm_path_arb.infra.polymarket.parsing import parse_decimal
+from pm_path_arb.infra.polymarket.parsing import parse_datetime, parse_decimal
 from pm_path_arb.infra.polymarket.ws_messages import parse_timestamp
 
 _TOP_LEVEL_COUNT = 2
@@ -52,7 +52,14 @@ class BreakoutTopBookCache:
             token_id = str(payload.get("asset_id") or "")
             if not token_id:
                 continue
-            self._books[token_id] = self._snapshot_from_payload(token_id, payload)
+            snapshot = self._snapshot_from_payload(token_id, payload)
+            existing_snapshot = self._books.get(token_id)
+            if (
+                existing_snapshot is not None
+                and snapshot.ts_local < existing_snapshot.ts_local
+            ):
+                continue
+            self._books[token_id] = snapshot
 
     def apply_message(self, message: dict[str, Any]) -> None:
         event_type = self._infer_event_type(message)
@@ -162,13 +169,14 @@ class BreakoutTopBookCache:
     def _snapshot_from_payload(cls, token_id: str, payload: dict[str, Any]) -> BreakoutTopBook:
         bid_levels = cls._normalize_payload_levels(payload.get("bids", []), is_bid=True)
         ask_levels = cls._normalize_payload_levels(payload.get("asks", []), is_bid=False)
+        local_timestamp = parse_datetime(payload.get("local_timestamp")) or utc_now()
         return BreakoutTopBook(
             token_id=token_id,
             bid_levels=bid_levels,
             ask_levels=ask_levels,
             best_bid=bid_levels[0].price if bid_levels else None,
             best_ask=ask_levels[0].price if ask_levels else None,
-            ts_local=utc_now(),
+            ts_local=local_timestamp,
             ts_exchange=parse_timestamp(payload),
             needs_resync=False,
         )
