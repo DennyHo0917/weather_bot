@@ -704,7 +704,7 @@ class _ConcurrentBreakoutForecastCycleBuilder(_FakeBreakoutForecastCycleBuilder)
             if self._active_calls >= 2:
                 self.concurrent_hits += 1
         try:
-            time.sleep(0.05)
+            time.sleep(0.02)
             return super().build_cycle_input(**kwargs)
         finally:
             with self._lock:
@@ -730,24 +730,46 @@ class _PartiallyBlockingBreakoutForecastCycleBuilder(_FakeBreakoutForecastCycleB
 
 
 class _FakeOrderBookCache:
-    def __init__(self, books_by_token_id: dict[str, tuple[Decimal | None, Decimal | None]]) -> None:
+    def __init__(
+        self,
+        books_by_token_id: dict[str, tuple[Decimal | None, Decimal | None]],
+        *,
+        stale_tokens: set[str] | None = None,
+        prefetch_error: Exception | None = None,
+    ) -> None:
         self.prefetch_calls: list[dict[str, object]] = []
         self.get_calls: list[str] = []
+        self.stale_checks: list[dict[str, object]] = []
         self._books_by_token_id = books_by_token_id
+        self._stale_tokens = stale_tokens or set()
+        self._prefetch_error = prefetch_error
 
-    def prefetch(self, token_ids, *, refresh: bool = False) -> None:
+    def prefetch(
+        self,
+        token_ids,
+        *,
+        refresh: bool = False,
+        allow_individual_fallback: bool = True,
+    ) -> None:
         self.prefetch_calls.append(
             {
                 "token_ids": list(token_ids),
                 "refresh": refresh,
+                "allow_individual_fallback": allow_individual_fallback,
             }
         )
+        if self._prefetch_error is not None:
+            raise self._prefetch_error
 
     def get(self, token_id: str, *, refresh: bool = False):
         del refresh
         self.get_calls.append(token_id)
         best_bid, best_ask = self._books_by_token_id[token_id]
         return SimpleNamespace(best_bid=best_bid, best_ask=best_ask)
+
+    def is_stale(self, token_id: str, max_age_ms: int) -> bool:
+        self.stale_checks.append({"token_id": token_id, "max_age_ms": max_age_ms})
+        return token_id in self._stale_tokens
 
 
 class _FailingMaintenanceForecastCycleBuilder:
@@ -3214,6 +3236,7 @@ def test_env_driven_temperature_live_cycle_runner_limits_breakout_orderbook_refr
         {
             "token_ids": ["token-20-no", "token-21-no"],
             "refresh": True,
+            "allow_individual_fallback": False,
         }
     ]
     assert orderbook_cache.get_calls == ["token-20-no", "token-21-no"]
@@ -3252,6 +3275,84 @@ def test_env_driven_temperature_live_cycle_runner_collect_breakout_signals_ignor
     assert signals == {"new_high": signal_at}
 
 
+def test_env_driven_temperature_live_cycle_runner_uses_only_fresh_breakout_cached_orderbooks_when_batch_refresh_fails() -> None:
+    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
+    event = _multi_bucket_breakout_event(now, "london:evt-breakout-books-fresh-cache")
+    city_profile = _city_profile()
+    new_high_at = datetime(2026, 4, 4, 14, 0, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-books-fresh-cache",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("21"),
+        latest_observed_bucket_c=21,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=new_high_at,
+    )
+    session_service = _FakeMaintenanceSessionService()
+    orderbook_cache = _FakeOrderBookCache(
+        {
+            "token-20-no": (Decimal("0.97"), Decimal("0.98")),
+            "token-21-no": (Decimal("0.95"), Decimal("0.96")),
+        },
+        stale_tokens={"token-21-no"},
+        prefetch_error=RuntimeError("books_endpoint_timeout"),
+    )
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_orderbook_cache = orderbook_cache
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=city_profile)]
+
+    runner._run_breakout_cycle(cycle_number=4, started_at=now)
+
+    assert orderbook_cache.prefetch_calls == [
+        {
+            "token_ids": ["token-20-no", "token-21-no"],
+            "refresh": True,
+            "allow_individual_fallback": False,
+        }
+    ]
+    assert orderbook_cache.stale_checks == [
+        {"token_id": "token-20-no", "max_age_ms": 1500},
+        {"token_id": "token-21-no", "max_age_ms": 1500},
+    ]
+    assert orderbook_cache.get_calls == ["token-20-no"]
+    cycle_event = session_service.calls[0]["cycle_inputs"][0].event
+    buckets_by_no_token_id = {
+        bucket.no_token_id: bucket
+        for bucket in cycle_event.buckets
+        if bucket.no_token_id is not None
+    }
+    assert buckets_by_no_token_id["token-20-no"].no_best_ask == Decimal("0.98")
+    assert buckets_by_no_token_id["token-21-no"].no_best_bid is None
+    assert buckets_by_no_token_id["token-21-no"].no_best_ask is None
+
+
 def test_env_driven_temperature_live_cycle_runner_collect_breakout_signals_respects_breakout_toggle() -> None:
     signal_at = datetime(2026, 4, 4, 15, 2, 0, tzinfo=UTC)
     observation = OfficialObservationSnapshot(
@@ -3274,6 +3375,95 @@ def test_env_driven_temperature_live_cycle_runner_collect_breakout_signals_respe
     )
 
     assert signals == {}
+
+
+def test_env_driven_temperature_live_cycle_runner_prefers_fresher_breakout_signal_source() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-fresher-signal-source")
+    event = event.model_copy(
+        update={
+            "resolution_source": event.resolution_source.model_copy(
+                update={
+                    "source_name": "wunderground.com",
+                    "station_id": "EGLL",
+                }
+            )
+        }
+    )
+    city_profile = _city_profile()
+    wu_signal_at = datetime(2026, 4, 4, 15, 4, 0, tzinfo=UTC)
+    wu_observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-fresher-source-wu",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        latest_observed_at=now - timedelta(minutes=1),
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=wu_signal_at,
+    )
+    noaa_signal_at = datetime(2026, 4, 4, 15, 3, 0, tzinfo=UTC)
+    noaa_observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-fresher-source-noaa",
+        source_name="weather.gov",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        latest_observed_at=now - timedelta(minutes=4),
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=noaa_signal_at,
+    )
+    noaa_observation_service = _FakeBreakoutNoaaObservationService(
+        observation_by_station_id={"EGLL": noaa_observation}
+    )
+    forecast_service = _FakeBreakoutNoaaForecastService(
+        observation_service=noaa_observation_service
+    )
+    session_service = _FakeBreakoutExecutionSessionService(submit_entry=True)
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: wu_observation}
+        ),
+        forecast_service=forecast_service,
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=event, city_profile=city_profile)
+    ]
+
+    runner._run_breakout_cycle(cycle_number=2, started_at=now)
+
+    assert len(session_service.calls) == 1
+    submitted_cycle_input = session_service.calls[0]["cycle_inputs"][0]
+    assert submitted_cycle_input.forecast_snapshot.official_observation is not None
+    assert submitted_cycle_input.forecast_snapshot.official_observation.source_name == "wunderground.com"
+    assert runner._breakout_processed_signal_times[f"{event.market_event_id}::new_high"] == wu_signal_at
 
 
 def test_env_driven_temperature_live_cycle_runner_uses_breakout_poll_interval_inside_maintenance() -> None:
@@ -4258,6 +4448,7 @@ def test_env_driven_temperature_live_cycle_runner_overlays_live_no_quotes_for_sp
         {
             "token_ids": ["token-1-no"],
             "refresh": True,
+            "allow_individual_fallback": True,
         }
     ]
     assert orderbook_cache.get_calls == ["token-1-no"]

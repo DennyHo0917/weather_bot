@@ -38,6 +38,7 @@ from pm_path_arb.common.errors import CycleStopRequestedError
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.domain.entities.settlement import SettlementReport
 from pm_path_arb.infra.notify import build_env_telegram_notifier
+from pm_path_arb.infra.polymarket.clob_public import ClobPublicClientAdapter
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.marketdata.orderbooks import LocalOrderBookCache
 from pm_path_arb.temperature.execution import PaperExecutionLedger
@@ -70,6 +71,8 @@ _BREAKOUT_NOAA_HARVEST_BUDGET_SECONDS = 1.5
 _BREAKOUT_NOAA_FETCH_TIMEOUT_SECONDS = 4.0
 _BREAKOUT_NOAA_SOURCE_NAME = "weather.gov"
 _BREAKOUT_NOAA_SOURCE_URL = "https://aviationweather.gov/api/data/dataserver"
+_BREAKOUT_ORDERBOOK_FETCH_TIMEOUT_SECONDS = 1.0
+_BREAKOUT_ORDERBOOK_MAX_AGE_MS = 1500
 _BREAKOUT_TELEMETRY_SLOW_MS = 2000.0
 
 
@@ -374,6 +377,18 @@ def _format_second_stats(samples: list[float]) -> str:
     return f"n={sample_count} p50={p50:.1f}s p90={p90:.1f}s max={sorted_samples[-1]:.1f}s"
 
 
+def _breakout_observation_sort_key(
+    *,
+    source_label: str,
+    data_age_seconds: float | None,
+) -> tuple[int, float, int]:
+    return (
+        1 if data_age_seconds is None else 0,
+        float("inf") if data_age_seconds is None else data_age_seconds,
+        0 if source_label == "noaa" else 1,
+    )
+
+
 def _should_log_breakout_prepare_telemetry(
     *,
     total_elapsed_ms: float,
@@ -534,6 +549,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             if getattr(self._stack, "public_client", None) is None
             else LocalOrderBookCache(self._stack.public_client)
         )
+        self._breakout_orderbook_cache = self._build_breakout_orderbook_cache()
         self._same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] = (
             self._load_same_day_no_anchor_states()
         )
@@ -1503,13 +1519,66 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return refreshed_steps
 
     def _get_cached_orderbook(self, token_id: str, *, refresh: bool = False):
-        getter = getattr(self._orderbook_cache, "get")
+        return self._get_cached_orderbook_from_cache(
+            self._orderbook_cache,
+            token_id,
+            refresh=refresh,
+        )
+
+    @staticmethod
+    def _get_cached_orderbook_from_cache(cache, token_id: str, *, refresh: bool = False):
+        if cache is None:
+            raise RuntimeError("orderbook cache is not configured")
+        getter = getattr(cache, "get")
         if refresh:
             try:
                 return getter(token_id, refresh=True)
             except TypeError:
                 return getter(token_id)
         return getter(token_id)
+
+    def _build_breakout_orderbook_cache(self) -> LocalOrderBookCache | None:
+        public_client = getattr(self._stack, "public_client", None)
+        runtime_config = getattr(self._context, "runtime_config", None)
+        polymarket_config = getattr(getattr(runtime_config, "app", None), "polymarket", None)
+        clob_host = getattr(polymarket_config, "clob_host", None)
+        if clob_host is None and isinstance(public_client, ClobPublicClientAdapter):
+            clob_host = getattr(public_client, "_host", None)
+        if clob_host:
+            try:
+                return LocalOrderBookCache(
+                    ClobPublicClientAdapter(
+                        str(clob_host),
+                        timeout_s=_BREAKOUT_ORDERBOOK_FETCH_TIMEOUT_SECONDS,
+                    )
+                )
+            except Exception:
+                pass
+        if public_client is None:
+            return None
+        return LocalOrderBookCache(public_client)
+
+    @staticmethod
+    def _prefetch_orderbooks(cache, token_ids: list[str], *, refresh: bool, allow_individual_fallback: bool) -> None:
+        prefetch = getattr(cache, "prefetch")
+        try:
+            prefetch(
+                token_ids,
+                refresh=refresh,
+                allow_individual_fallback=allow_individual_fallback,
+            )
+        except TypeError:
+            prefetch(token_ids, refresh=refresh)
+
+    @staticmethod
+    def _cached_orderbook_is_fresh(cache, token_id: str, *, max_age_ms: int) -> bool:
+        is_stale = getattr(cache, "is_stale", None)
+        if not callable(is_stale):
+            return True
+        try:
+            return not bool(is_stale(token_id, max_age_ms))
+        except Exception:
+            return False
 
     @staticmethod
     def _breakout_target_no_token_ids(
@@ -1531,7 +1600,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self,
         cycle_inputs: list[TemperaturePaperCycleInput],
     ) -> list[TemperaturePaperCycleInput]:
-        if self._orderbook_cache is None or not cycle_inputs:
+        cache = self._breakout_orderbook_cache or self._orderbook_cache
+        if cache is None or not cycle_inputs:
             return cycle_inputs
         target_tokens_by_event_id: dict[str, set[str]] = {}
         target_token_ids: list[str] = []
@@ -1543,9 +1613,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
             target_token_ids.extend(target_no_token_ids)
         with self._orderbook_lock:
             try:
-                self._orderbook_cache.prefetch(target_token_ids, refresh=True)
+                self._prefetch_orderbooks(
+                    cache,
+                    target_token_ids,
+                    refresh=True,
+                    allow_individual_fallback=False,
+                )
             except Exception:
-                return cycle_inputs
+                pass
             refreshed_inputs: list[TemperaturePaperCycleInput] = []
             for cycle_input in cycle_inputs:
                 target_no_tokens = target_tokens_by_event_id.get(cycle_input.event.market_event_id)
@@ -1562,9 +1637,17 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         "no_best_ask": None,
                     }
                     try:
-                        no_book = self._get_cached_orderbook(bucket.no_token_id)
-                        updates["no_best_bid"] = no_book.best_bid
-                        updates["no_best_ask"] = no_book.best_ask
+                        if self._cached_orderbook_is_fresh(
+                            cache,
+                            bucket.no_token_id,
+                            max_age_ms=_BREAKOUT_ORDERBOOK_MAX_AGE_MS,
+                        ):
+                            no_book = self._get_cached_orderbook_from_cache(
+                                cache,
+                                bucket.no_token_id,
+                            )
+                            updates["no_best_bid"] = no_book.best_bid
+                            updates["no_best_ask"] = no_book.best_ask
                     except Exception:
                         pass
                     refreshed_buckets.append(
@@ -2192,30 +2275,94 @@ class EnvDrivenTemperatureLiveCycleRunner:
             active_cycle_input = cycle_input
             active_observation = observation
             active_signals = wu_signals
-            if noaa_signals and noaa_observation is not None:
-                selected_noaa_count += 1
-                active_observation = noaa_observation
-                active_signals = noaa_signals
-                active_cycle_input = self._with_breakout_observation(
+            noaa_cycle_input = (
+                None
+                if noaa_observation is None
+                else self._with_breakout_observation(
                     cycle_input=cycle_input,
                     observation=noaa_observation,
                     trading_guard=noaa_trading_guard or (True, None, None),
                 )
-            elif wu_signals:
-                selected_wu_count += 1
-            elif self._breakout_observation_success(observation):
-                fallback_wu_only_count += 1
-                active_signals = {}
-            elif self._breakout_observation_success(noaa_observation) and noaa_observation is not None:
-                fallback_noaa_only_count += 1
-                active_observation = noaa_observation
-                active_signals = {}
-                active_cycle_input = self._with_breakout_observation(
-                    cycle_input=cycle_input,
-                    observation=noaa_observation,
-                    trading_guard=noaa_trading_guard or (True, None, None),
+            )
+            signal_candidates: list[
+                tuple[str, OfficialObservationSnapshot, dict[str, datetime], TemperaturePaperCycleInput, float | None]
+            ] = []
+            if wu_signals and observation is not None:
+                signal_candidates.append(
+                    ("wu", observation, wu_signals, cycle_input, wu_age_seconds)
                 )
+            if noaa_signals and noaa_observation is not None and noaa_cycle_input is not None:
+                signal_candidates.append(
+                    (
+                        "noaa",
+                        noaa_observation,
+                        noaa_signals,
+                        noaa_cycle_input,
+                        noaa_result.data_age_seconds,
+                    )
+                )
+            if signal_candidates:
+                (
+                    selected_source_label,
+                    active_observation,
+                    active_signals,
+                    active_cycle_input,
+                    _selected_age_seconds,
+                ) = min(
+                    signal_candidates,
+                    key=lambda candidate: _breakout_observation_sort_key(
+                        source_label=candidate[0],
+                        data_age_seconds=candidate[4],
+                    ),
+                )
+                if selected_source_label == "noaa":
+                    selected_noaa_count += 1
+                else:
+                    selected_wu_count += 1
             else:
+                fallback_candidates: list[
+                    tuple[str, OfficialObservationSnapshot, TemperaturePaperCycleInput, float | None]
+                ] = []
+                if self._breakout_observation_success(observation):
+                    fallback_candidates.append(("wu", observation, cycle_input, wu_age_seconds))
+                if (
+                    self._breakout_observation_success(noaa_observation)
+                    and noaa_observation is not None
+                    and noaa_cycle_input is not None
+                ):
+                    fallback_candidates.append(
+                        (
+                            "noaa",
+                            noaa_observation,
+                            noaa_cycle_input,
+                            noaa_result.data_age_seconds,
+                        )
+                    )
+                if not fallback_candidates:
+                    deferred_retry_count += 1
+                    with self._state_lock:
+                        self._breakout_observation_retry_after[completed_watch_input.event.market_event_id] = (
+                            started_at + timedelta(seconds=_BREAKOUT_OBSERVATION_FAILURE_RETRY_SECONDS)
+                        )
+                    continue
+                (
+                    fallback_source_label,
+                    active_observation,
+                    active_cycle_input,
+                    _fallback_age_seconds,
+                ) = min(
+                    fallback_candidates,
+                    key=lambda candidate: _breakout_observation_sort_key(
+                        source_label=candidate[0],
+                        data_age_seconds=candidate[3],
+                    ),
+                )
+                active_signals = {}
+                if fallback_source_label == "noaa":
+                    fallback_noaa_only_count += 1
+                else:
+                    fallback_wu_only_count += 1
+            if active_observation is None:
                 deferred_retry_count += 1
                 with self._state_lock:
                     self._breakout_observation_retry_after[completed_watch_input.event.market_event_id] = (

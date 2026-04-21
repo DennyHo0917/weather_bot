@@ -41,7 +41,13 @@ class LocalOrderBookCache:
             self._books[token_id] = self._snapshot_from_payload(token_id, payload)
         return self._books[token_id]
 
-    def prefetch(self, token_ids: list[str], *, refresh: bool = False) -> None:
+    def prefetch(
+        self,
+        token_ids: list[str],
+        *,
+        refresh: bool = False,
+        allow_individual_fallback: bool = True,
+    ) -> None:
         targets = sorted({token_id for token_id in token_ids if refresh or token_id not in self._books})
         if not targets:
             return
@@ -50,6 +56,8 @@ class LocalOrderBookCache:
             try:
                 payloads = self._client.get_orderbooks(batch)
             except Exception:
+                if not allow_individual_fallback:
+                    continue
                 for token_id in batch:
                     try:
                         self.get(token_id, refresh=True)
