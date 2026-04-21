@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 from decimal import Decimal
 
 from pydantic import Field
@@ -226,6 +226,7 @@ class TemperaturePaperScheduler:
         risk: TemperatureRiskConfig,
         forecast: TemperatureForecastConfig,
         now: datetime,
+        same_day_buy_no_start_local_time: time = time(hour=3),
         ledger: PaperExecutionLedger | None = None,
     ) -> TemperaturePaperBatchResult:
         working_ledger = ledger.model_copy(deep=True) if ledger is not None else PaperExecutionLedger()
@@ -263,6 +264,7 @@ class TemperaturePaperScheduler:
                 risk=risk,
                 forecast=forecast,
                 now=now,
+                same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
                 fee_rate_bps=cycle_input.fee_rate_bps,
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
                 breakout_only=cycle_input.breakout_only,

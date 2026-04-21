@@ -232,11 +232,12 @@ def _same_day_buy_no_forecast_window_open(
     *,
     event: TemperatureMarketEvent,
     now: datetime,
+    default_start_local_time: time,
 ) -> bool:
     local_now = now.astimezone(ZoneInfo(event.timezone))
     start_local_time = _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY.get(
         str(event.city_key or "").strip().casefold(),
-        _DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME,
+        default_start_local_time,
     )
     return (local_now.hour, local_now.minute) >= (
         start_local_time.hour,
@@ -381,11 +382,16 @@ def _evaluate_same_day_no_anchor(
     prior_state: TemperatureSameDayNoAnchorState | None,
     execution: TemperatureExecutionConfig,
     now: datetime,
+    same_day_buy_no_start_local_time: time,
 ) -> _SameDayNoAnchorEvaluation:
     if (
         not execution.buy_no
         or not _is_same_local_day(event=event, now=now)
-        or not _same_day_buy_no_forecast_window_open(event=event, now=now)
+        or not _same_day_buy_no_forecast_window_open(
+            event=event,
+            now=now,
+            default_start_local_time=same_day_buy_no_start_local_time,
+        )
     ):
         return _SameDayNoAnchorEvaluation(state=prior_state)
 
@@ -720,12 +726,17 @@ def _build_same_day_no_band_candidates(
     persisted_predicted_buckets: tuple[int, ...],
     execution: TemperatureExecutionConfig,
     now: datetime,
+    same_day_buy_no_start_local_time: time,
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
         return [], [], []
     if not _is_same_local_day(event=event, now=now):
         return [], [], []
-    if not _same_day_buy_no_forecast_window_open(event=event, now=now):
+    if not _same_day_buy_no_forecast_window_open(
+        event=event,
+        now=now,
+        default_start_local_time=same_day_buy_no_start_local_time,
+    ):
         return [], [], []
     return _build_predicted_no_band_candidates(
         event=event,
@@ -860,6 +871,7 @@ class TemperatureEntryCycleService:
         risk: TemperatureRiskConfig,
         forecast: TemperatureForecastConfig,
         now: datetime,
+        same_day_buy_no_start_local_time: time = _DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME,
         fee_rate_bps: Decimal = Decimal("0"),
         remaining_t1_cycles: int | None = None,
         breakout_only: bool = False,
@@ -915,6 +927,7 @@ class TemperatureEntryCycleService:
             prior_state=same_day_no_anchor_state,
             execution=execution,
             now=now,
+            same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
         )
         enabled_breakout_signals = set(
             ("new_high",)
@@ -946,6 +959,7 @@ class TemperatureEntryCycleService:
                 persisted_predicted_buckets=same_day_no_anchor.persisted_predicted_buckets,
                 execution=execution,
                 now=now,
+                same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
             )
             if allow_buy_no and not breakout_only
             else ([], [], [])

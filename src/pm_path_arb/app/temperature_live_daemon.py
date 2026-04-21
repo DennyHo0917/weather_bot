@@ -754,29 +754,31 @@ class EnvDrivenTemperatureLiveCycleRunner:
             and callable(getattr(session_service, "build_forecast_t1_steps", None))
             and callable(getattr(session_service, "run_timeline", None))
         )
-        if use_split_global_scan:
-            discovery_result = automation_service.discover_once(
-                strategy_config=self._stack.strategy_config,
-                now=started_at,
-            )
-            if discovery_result.eligible_events:
-                prepared_steps = session_service.build_forecast_t1_steps(
+        # Hold the global-scan marker across discovery so the background breakout
+        # thread does not race the top-of-cycle forecast path.
+        with self._state_lock:
+            self._global_scan_inflight = True
+        try:
+            if use_split_global_scan:
+                discovery_result = automation_service.discover_once(
                     strategy_config=self._stack.strategy_config,
-                    events=discovery_result.eligible_events,
-                    cities_by_key=discovery_result.cities_by_key,
                     now=started_at,
-                    step_count=self._config.step_count,
                 )
+                if discovery_result.eligible_events:
+                    prepared_steps = session_service.build_forecast_t1_steps(
+                        strategy_config=self._stack.strategy_config,
+                        events=discovery_result.eligible_events,
+                        cities_by_key=discovery_result.cities_by_key,
+                        now=started_at,
+                        step_count=self._config.step_count,
+                    )
 
-        reconciliation_healthy = None
-        reconciliation_actions: list[str] = []
-        reconciliation_mismatch_count = 0
-        settlement = None
-        current_events = []
-        with self._execution_lock:
-            with self._state_lock:
-                self._global_scan_inflight = True
-            try:
+            reconciliation_healthy = None
+            reconciliation_actions: list[str] = []
+            reconciliation_mismatch_count = 0
+            settlement = None
+            current_events = []
+            with self._execution_lock:
                 pre_reconciliation = self._stack.live_reconciliation_service.reconcile(
                     ledger=self._ledger,
                     now=started_at,
@@ -799,7 +801,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 if use_split_global_scan:
                     session_result = None
                     if prepared_steps:
-                        prepared_steps = self._overlay_live_orderbooks_for_steps(prepared_steps)
+                        # Keep discovery YES quotes on the split global scan path,
+                        # but require live NO quotes wherever buy_no logic uses them.
+                        prepared_steps = self._overlay_live_no_orderbooks_for_steps(prepared_steps)
                         session_result = session_service.run_timeline(
                             strategy_config=self._stack.strategy_config,
                             steps=prepared_steps,
@@ -891,27 +895,27 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 self._next_cycle_mode = (
                     "t1_maintenance" if self._maintenance_hour_start is not None else "global_scan"
                 )
-            finally:
-                with self._state_lock:
-                    self._global_scan_inflight = False
-        self._prune_same_day_no_anchor_states(now=finished_at)
-        self._persist_same_day_no_anchor_states()
-        self._persist_maintenance_state()
-        return self._build_cycle_report(
-            cycle_number=cycle_number,
-            started_at=started_at,
-            finished_at=finished_at,
-            session_result=result.session_result,
-            discovery_mode="global_scan",
-            city_results=result.city_results,
-            eligible_event_count=result.eligible_event_count,
-            rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
-            catalog_warnings=_build_catalog_warnings(catalog_snapshots=result.catalog_snapshots),
-            reconciliation_healthy=reconciliation_healthy,
-            reconciliation_actions=reconciliation_actions,
-            reconciliation_mismatch_count=reconciliation_mismatch_count,
-            settlement=settlement,
-        )
+            self._prune_same_day_no_anchor_states(now=finished_at)
+            self._persist_same_day_no_anchor_states()
+            self._persist_maintenance_state()
+            return self._build_cycle_report(
+                cycle_number=cycle_number,
+                started_at=started_at,
+                finished_at=finished_at,
+                session_result=result.session_result,
+                discovery_mode="global_scan",
+                city_results=result.city_results,
+                eligible_event_count=result.eligible_event_count,
+                rejected_event_count=sum(len(snapshot.rejected_events) for snapshot in result.catalog_snapshots),
+                catalog_warnings=_build_catalog_warnings(catalog_snapshots=result.catalog_snapshots),
+                reconciliation_healthy=reconciliation_healthy,
+                reconciliation_actions=reconciliation_actions,
+                reconciliation_mismatch_count=reconciliation_mismatch_count,
+                settlement=settlement,
+            )
+        finally:
+            with self._state_lock:
+                self._global_scan_inflight = False
 
     def _run_maintenance_cycle(
         self,
@@ -1320,6 +1324,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
     def _overlay_live_orderbooks(
         self,
         cycle_inputs: list[TemperaturePaperCycleInput],
+        *,
+        refresh: bool = True,
     ) -> list[TemperaturePaperCycleInput]:
         if self._orderbook_cache is None or not cycle_inputs:
             return cycle_inputs
@@ -1331,7 +1337,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     if bucket.no_token_id is not None:
                         token_ids.append(bucket.no_token_id)
             try:
-                self._orderbook_cache.prefetch(token_ids, refresh=True)
+                self._orderbook_cache.prefetch(token_ids, refresh=refresh)
             except Exception:
                 return cycle_inputs
             refreshed_inputs: list[TemperaturePaperCycleInput] = []
@@ -1340,14 +1346,16 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 for bucket in cycle_input.event.buckets:
                     updates = {}
                     try:
-                        yes_book = self._orderbook_cache.get(bucket.primary_yes_token_id)
+                        yes_book = self._get_cached_orderbook(bucket.primary_yes_token_id)
                         updates["best_bid"] = yes_book.best_bid
                         updates["best_ask"] = yes_book.best_ask
                     except Exception:
                         pass
                     if bucket.no_token_id is not None:
+                        updates["no_best_bid"] = None
+                        updates["no_best_ask"] = None
                         try:
-                            no_book = self._orderbook_cache.get(bucket.no_token_id)
+                            no_book = self._get_cached_orderbook(bucket.no_token_id)
                             updates["no_best_bid"] = no_book.best_bid
                             updates["no_best_ask"] = no_book.best_ask
                         except Exception:
@@ -1364,16 +1372,71 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 )
             return refreshed_inputs
 
+    def _overlay_live_no_orderbooks(
+        self,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+        *,
+        refresh: bool = True,
+    ) -> list[TemperaturePaperCycleInput]:
+        if self._orderbook_cache is None or not cycle_inputs:
+            return cycle_inputs
+        token_ids = [
+            bucket.no_token_id
+            for cycle_input in cycle_inputs
+            for bucket in cycle_input.event.buckets
+            if bucket.no_token_id is not None
+        ]
+        if not token_ids:
+            return cycle_inputs
+        with self._orderbook_lock:
+            prefetched = True
+            try:
+                self._orderbook_cache.prefetch(token_ids, refresh=refresh)
+            except Exception:
+                prefetched = False
+            refreshed_inputs: list[TemperaturePaperCycleInput] = []
+            for cycle_input in cycle_inputs:
+                refreshed_buckets = []
+                for bucket in cycle_input.event.buckets:
+                    if bucket.no_token_id is None:
+                        refreshed_buckets.append(bucket)
+                        continue
+                    updates = {
+                        "no_best_bid": None,
+                        "no_best_ask": None,
+                    }
+                    try:
+                        no_book = self._get_cached_orderbook(
+                            bucket.no_token_id,
+                            refresh=refresh and not prefetched,
+                        )
+                        updates["no_best_bid"] = no_book.best_bid
+                        updates["no_best_ask"] = no_book.best_ask
+                    except Exception:
+                        pass
+                    refreshed_buckets.append(bucket.model_copy(update=updates))
+                refreshed_inputs.append(
+                    cycle_input.model_copy(
+                        update={
+                            "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
+                        }
+                    )
+                )
+            return refreshed_inputs
+
     def _overlay_live_orderbooks_for_steps(self, steps):
         if self._orderbook_cache is None or not steps:
             return steps
         refreshed_steps = []
-        for step in steps:
+        for step_index, step in enumerate(steps):
             cycle_inputs = getattr(step, "cycle_inputs", None)
             if not cycle_inputs:
                 refreshed_steps.append(step)
                 continue
-            refreshed_cycle_inputs = self._overlay_live_orderbooks(list(cycle_inputs))
+            refreshed_cycle_inputs = self._overlay_live_orderbooks(
+                list(cycle_inputs),
+                refresh=step_index == 0,
+            )
             if hasattr(step, "model_copy"):
                 refreshed_steps.append(
                     step.model_copy(update={"cycle_inputs": refreshed_cycle_inputs})
@@ -1386,6 +1449,41 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     )
                 )
         return refreshed_steps
+
+    def _overlay_live_no_orderbooks_for_steps(self, steps):
+        if self._orderbook_cache is None or not steps:
+            return steps
+        refreshed_steps = []
+        for step_index, step in enumerate(steps):
+            cycle_inputs = getattr(step, "cycle_inputs", None)
+            if not cycle_inputs:
+                refreshed_steps.append(step)
+                continue
+            refreshed_cycle_inputs = self._overlay_live_no_orderbooks(
+                list(cycle_inputs),
+                refresh=step_index == 0,
+            )
+            if hasattr(step, "model_copy"):
+                refreshed_steps.append(
+                    step.model_copy(update={"cycle_inputs": refreshed_cycle_inputs})
+                )
+            else:
+                refreshed_steps.append(
+                    SimpleNamespace(
+                        at=getattr(step, "at"),
+                        cycle_inputs=refreshed_cycle_inputs,
+                    )
+                )
+        return refreshed_steps
+
+    def _get_cached_orderbook(self, token_id: str, *, refresh: bool = False):
+        getter = getattr(self._orderbook_cache, "get")
+        if refresh:
+            try:
+                return getter(token_id, refresh=True)
+            except TypeError:
+                return getter(token_id)
+        return getter(token_id)
 
     @staticmethod
     def _breakout_target_no_token_ids(
@@ -1433,9 +1531,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     if bucket.no_token_id not in target_no_tokens:
                         refreshed_buckets.append(bucket)
                         continue
-                    updates = {}
+                    updates = {
+                        "no_best_bid": None,
+                        "no_best_ask": None,
+                    }
                     try:
-                        no_book = self._orderbook_cache.get(bucket.no_token_id)
+                        no_book = self._get_cached_orderbook(bucket.no_token_id)
                         updates["no_best_bid"] = no_book.best_bid
                         updates["no_best_ask"] = no_book.best_ask
                     except Exception:

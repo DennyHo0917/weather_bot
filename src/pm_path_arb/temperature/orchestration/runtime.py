@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 from uuid import uuid4
 
 from pm_path_arb.state_machines.temperature_sm import TemperatureRunStateMachine
@@ -132,6 +132,7 @@ class TemperaturePaperRuntime:
         risk: TemperatureRiskConfig,
         forecast: TemperatureForecastConfig,
         now: datetime,
+        same_day_buy_no_start_local_time: time = time(hour=3),
         fee_rate_bps=None,
         remaining_t1_cycles: int | None = None,
         breakout_only: bool = False,
@@ -154,6 +155,7 @@ class TemperaturePaperRuntime:
             risk=risk,
             forecast=forecast,
             now=now,
+            same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
             fee_rate_bps=fee_rate_bps or 0,
             remaining_t1_cycles=remaining_t1_cycles,
             breakout_only=breakout_only,

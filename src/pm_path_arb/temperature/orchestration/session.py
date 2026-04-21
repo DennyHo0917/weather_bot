@@ -341,6 +341,7 @@ class TemperaturePaperSessionService:
                     risk=strategy_config.risk,
                     forecast=strategy_config.forecast,
                     now=step.at,
+                    same_day_buy_no_start_local_time=strategy_config.universe.local_start_time,
                 )
             else:
                 selected_cycle_inputs = effective_cycle_inputs
@@ -355,6 +356,7 @@ class TemperaturePaperSessionService:
                 risk=strategy_config.risk,
                 forecast=strategy_config.forecast,
                 now=step.at,
+                same_day_buy_no_start_local_time=strategy_config.universe.local_start_time,
                 ledger=working_ledger,
             )
             step_results.append(batch_result)

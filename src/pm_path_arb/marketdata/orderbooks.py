@@ -13,6 +13,8 @@ from pm_path_arb.infra.polymarket.clob_public import ClobPublicClientAdapter
 from pm_path_arb.infra.polymarket.parsing import parse_datetime, parse_decimal
 from pm_path_arb.infra.polymarket.ws_messages import parse_book_message, parse_price_change_level, parse_timestamp
 
+_ORDERBOOK_PREFETCH_BATCH_SIZE = 100
+
 
 @dataclass(slots=True)
 class TokenOrderBook:
@@ -43,17 +45,24 @@ class LocalOrderBookCache:
         targets = sorted({token_id for token_id in token_ids if refresh or token_id not in self._books})
         if not targets:
             return
-        try:
-            payloads = self._client.get_orderbooks(targets)
-        except Exception:
-            for token_id in targets:
-                self.get(token_id, refresh=True)
-            return
-        for payload in payloads:
-            token_id = str(payload.get("asset_id") or "")
-            if not token_id:
+        for batch_start in range(0, len(targets), _ORDERBOOK_PREFETCH_BATCH_SIZE):
+            batch = targets[batch_start : batch_start + _ORDERBOOK_PREFETCH_BATCH_SIZE]
+            try:
+                payloads = self._client.get_orderbooks(batch)
+            except Exception:
+                for token_id in batch:
+                    try:
+                        self.get(token_id, refresh=True)
+                    except Exception:
+                        # Some stale/invalid token ids may return 404; skip them so
+                        # one failure does not block the entire refresh batch.
+                        continue
                 continue
-            self._books[token_id] = self._snapshot_from_payload(token_id, payload)
+            for payload in payloads:
+                token_id = str(payload.get("asset_id") or "")
+                if not token_id:
+                    continue
+                self._books[token_id] = self._snapshot_from_payload(token_id, payload)
 
     def quote(
         self,
