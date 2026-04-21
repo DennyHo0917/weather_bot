@@ -734,6 +734,7 @@ class _FakeOrderBookCache:
         self,
         books_by_token_id: dict[str, tuple[Decimal | None, Decimal | None]],
         *,
+        levels_by_token_id: dict[str, dict[str, list[tuple[Decimal, Decimal]]]] | None = None,
         stale_tokens: set[str] | None = None,
         prefetch_error: Exception | None = None,
     ) -> None:
@@ -741,6 +742,7 @@ class _FakeOrderBookCache:
         self.get_calls: list[str] = []
         self.stale_checks: list[dict[str, object]] = []
         self._books_by_token_id = books_by_token_id
+        self._levels_by_token_id = levels_by_token_id or {}
         self._stale_tokens = stale_tokens or set()
         self._prefetch_error = prefetch_error
 
@@ -765,11 +767,82 @@ class _FakeOrderBookCache:
         del refresh
         self.get_calls.append(token_id)
         best_bid, best_ask = self._books_by_token_id[token_id]
-        return SimpleNamespace(best_bid=best_bid, best_ask=best_ask)
+        levels = self._levels_by_token_id.get(token_id, {})
+        bids = [
+            SimpleNamespace(price=price, quantity=quantity)
+            for price, quantity in levels.get("bids", [])
+        ]
+        asks = [
+            SimpleNamespace(price=price, quantity=quantity)
+            for price, quantity in levels.get("asks", [])
+        ]
+        return SimpleNamespace(
+            best_bid=best_bid,
+            best_ask=best_ask,
+            orderbook=SimpleNamespace(bids=bids, asks=asks),
+        )
 
     def is_stale(self, token_id: str, max_age_ms: int) -> bool:
         self.stale_checks.append({"token_id": token_id, "max_age_ms": max_age_ms})
         return token_id in self._stale_tokens
+
+    def export_payloads(self, token_ids) -> list[dict[str, object]]:
+        payloads: list[dict[str, object]] = []
+        for token_id in token_ids:
+            if token_id not in self._books_by_token_id:
+                continue
+            levels = self._levels_by_token_id.get(token_id, {})
+            payloads.append(
+                {
+                    "market": f"market-{token_id}",
+                    "asset_id": token_id,
+                    "timestamp": "1710000000000",
+                    "min_order_size": "1",
+                    "tick_size": "0.01",
+                    "neg_risk": False,
+                    "bids": [
+                        {"price": str(price), "size": str(quantity)}
+                        for price, quantity in levels.get("bids", [])
+                    ],
+                    "asks": [
+                        {"price": str(price), "size": str(quantity)}
+                        for price, quantity in levels.get("asks", [])
+                    ],
+                }
+            )
+        return payloads
+
+
+class _FakeBreakoutOrderBookWs:
+    def __init__(self, *, poll_batches: list[list[dict[str, object]]] | None = None) -> None:
+        self.connect_calls = 0
+        self.subscribe_calls: list[list[str]] = []
+        self.subscribe_more_calls: list[list[str]] = []
+        self.unsubscribe_calls: list[list[str]] = []
+        self.poll_calls: list[dict[str, object]] = []
+        self.close_calls = 0
+        self._poll_batches = list(poll_batches or [])
+
+    def connect(self) -> None:
+        self.connect_calls += 1
+
+    def subscribe_orderbooks(self, token_ids: list[str]) -> None:
+        self.subscribe_calls.append(list(token_ids))
+
+    def subscribe_more(self, token_ids: list[str]) -> None:
+        self.subscribe_more_calls.append(list(token_ids))
+
+    def unsubscribe(self, token_ids: list[str]) -> None:
+        self.unsubscribe_calls.append(list(token_ids))
+
+    def poll_messages(self, max_messages: int = 50, timeout_s: float = 0.1) -> list[dict[str, object]]:
+        self.poll_calls.append({"max_messages": max_messages, "timeout_s": timeout_s})
+        if not self._poll_batches:
+            return []
+        return self._poll_batches.pop(0)
+
+    def close(self) -> None:
+        self.close_calls += 1
 
 
 class _FailingMaintenanceForecastCycleBuilder:
@@ -3273,6 +3346,111 @@ def test_env_driven_temperature_live_cycle_runner_collect_breakout_signals_ignor
     )
 
     assert signals == {"new_high": signal_at}
+
+
+def test_env_driven_temperature_live_cycle_runner_uses_breakout_ws_top_two_no_quotes() -> None:
+    now = datetime(2026, 4, 4, 15, 35, 0, tzinfo=UTC)
+    event = _multi_bucket_breakout_event(now, "london:evt-breakout-ws-top-two")
+    city_profile = _city_profile()
+    new_high_at = datetime(2026, 4, 4, 14, 0, 0, tzinfo=UTC)
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-ws-top-two",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("21"),
+        latest_observed_bucket_c=21,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=new_high_at,
+    )
+    breakout_ws = _FakeBreakoutOrderBookWs(
+        poll_batches=[
+            [
+                {
+                    "event_type": "book",
+                    "asset_id": "token-20-no",
+                    "market": "market-token-20-no",
+                    "timestamp": "1712244900000",
+                    "bids": [
+                        {"price": "0.95", "size": "11"},
+                        {"price": "0.94", "size": "8"},
+                    ],
+                    "asks": [
+                        {"price": "0.97", "size": "4"},
+                        {"price": "0.98", "size": "12"},
+                    ],
+                },
+                {
+                    "event_type": "book",
+                    "asset_id": "token-21-no",
+                    "market": "market-token-21-no",
+                    "timestamp": "1712244900000",
+                    "bids": [
+                        {"price": "0.93", "size": "7"},
+                        {"price": "0.92", "size": "10"},
+                    ],
+                    "asks": [
+                        {"price": "0.96", "size": "5"},
+                        {"price": "0.99", "size": "15"},
+                    ],
+                },
+            ]
+        ]
+    )
+    session_service = _FakeMaintenanceSessionService()
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        breakout_orderbook_ws=breakout_ws,
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: observation}
+        ),
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [SimpleNamespace(event=event, city_profile=city_profile)]
+
+    runner._run_breakout_cycle(cycle_number=4, started_at=now)
+
+    assert breakout_ws.connect_calls == 1
+    assert breakout_ws.subscribe_calls == [[
+        "token-20-no",
+        "token-21-no",
+        "token-22-no",
+        "token-23-no",
+    ]]
+    cycle_event = session_service.calls[0]["cycle_inputs"][0].event
+    buckets_by_no_token_id = {
+        bucket.no_token_id: bucket
+        for bucket in cycle_event.buckets
+        if bucket.no_token_id is not None
+    }
+    assert buckets_by_no_token_id["token-20-no"].no_best_ask == Decimal("0.97")
+    assert [level.price for level in buckets_by_no_token_id["token-20-no"].no_ask_levels] == [
+        Decimal("0.97"),
+        Decimal("0.98"),
+    ]
+    assert [level.price for level in buckets_by_no_token_id["token-21-no"].no_bid_levels] == [
+        Decimal("0.93"),
+        Decimal("0.92"),
+    ]
 
 
 def test_env_driven_temperature_live_cycle_runner_uses_only_fresh_breakout_cached_orderbooks_when_batch_refresh_fails() -> None:

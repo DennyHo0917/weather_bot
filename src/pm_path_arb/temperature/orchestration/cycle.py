@@ -76,6 +76,14 @@ def _ordinary_buy_no_top_of_book_is_within_entry_bounds(
     )
 
 
+def _breakout_buy_no_entry_price(no_bucket: TemperatureBucketMarket) -> Decimal | None:
+    if no_bucket.best_ask is None or no_bucket.best_ask <= 0:
+        return None
+    if no_bucket.second_best_ask is not None:
+        return min(no_bucket.second_best_ask, Decimal("0.99"))
+    return min(no_bucket.best_ask + no_bucket.tick_size, Decimal("0.99"))
+
+
 def _rank_scores(
     scores: list[ScoredTemperatureOpportunity],
 ) -> list[ScoredTemperatureOpportunity]:
@@ -774,9 +782,11 @@ def _build_invalidated_no_fair_values(
         if not bucket_invalidated_by_observed_high(bucket, observation):
             continue
         no_bucket = bucket.as_no_bucket()
-        if no_bucket is None or no_bucket.best_ask is None or no_bucket.best_ask <= 0:
+        if no_bucket is None:
             continue
-        breakout_entry_price = no_bucket.best_ask + no_bucket.tick_size
+        breakout_entry_price = _breakout_buy_no_entry_price(no_bucket)
+        if breakout_entry_price is None:
+            continue
         if breakout_entry_price > execution.breakout_buy_no_max_entry_price:
             continue
         profit_room = _BUY_NO_EXIT_PRICE - breakout_entry_price

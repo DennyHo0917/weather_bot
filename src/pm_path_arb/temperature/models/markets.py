@@ -6,6 +6,7 @@ from typing import Self
 
 from pydantic import Field, model_validator
 
+from pm_path_arb.domain.value_objects.price_level import PriceLevel
 from pm_path_arb.temperature.models.common import ResolutionSource, TemperatureBaseModel
 from pm_path_arb.temperature.types import TemperatureBucketShape, TemperatureMarketState, TemperatureMetric
 
@@ -26,8 +27,12 @@ class TemperatureBucketMarket(TemperatureBaseModel):
     upper_bound_c: Decimal | None = None
     best_bid: Decimal | None = None
     best_ask: Decimal | None = None
+    bid_levels: tuple[PriceLevel, ...] = Field(default_factory=tuple)
+    ask_levels: tuple[PriceLevel, ...] = Field(default_factory=tuple)
     no_best_bid: Decimal | None = None
     no_best_ask: Decimal | None = None
+    no_bid_levels: tuple[PriceLevel, ...] = Field(default_factory=tuple)
+    no_ask_levels: tuple[PriceLevel, ...] = Field(default_factory=tuple)
     tick_size: Decimal
     min_order_size: Decimal
     active: bool = True
@@ -81,6 +86,18 @@ class TemperatureBucketMarket(TemperatureBaseModel):
     def primary_yes_token_id(self) -> str:
         return self.yes_token_id or self.token_id
 
+    @property
+    def second_best_bid(self) -> Decimal | None:
+        if len(self.bid_levels) < 2:
+            return None
+        return self.bid_levels[1].price
+
+    @property
+    def second_best_ask(self) -> Decimal | None:
+        if len(self.ask_levels) < 2:
+            return None
+        return self.ask_levels[1].price
+
     def as_no_bucket(self) -> Self | None:
         if not self.no_token_id:
             return None
@@ -89,6 +106,8 @@ class TemperatureBucketMarket(TemperatureBaseModel):
                 "token_id": self.no_token_id,
                 "best_bid": self.no_best_bid,
                 "best_ask": self.no_best_ask,
+                "bid_levels": self.no_bid_levels,
+                "ask_levels": self.no_ask_levels,
             }
         )
 

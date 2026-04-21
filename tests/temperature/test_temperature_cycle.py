@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+from pm_path_arb.domain.value_objects.price_level import PriceLevel
 from pm_path_arb.temperature.config import (
     TemperatureAlphaConfig,
     TemperatureExecutionConfig,
@@ -3120,6 +3121,132 @@ def test_temperature_entry_cycle_breakout_uses_dedicated_max_entry_price() -> No
         intent.reason != "buy_no_same_day_new_high_breakout_entry"
         for intent in breakout_blocked.execution_intents
     )
+
+
+def test_temperature_entry_cycle_uses_second_no_ask_for_breakout_entry_assumption() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 18, 5, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-breakout-second-ask",
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+        event_id="evt-breakout-second-ask",
+        event_slug="evt-breakout-second-ask",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="Europe/London",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="EGLC",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id="bucket-12-breakout-second-ask",
+                token_id="yes-token-12-breakout-second-ask",
+                yes_token_id="yes-token-12-breakout-second-ask",
+                no_token_id="no-token-12-breakout-second-ask",
+                condition_id="condition-12-breakout-second-ask",
+                raw_label="12C",
+                bucket_label="12C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal("12"),
+                upper_bound_c=Decimal("12"),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.04"),
+                no_best_bid=Decimal("0.95"),
+                no_best_ask=Decimal("0.96"),
+                no_ask_levels=(
+                    PriceLevel(price=Decimal("0.96"), quantity=Decimal("3")),
+                    PriceLevel(price=Decimal("0.98"), quantity=Decimal("12")),
+                ),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-breakout-second-ask",
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        probabilities_by_temp_c={13: Decimal("1.0")},
+        support_min_c=13,
+        support_max_c=13,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-breakout-second-ask",
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-breakout-second-ask",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("13"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-breakout-second-ask",
+            source_name="wunderground.com",
+            status="success",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            observed_high_c=Decimal("13"),
+            observed_high_bucket_c=13,
+            latest_observed_temp_c=Decimal("13"),
+            latest_observed_bucket_c=13,
+            prior_observed_high_bucket_c=12,
+            new_high_detected=True,
+            new_high_at=now,
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            buy_no_max_entry_price=Decimal("0.90"),
+            breakout_buy_no_max_entry_price=Decimal("0.99"),
+        ),
+        risk=TemperatureRiskConfig(
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        breakout_only=True,
+        breakout_signal_types=("new_high",),
+    )
+
+    breakout_intents = [
+        intent
+        for intent in result.execution_intents
+        if intent.reason == "buy_no_same_day_new_high_breakout_entry"
+    ]
+    assert len(breakout_intents) == 1
+    assert breakout_intents[0].price == Decimal("0.98")
 
 
 def test_temperature_entry_cycle_respects_configured_buy_no_min_entry_price() -> None:

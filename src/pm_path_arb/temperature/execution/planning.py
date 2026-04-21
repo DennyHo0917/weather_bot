@@ -146,6 +146,17 @@ def _ordinary_buy_no_entry_quote(
     return bucket.best_ask, False
 
 
+def _breakout_buy_no_entry_quote(
+    *,
+    bucket: TemperatureBucketMarket,
+) -> Decimal | None:
+    if bucket.best_ask is None or bucket.best_ask <= 0:
+        return None
+    if bucket.second_best_ask is not None:
+        return min(bucket.second_best_ask, Decimal("0.99"))
+    return min(bucket.best_ask + bucket.tick_size, Decimal("0.99"))
+
+
 def _exit_quote_from_live_book(
     *,
     bucket: TemperatureBucketMarket,
@@ -236,13 +247,9 @@ class TemperatureExecutionPlanner:
                 if entry_source is TemperatureEntrySource.ORDINARY
                 else (
                     (
-                        None
-                        if bucket.best_ask is None
-                        else (
-                            bucket.best_ask + bucket.tick_size
-                            if is_breakout_buy_no
-                            else bucket.best_ask
-                        )
+                        _breakout_buy_no_entry_quote(bucket=bucket)
+                        if is_breakout_buy_no
+                        else bucket.best_ask
                     ),
                     False,
                 )

@@ -36,11 +36,13 @@ from pm_path_arb.app.temperature_paper_daemon import (
 )
 from pm_path_arb.common.errors import CycleStopRequestedError
 from pm_path_arb.common.time import utc_now
+from pm_path_arb.domain.value_objects.price_level import PriceLevel
 from pm_path_arb.domain.entities.settlement import SettlementReport
 from pm_path_arb.infra.notify import build_env_telegram_notifier
 from pm_path_arb.infra.polymarket.clob_public import ClobPublicClientAdapter
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
-from pm_path_arb.marketdata.orderbooks import LocalOrderBookCache
+from pm_path_arb.infra.polymarket.ws import PolymarketMarketWsAdapter
+from pm_path_arb.marketdata import BreakoutTopBook, BreakoutTopBookCache, LocalOrderBookCache
 from pm_path_arb.temperature.execution import PaperExecutionLedger
 from pm_path_arb.temperature.forecast import ForecastRequest, TemperatureOfficialObservationService
 from pm_path_arb.temperature.market_semantics import (
@@ -73,6 +75,8 @@ _BREAKOUT_NOAA_SOURCE_NAME = "weather.gov"
 _BREAKOUT_NOAA_SOURCE_URL = "https://aviationweather.gov/api/data/dataserver"
 _BREAKOUT_ORDERBOOK_FETCH_TIMEOUT_SECONDS = 1.0
 _BREAKOUT_ORDERBOOK_MAX_AGE_MS = 1500
+_BREAKOUT_ORDERBOOK_WS_POLL_MAX_MESSAGES = 500
+_BREAKOUT_ORDERBOOK_WS_POLL_TIMEOUT_SECONDS = 0.01
 _BREAKOUT_TELEMETRY_SLOW_MS = 2000.0
 
 
@@ -551,6 +555,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._state_lock = threading.RLock()
         self._execution_lock = threading.RLock()
         self._orderbook_lock = threading.RLock()
+        self._breakout_marketdata_lock = threading.RLock()
         self._global_scan_inflight = False
         self._breakout_universe_refresh_inflight = False
         self._main_loop_breakout_poll_enabled = True
@@ -560,6 +565,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
             else LocalOrderBookCache(self._stack.public_client)
         )
         self._breakout_orderbook_cache = self._build_breakout_orderbook_cache()
+        self._breakout_orderbook_ws = self._build_breakout_orderbook_ws()
+        self._breakout_orderbook_ws_cache = BreakoutTopBookCache()
+        self._breakout_orderbook_ws_token_ids: set[str] = set()
         self._same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] = (
             self._load_same_day_no_anchor_states()
         )
@@ -622,6 +630,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._same_day_no_anchor_states = self._load_same_day_no_anchor_states()
             self._global_scan_inflight = False
             self._breakout_universe_refresh_inflight = False
+            self._breakout_orderbook_ws_cache = BreakoutTopBookCache()
+            self._breakout_orderbook_ws_token_ids = set()
+        self._disconnect_breakout_orderbook_ws()
         self._restore_persisted_maintenance_state(utc_now())
 
     def _load_persisted_maintenance_state(self) -> _PersistedLiveMaintenanceState | None:
@@ -680,6 +691,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
     def recover_from_error(self, error: Exception) -> None:
         del error
         self._reset_runtime_state()
+
+    def close(self) -> None:
+        self._disconnect_breakout_orderbook_ws()
 
     @property
     def config(self) -> TemperatureLiveDaemonConfig:
@@ -1568,6 +1582,181 @@ class EnvDrivenTemperatureLiveCycleRunner:
             return None
         return LocalOrderBookCache(public_client)
 
+    def _build_breakout_orderbook_ws(self):
+        injected_ws = getattr(self._stack, "breakout_orderbook_ws", None)
+        if injected_ws is not None:
+            return injected_ws
+        if getattr(self._context, "runtime_config", None) is None:
+            return None
+        try:
+            return PolymarketMarketWsAdapter()
+        except Exception:
+            return None
+
+    def _disconnect_breakout_orderbook_ws(self) -> None:
+        close = getattr(self._breakout_orderbook_ws, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+        self._breakout_orderbook_ws_token_ids = set()
+
+    def _breakout_universe_no_token_ids(self) -> tuple[str, ...]:
+        with self._state_lock:
+            watch_inputs = [
+                self._copy_breakout_watch_input(watch_input)
+                for watch_input in self._breakout_watch_inputs
+            ]
+        token_ids: list[str] = []
+        for watch_input in watch_inputs:
+            for bucket in watch_input.event.buckets:
+                no_token_id = bucket.no_token_id
+                if no_token_id is None or no_token_id in token_ids:
+                    continue
+                token_ids.append(no_token_id)
+        return tuple(token_ids)
+
+    @staticmethod
+    def _copy_price_levels(levels) -> tuple[PriceLevel, ...]:
+        copied: list[PriceLevel] = []
+        for level in list(levels or ())[:2]:
+            price = getattr(level, "price", None)
+            quantity = getattr(level, "quantity", None)
+            if price is None or quantity is None:
+                continue
+            copied.append(
+                PriceLevel(
+                    price=parse_decimal(price),
+                    quantity=parse_decimal(quantity),
+                )
+            )
+        return tuple(copied)
+
+    def _sync_breakout_orderbook_ws(self) -> None:
+        ws = self._breakout_orderbook_ws
+        if ws is None:
+            return
+        target_token_ids = set(self._breakout_universe_no_token_ids())
+        with self._breakout_marketdata_lock:
+            if not target_token_ids:
+                if self._breakout_orderbook_ws_token_ids:
+                    unsubscribe = getattr(ws, "unsubscribe", None)
+                    if callable(unsubscribe):
+                        try:
+                            unsubscribe(sorted(self._breakout_orderbook_ws_token_ids))
+                        except Exception:
+                            pass
+                    self._breakout_orderbook_ws_cache.clear_tokens(self._breakout_orderbook_ws_token_ids)
+                    self._breakout_orderbook_ws_token_ids.clear()
+                return
+            if not self._breakout_orderbook_ws_token_ids:
+                connect = getattr(ws, "connect", None)
+                subscribe_orderbooks = getattr(ws, "subscribe_orderbooks", None)
+                if not callable(connect) or not callable(subscribe_orderbooks):
+                    return
+                try:
+                    connect()
+                    subscribe_orderbooks(sorted(target_token_ids))
+                except Exception:
+                    self._disconnect_breakout_orderbook_ws()
+                    return
+                self._breakout_orderbook_ws_token_ids = set(target_token_ids)
+            else:
+                subscribe_more = sorted(target_token_ids.difference(self._breakout_orderbook_ws_token_ids))
+                unsubscribe_ids = sorted(self._breakout_orderbook_ws_token_ids.difference(target_token_ids))
+                if subscribe_more:
+                    subscribe = getattr(ws, "subscribe_more", None)
+                    if callable(subscribe):
+                        try:
+                            subscribe(subscribe_more)
+                        except Exception:
+                            self._disconnect_breakout_orderbook_ws()
+                            return
+                if unsubscribe_ids:
+                    unsubscribe = getattr(ws, "unsubscribe", None)
+                    if callable(unsubscribe):
+                        try:
+                            unsubscribe(unsubscribe_ids)
+                        except Exception:
+                            self._disconnect_breakout_orderbook_ws()
+                            return
+                    self._breakout_orderbook_ws_cache.clear_tokens(unsubscribe_ids)
+                self._breakout_orderbook_ws_token_ids = set(target_token_ids)
+            poll_messages = getattr(ws, "poll_messages", None)
+            if not callable(poll_messages):
+                return
+            try:
+                messages = poll_messages(
+                    max_messages=_BREAKOUT_ORDERBOOK_WS_POLL_MAX_MESSAGES,
+                    timeout_s=_BREAKOUT_ORDERBOOK_WS_POLL_TIMEOUT_SECONDS,
+                )
+            except Exception:
+                self._disconnect_breakout_orderbook_ws()
+                return
+            for message in messages or ():
+                if isinstance(message, dict):
+                    self._breakout_orderbook_ws_cache.apply_message(message)
+
+    def _seed_breakout_ws_cache_from_http(self, token_ids: list[str]) -> None:
+        if not token_ids:
+            return
+        with self._breakout_marketdata_lock:
+            for cache in self._breakout_orderbook_caches():
+                try:
+                    self._prefetch_orderbooks(
+                        cache,
+                        token_ids,
+                        refresh=True,
+                        allow_individual_fallback=False,
+                    )
+                except Exception:
+                    continue
+                export_payloads = getattr(cache, "export_payloads", None)
+                if not callable(export_payloads):
+                    continue
+                try:
+                    payloads = export_payloads(token_ids)
+                except Exception:
+                    continue
+                if payloads:
+                    self._breakout_orderbook_ws_cache.seed_payloads(payloads)
+
+    def _fresh_breakout_orderbook_ws_snapshot(
+        self,
+        token_id: str,
+        *,
+        max_age_ms: int,
+    ) -> BreakoutTopBook | None:
+        with self._breakout_marketdata_lock:
+            if self._breakout_orderbook_ws_cache.requires_resync(token_id):
+                return None
+            if self._breakout_orderbook_ws_cache.is_stale(token_id, max_age_ms):
+                return None
+            try:
+                return self._breakout_orderbook_ws_cache.get(token_id)
+            except Exception:
+                return None
+
+    @classmethod
+    def _breakout_updates_from_ws_snapshot(cls, snapshot: BreakoutTopBook) -> dict[str, object]:
+        return {
+            "no_best_bid": snapshot.best_bid,
+            "no_best_ask": snapshot.best_ask,
+            "no_bid_levels": cls._copy_price_levels(snapshot.bid_levels),
+            "no_ask_levels": cls._copy_price_levels(snapshot.ask_levels),
+        }
+
+    @classmethod
+    def _breakout_updates_from_orderbook(cls, book) -> dict[str, object]:
+        orderbook = getattr(book, "orderbook", None)
+        return {
+            "no_best_bid": getattr(book, "best_bid", None),
+            "no_best_ask": getattr(book, "best_ask", None),
+            "no_bid_levels": cls._copy_price_levels(getattr(orderbook, "bids", ()) if orderbook is not None else ()),
+            "no_ask_levels": cls._copy_price_levels(getattr(orderbook, "asks", ()) if orderbook is not None else ()),
+        }
+
     def _breakout_orderbook_caches(self) -> tuple:
         caches: list = []
         for cache in (self._breakout_orderbook_cache, self._orderbook_cache):
@@ -1650,7 +1839,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
         cycle_inputs: list[TemperaturePaperCycleInput],
     ) -> list[TemperaturePaperCycleInput]:
         caches = self._breakout_orderbook_caches()
-        if not caches or not cycle_inputs:
+        if not caches and self._breakout_orderbook_ws is None:
+            return cycle_inputs
+        if not cycle_inputs:
             return cycle_inputs
         target_tokens_by_event_id: dict[str, set[str]] = {}
         target_token_ids: list[str] = []
@@ -1660,15 +1851,30 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 return self._overlay_live_orderbooks(cycle_inputs)
             target_tokens_by_event_id[cycle_input.event.market_event_id] = set(target_no_token_ids)
             target_token_ids.extend(target_no_token_ids)
-        prefetch_cache = caches[0]
-        with self._orderbook_lock:
-            try:
-                self._prefetch_orderbooks(
-                    prefetch_cache,
-                    target_token_ids,
-                    refresh=True,
-                    allow_individual_fallback=False,
+        if self._breakout_orderbook_ws is not None:
+            self._sync_breakout_orderbook_ws()
+            missing_ws_token_ids = [
+                token_id
+                for token_id in target_token_ids
+                if self._fresh_breakout_orderbook_ws_snapshot(
+                    token_id,
+                    max_age_ms=_BREAKOUT_ORDERBOOK_MAX_AGE_MS,
                 )
+                is None
+            ]
+            if missing_ws_token_ids:
+                self._seed_breakout_ws_cache_from_http(missing_ws_token_ids)
+                self._sync_breakout_orderbook_ws()
+        with self._breakout_marketdata_lock:
+            prefetch_cache = caches[0] if caches else None
+            try:
+                if prefetch_cache is not None:
+                    self._prefetch_orderbooks(
+                        prefetch_cache,
+                        target_token_ids,
+                        refresh=True,
+                        allow_individual_fallback=False,
+                    )
             except Exception:
                 pass
             refreshed_inputs: list[TemperaturePaperCycleInput] = []
@@ -1685,13 +1891,21 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     updates = {
                         "no_best_bid": None,
                         "no_best_ask": None,
+                        "no_bid_levels": (),
+                        "no_ask_levels": (),
                     }
-                    try:
-                        no_book = self._best_fresh_breakout_orderbook(bucket.no_token_id)
-                        updates["no_best_bid"] = no_book.best_bid
-                        updates["no_best_ask"] = no_book.best_ask
-                    except Exception:
-                        pass
+                    ws_snapshot = self._fresh_breakout_orderbook_ws_snapshot(
+                        bucket.no_token_id,
+                        max_age_ms=_BREAKOUT_ORDERBOOK_MAX_AGE_MS,
+                    )
+                    if ws_snapshot is not None:
+                        updates.update(self._breakout_updates_from_ws_snapshot(ws_snapshot))
+                    else:
+                        try:
+                            no_book = self._best_fresh_breakout_orderbook(bucket.no_token_id)
+                            updates.update(self._breakout_updates_from_orderbook(no_book))
+                        except Exception:
+                            pass
                     refreshed_buckets.append(
                         bucket if not updates else bucket.model_copy(update=updates)
                     )
@@ -2719,11 +2933,15 @@ class EnvDrivenTemperatureLiveCycleRunner:
         with self._state_lock:
             if self._global_scan_inflight:
                 return None
-        if not self._breakout_poll_due(started_at) and not self._breakout_universe_refresh_due(
-            started_at
-        ):
+        breakout_poll_due = self._breakout_poll_due(started_at)
+        breakout_universe_refresh_due = self._breakout_universe_refresh_due(started_at)
+        if self._breakout_orderbook_ws is not None:
+            self._sync_breakout_orderbook_ws()
+        if not breakout_poll_due and not breakout_universe_refresh_due:
             return None
         self._refresh_breakout_watch_inputs(started_at=started_at)
+        if self._breakout_orderbook_ws is not None:
+            self._sync_breakout_orderbook_ws()
         with self._state_lock:
             if self._global_scan_inflight:
                 return None
@@ -2976,6 +3194,9 @@ class TemperatureLiveDaemonService(TemperaturePaperDaemonService):
                 breakout_thread.join(timeout=5)
             if callable(toggle_main_loop_breakout):
                 toggle_main_loop_breakout(True)
+            close_cycle_runner = getattr(self._cycle_runner, "close", None)
+            if callable(close_cycle_runner):
+                close_cycle_runner()
 
 
 def build_env_temperature_live_daemon(context: BootstrapContext) -> TemperatureLiveDaemonService:

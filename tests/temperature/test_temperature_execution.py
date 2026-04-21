@@ -2,6 +2,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from pm_path_arb.common.types import Side
+from pm_path_arb.domain.value_objects.price_level import PriceLevel
 from pm_path_arb.temperature.config import TemperatureExecutionConfig
 from pm_path_arb.temperature.execution import TemperatureExecutionPlanner
 from pm_path_arb.temperature.models.common import ResolutionSource
@@ -25,6 +26,7 @@ def _bucket(
     *,
     best_bid: str | None = "0.20",
     best_ask: str | None = "0.24",
+    ask_levels: tuple[tuple[str, str], ...] = (),
 ) -> TemperatureBucketMarket:
     return TemperatureBucketMarket(
         bucket_market_id="bucket-1",
@@ -37,6 +39,10 @@ def _bucket(
         upper_bound_c=Decimal("21"),
         best_bid=Decimal(best_bid) if best_bid is not None else None,
         best_ask=Decimal(best_ask) if best_ask is not None else None,
+        ask_levels=tuple(
+            PriceLevel(price=Decimal(price), quantity=Decimal(quantity))
+            for price, quantity in ask_levels
+        ),
         tick_size=Decimal("0.01"),
         min_order_size=Decimal("1"),
     )
@@ -289,6 +295,52 @@ def test_build_entry_intent_crosses_no_ask_for_buy_no_breakout() -> None:
     assert intent.price == Decimal("0.33")
     assert intent.side is Side.BUY
     assert intent.maker_only is False
+    assert intent.reason == "buy_no_same_day_new_high_breakout_entry"
+
+
+def test_build_entry_intent_uses_second_no_ask_for_buy_no_breakout_when_available() -> None:
+    planner = TemperatureExecutionPlanner()
+    approved = _approved_buy_no_candidate()
+    approved = approved.model_copy(
+        update={
+            "envelope": approved.envelope.model_copy(
+                update={
+                    "bucket": approved.envelope.bucket.model_copy(
+                        update={
+                            "ask_levels": (
+                                PriceLevel(price=Decimal("0.32"), quantity=Decimal("4")),
+                                PriceLevel(price=Decimal("0.35"), quantity=Decimal("18")),
+                            )
+                        }
+                    ),
+                    "candidate": approved.envelope.candidate.model_copy(
+                        update={
+                            "candidate_id": "cand-breakout-top-two",
+                            "token_id": "no-token-15",
+                            "decision_reason": "official_new_high_invalidated_lower_exact_bucket",
+                        }
+                    ),
+                    "expected_entry_price": Decimal("0.35"),
+                }
+            ),
+            "decision": approved.decision.model_copy(
+                update={
+                    "candidate_id": "cand-breakout-top-two",
+                    "token_id": "no-token-15",
+                    "proposed_price": Decimal("0.35"),
+                }
+            ),
+        }
+    )
+
+    intent = planner.build_entry_intent(
+        approved=approved,
+        execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.30")),
+        now=datetime.now(UTC),
+    )
+
+    assert intent.action is ExecutionIntentAction.CREATE
+    assert intent.price == Decimal("0.35")
     assert intent.reason == "buy_no_same_day_new_high_breakout_entry"
 
 
