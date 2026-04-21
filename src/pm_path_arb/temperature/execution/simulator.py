@@ -12,6 +12,7 @@ from pm_path_arb.temperature.execution.lifecycle import (
     OrderLifecycleUpdate,
     TemperatureOrderLifecycleService,
     TemperaturePositionLifecycleService,
+    _effective_order_source,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.decisions import ExecutionIntent
@@ -252,6 +253,7 @@ class TemperaturePaperExecutionSimulator:
                 fair_value=fair_value,
                 distribution_id=distribution_id,
                 now=now,
+                source=_effective_order_source(order),
             )
             if update.position.open_size > 0:
                 ledger.positions[intent.token_id] = update.position

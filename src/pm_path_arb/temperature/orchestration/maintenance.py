@@ -8,7 +8,6 @@ from pydantic import Field
 
 from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.config import TemperatureExecutionConfig
-from pm_path_arb.temperature.entry_sources import entry_source_from_order
 from pm_path_arb.temperature.execution import PaperExecutionLedger, TemperatureExecutionPlanner
 from pm_path_arb.temperature.market_semantics import (
     observed_high_bucket_for_unit,
@@ -35,6 +34,7 @@ _OBSERVED_BUCKET_STOP_LOSS_PROXIMITY_BUCKETS = 1
 _OBSERVED_BUCKET_EXACT_STOP_LOSS_REASON = "observed_bucket_exact_stop_loss"
 _OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON = "official_observation_market_paused"
 _OFFICIAL_OBSERVATION_STALE_REASON = "official_observation_stale_after_first_point"
+_REQUIRED_EXIT_REASON = "required_exit"
 
 
 class TemperatureMaintenanceCycleResult(TemperatureBaseModel):
@@ -441,10 +441,13 @@ class TemperatureInventoryMaintenanceService:
             fair_value = fair_values_by_token.get(order.token_id)
             bucket = buckets_by_token.get(order.token_id)
             if order.position_id is None:
+                position = positions_by_token.get(order.token_id)
+                required_exit_active = order.token_id in observed_stop_loss_tokens or (
+                    position is not None and position.exit_required
+                )
                 if (
-                    order.token_id in observed_stop_loss_tokens
+                    required_exit_active
                     and order.side is Side.BUY
-                    and entry_source_from_order(order) is TemperatureEntrySource.ORDINARY
                 ):
                     intents.append(
                         ExecutionIntent(
@@ -454,7 +457,11 @@ class TemperatureInventoryMaintenanceService:
                             order_id=order.order_id,
                             candidate_id=order.candidate_id,
                             position_id=order.position_id,
-                            reason=_OBSERVED_BUCKET_EXACT_STOP_LOSS_REASON,
+                            reason=(
+                                _OBSERVED_BUCKET_EXACT_STOP_LOSS_REASON
+                                if order.token_id in observed_stop_loss_tokens
+                                else _REQUIRED_EXIT_REASON
+                            ),
                             created_at=now,
                         )
                     )

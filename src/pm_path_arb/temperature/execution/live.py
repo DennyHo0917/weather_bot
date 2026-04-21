@@ -304,11 +304,6 @@ class TemperatureLiveExecutionExecutor:
                 journal_store=journal_store,
                 reopen_exit_position=False,
             )
-            # For BUY reprices, ordinary entries keep the cancel-only behavior so reconciliation
-            # can absorb possible late fills. Breakout entries are latency-sensitive and resubmit
-            # immediately after a confirmed cancel.
-            if existing.side is Side.BUY and existing.entry_source is not TemperatureEntrySource.BREAKOUT:
-                return cancel_result
             if (
                 cancel_result.order is None
                 or cancel_result.order.status is not TemperatureOrderState.CANCELED

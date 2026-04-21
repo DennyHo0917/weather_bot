@@ -7,7 +7,12 @@ from typing import Any
 from pm_path_arb.common.types import Side
 from pm_path_arb.domain.entities.live_portfolio import LivePortfolioSnapshot
 from pm_path_arb.state_machines.temperature_sm import TemperatureOrderStateMachine
-from pm_path_arb.temperature.execution.lifecycle import _apply_entry_source_fill, _scale_position_sources
+from pm_path_arb.temperature.execution.lifecycle import (
+    _apply_entry_source_fill,
+    _effective_order_source,
+    _reduce_position_sources,
+    _scale_position_sources,
+)
 from pm_path_arb.temperature.execution import (
     PaperExecutionLedger,
     TemperatureOrderLifecycleService,
@@ -1085,6 +1090,7 @@ class TemperatureLivePortfolioReconciliationService:
                 fill_price=order.price,
                 remaining_size=observed_position_size,
                 exit_order_visible=True,
+                exit_source=_effective_order_source(order),
                 now=now,
             )
             self._append_fill_event(
@@ -1138,6 +1144,7 @@ class TemperatureLivePortfolioReconciliationService:
             fill_price=working_order.price,
             remaining_size=observed_position_size,
             exit_order_visible=matched_open_order is not None,
+            exit_source=_effective_order_source(working_order),
             now=now,
         )
         self._append_fill_event(
@@ -1239,8 +1246,10 @@ class TemperatureLivePortfolioReconciliationService:
         fill_price: Decimal,
         remaining_size: Decimal,
         exit_order_visible: bool,
+        exit_source: TemperatureEntrySource | None,
         now: datetime,
     ) -> PositionThesis:
+        fill_size = max(position.open_size - remaining_size, Decimal("0"))
         if remaining_size <= 0:
             return position.model_copy(
                 update={
@@ -1249,7 +1258,11 @@ class TemperatureLivePortfolioReconciliationService:
                     "latest_fair_value": fill_price,
                     "latest_distribution_id": "live_observed_reconcile",
                     "open_size": Decimal("0"),
-                    **_scale_position_sources(position, new_open_size=Decimal("0")),
+                    **_reduce_position_sources(
+                        position,
+                        fill_size=position.open_size,
+                        source=exit_source,
+                    ),
                     "updated_at": now,
                 }
             )
@@ -1260,7 +1273,11 @@ class TemperatureLivePortfolioReconciliationService:
                 "latest_fair_value": fill_price,
                 "latest_distribution_id": "live_observed_reconcile",
                 "open_size": remaining_size,
-                **_scale_position_sources(position, new_open_size=remaining_size),
+                **_reduce_position_sources(
+                    position,
+                    fill_size=fill_size,
+                    source=exit_source,
+                ),
                 "updated_at": now,
             }
         )

@@ -216,7 +216,7 @@ def test_temperature_live_execution_executor_cancel_removes_order_and_reopens_ex
     assert trading.canceled_orders == ["exchange-1"]
 
 
-def test_temperature_live_execution_executor_replace_buy_cancels_without_immediate_resubmit() -> None:
+def test_temperature_live_execution_executor_replace_buy_resubmits_immediately() -> None:
     trading = _FakeTradingClient()
     executor = TemperatureLiveExecutionExecutor(trading_client=trading)
     now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
@@ -249,10 +249,10 @@ def test_temperature_live_execution_executor_replace_buy_cancels_without_immedia
 
     assert "existing-1" not in result.ledger.open_orders
     assert result.intent_results[0].order is not None
-    assert result.intent_results[0].order.order_id == "existing-1"
-    assert result.intent_results[0].order.status is TemperatureOrderState.CANCELED
-    assert result.intent_results[0].order.repricing_count == 1
-    assert trading.created_orders == []
+    assert result.intent_results[0].order.order_id == "exchange-1"
+    assert result.intent_results[0].order.status is TemperatureOrderState.RESTING
+    assert result.intent_results[0].order.repricing_count == 2
+    assert len(trading.created_orders) == 1
     assert trading.canceled_orders == ["existing-1"]
 
 

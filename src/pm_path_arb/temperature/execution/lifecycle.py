@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from pydantic import Field
 
+from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.entry_sources import entry_source_from_intent_reason
 from pm_path_arb.common.errors import IllegalStateTransitionError
 from pm_path_arb.state_machines.temperature_sm import PositionStateMachine, TemperatureOrderStateMachine
@@ -20,6 +21,8 @@ from pm_path_arb.temperature.types import (
     TemperatureEntrySource,
     TemperatureOrderState,
 )
+
+_REQUIRED_EXIT_REASON = "required_exit"
 
 
 def _position_component_field(source: TemperatureEntrySource) -> str:
@@ -65,6 +68,63 @@ def _scale_position_sources(
     }
 
 
+def _reduce_position_sources(
+    position: PositionThesis,
+    *,
+    fill_size: Decimal,
+    source: TemperatureEntrySource | None,
+) -> dict[str, Decimal]:
+    new_open_size = position.open_size - fill_size
+    if new_open_size <= 0:
+        return {
+            "ordinary_open_size": Decimal("0"),
+            "breakout_open_size": Decimal("0"),
+            "pullback_open_size": Decimal("0"),
+        }
+    if source is None:
+        return _scale_position_sources(position, new_open_size=new_open_size)
+
+    if source is TemperatureEntrySource.ORDINARY:
+        available = position.source_open_size(
+            TemperatureEntrySource.ORDINARY,
+            include_unclassified_in_ordinary=True,
+        )
+        if available < fill_size:
+            return _scale_position_sources(position, new_open_size=new_open_size)
+        unclassified = position.unclassified_open_size()
+        ordinary_delta = max(fill_size - unclassified, Decimal("0"))
+        return {
+            "ordinary_open_size": max(position.ordinary_open_size - ordinary_delta, Decimal("0")),
+            "breakout_open_size": position.breakout_open_size,
+            "pullback_open_size": position.pullback_open_size,
+        }
+
+    available = position.source_open_size(source)
+    if available < fill_size:
+        return _scale_position_sources(position, new_open_size=new_open_size)
+    field_name = _position_component_field(source)
+    return {
+        "ordinary_open_size": position.ordinary_open_size,
+        "breakout_open_size": position.breakout_open_size,
+        "pullback_open_size": position.pullback_open_size,
+        field_name: max(getattr(position, field_name) - fill_size, Decimal("0")),
+    }
+
+
+def _order_source_from_intent(intent: ExecutionIntent) -> TemperatureEntrySource | None:
+    if intent.action is ExecutionIntentAction.EXIT and intent.reason != _REQUIRED_EXIT_REASON:
+        return TemperatureEntrySource.ORDINARY
+    return entry_source_from_intent_reason(intent.reason)
+
+
+def _effective_order_source(order: TemperatureOrder) -> TemperatureEntrySource | None:
+    if order.entry_source is not None:
+        return order.entry_source
+    if order.position_id is not None and order.side is Side.SELL and order.rationale != _REQUIRED_EXIT_REASON:
+        return TemperatureEntrySource.ORDINARY
+    return None
+
+
 class OrderLifecycleUpdate(TemperatureBaseModel):
     order: TemperatureOrder
     transitions: list[StateTransitionRecord] = Field(default_factory=list)
@@ -107,7 +167,7 @@ class TemperatureOrderLifecycleService:
             position_id=intent.position_id,
             pricing_id=pricing_id,
             rationale=intent.reason,
-            entry_source=entry_source_from_intent_reason(intent.reason),
+            entry_source=_order_source_from_intent(intent),
             price=intent.price,
             original_size=intent.size,
             open_size=intent.size,
@@ -332,6 +392,7 @@ class TemperaturePositionLifecycleService:
         fair_value: BucketFairValue,
         distribution_id: str,
         now: datetime,
+        source: TemperatureEntrySource | None = None,
     ) -> FillLifecycleUpdate:
         if fill_size <= 0:
             raise ValueError("fill_size must be positive")
@@ -353,7 +414,7 @@ class TemperaturePositionLifecycleService:
                 "latest_distribution_id": distribution_id,
                 "current_price": fill_price,
                 "open_size": remaining_size,
-                **_scale_position_sources(working, new_open_size=remaining_size),
+                **_reduce_position_sources(working, fill_size=fill_size, source=source),
                 "updated_at": now,
             }
         )

@@ -22,8 +22,6 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_SAME_DAY_BAND_REASON = "buy_no_same_day_band_entry"
 _BUY_NO_SAME_DAY_NEW_HIGH_BREAKOUT_REASON = "buy_no_same_day_new_high_breakout_entry"
 _REQUIRED_EXIT_REASON = "required_exit"
-_EXIT_ORDER_SHARES_TOLERANCE_FLOOR = Decimal("0.1")
-_EXIT_ORDER_SHARES_TOLERANCE_RATIO = Decimal("0.01")
 _PASSIVE_EXIT_THRESHOLD_QUOTE = Decimal("0.99")
 _ORDINARY_BUY_NO_MAX_QUOTE_AGE_SECONDS = 180
 _ORDINARY_BUY_NO_WIDE_SPREAD_THRESHOLD_TICKS = Decimal("5")
@@ -61,14 +59,6 @@ def _is_ordinary_buy_no_order(order: TemperatureOrder) -> bool:
     )
 
 
-def _is_breakout_buy_no_order(order: TemperatureOrder) -> bool:
-    return (
-        order.side is Side.BUY
-        and order.position_id is None
-        and entry_source_from_order(order) is TemperatureEntrySource.BREAKOUT
-    )
-
-
 def _is_buy_no_entry_order(order: TemperatureOrder) -> bool:
     return order.side is Side.BUY and order.position_id is None and entry_source_from_order(order) is not None
 
@@ -92,11 +82,22 @@ def _meets_passive_exit_inventory_threshold(
 ) -> bool:
     if configured_order_shares is None or configured_order_shares <= 0:
         return False
-    tolerance = max(
-        _EXIT_ORDER_SHARES_TOLERANCE_FLOOR,
-        configured_order_shares * _EXIT_ORDER_SHARES_TOLERANCE_RATIO,
+    return _ordinary_open_size(position) >= configured_order_shares
+
+
+def _ordinary_open_size(position: PositionThesis) -> Decimal:
+    return position.source_open_size(
+        TemperatureEntrySource.ORDINARY,
+        include_unclassified_in_ordinary=True,
     )
-    return position.open_size >= max(Decimal("0"), configured_order_shares - tolerance)
+
+
+def _is_passive_exit_order(order: TemperatureOrder) -> bool:
+    return (
+        order.side is Side.SELL
+        and order.position_id is not None
+        and order.rationale != _REQUIRED_EXIT_REASON
+    )
 
 
 def _entry_quote_from_live_book(
@@ -367,16 +368,16 @@ class TemperatureExecutionPlanner:
                 reason="unresolved_exit_order",
                 created_at=now,
             )
-        if _book_is_invalid(bucket):
-            return ExecutionIntent(
-                intent_id=f"{position.position_id}:hold",
-                action=ExecutionIntentAction.HOLD,
-                token_id=position.token_id,
-                position_id=position.position_id,
-                reason="invalid_book",
-                created_at=now,
-            )
         if position.exit_required:
+            if bucket.best_bid is None and _book_is_invalid(bucket):
+                return ExecutionIntent(
+                    intent_id=f"{position.position_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=position.token_id,
+                    position_id=position.position_id,
+                    reason="invalid_book",
+                    created_at=now,
+                )
             exit_quote = _required_exit_quote_from_live_book(
                 bucket=bucket,
                 fair_value=fair_value,
@@ -402,17 +403,36 @@ class TemperatureExecutionPlanner:
                 reason=_REQUIRED_EXIT_REASON,
                 created_at=now,
             )
-        threshold_reached = _meets_passive_exit_inventory_threshold(
-            position=position,
-            configured_order_shares=configured_order_shares,
-        )
-        if not threshold_reached and not position.exit_required and fair_value.ev_net_exit <= 0:
+        if _book_is_invalid(bucket):
             return ExecutionIntent(
                 intent_id=f"{position.position_id}:hold",
                 action=ExecutionIntentAction.HOLD,
                 token_id=position.token_id,
                 position_id=position.position_id,
-                reason="hold_preferred",
+                reason="invalid_book",
+                created_at=now,
+            )
+        passive_exit_size = _ordinary_open_size(position)
+        if passive_exit_size <= 0:
+            return ExecutionIntent(
+                intent_id=f"{position.position_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=position.token_id,
+                position_id=position.position_id,
+                reason="no_ordinary_inventory_to_exit",
+                created_at=now,
+            )
+        threshold_reached = _meets_passive_exit_inventory_threshold(
+            position=position,
+            configured_order_shares=configured_order_shares,
+        )
+        if not threshold_reached:
+            return ExecutionIntent(
+                intent_id=f"{position.position_id}:hold",
+                action=ExecutionIntentAction.HOLD,
+                token_id=position.token_id,
+                position_id=position.position_id,
+                reason="ordinary_inventory_below_exit_threshold",
                 created_at=now,
             )
 
@@ -449,7 +469,7 @@ class TemperatureExecutionPlanner:
             side=Side.SELL,
             position_id=position.position_id,
             price=exit_quote,
-            size=position.open_size,
+            size=passive_exit_size,
             reason="passive_exit",
             created_at=now,
         )
@@ -653,18 +673,6 @@ class TemperatureExecutionPlanner:
                 reason="min_quote_lifetime_not_reached",
                 created_at=now,
             )
-        if _is_breakout_buy_no_order(order):
-            return ExecutionIntent(
-                intent_id=f"{order.order_id}:hold",
-                action=ExecutionIntentAction.HOLD,
-                token_id=order.token_id,
-                order_id=order.order_id,
-                candidate_id=order.candidate_id,
-                position_id=order.position_id,
-                reason="breakout_reprice_suppressed",
-                created_at=now,
-            )
-
         next_quote = _entry_quote_from_live_book(
             bucket=bucket,
             fair_value=fair_value,
@@ -738,39 +746,27 @@ class TemperatureExecutionPlanner:
                 reason="position_not_exitable",
                 created_at=now,
             )
-        if _book_is_invalid(bucket):
-            return ExecutionIntent(
-                intent_id=f"{order.order_id}:cancel",
-                action=ExecutionIntentAction.CANCEL,
-                token_id=order.token_id,
-                order_id=order.order_id,
-                position_id=order.position_id,
-                reason="invalid_book",
-                created_at=now,
-            )
-
-        order_age = now - order.created_at
-        if order_age > timedelta(seconds=execution.max_quote_age_seconds):
-            return ExecutionIntent(
-                intent_id=f"{order.order_id}:cancel",
-                action=ExecutionIntentAction.CANCEL,
-                token_id=order.token_id,
-                order_id=order.order_id,
-                position_id=order.position_id,
-                reason="quote_age_exceeded",
-                created_at=now,
-            )
-        if order.open_size < bucket.min_order_size:
-            return ExecutionIntent(
-                intent_id=f"{order.order_id}:cancel",
-                action=ExecutionIntentAction.CANCEL,
-                token_id=order.token_id,
-                order_id=order.order_id,
-                position_id=order.position_id,
-                reason="residual_below_min_order_size",
-                created_at=now,
-            )
         if position.exit_required:
+            if order.open_size < bucket.min_order_size:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    position_id=order.position_id,
+                    reason="residual_below_min_order_size",
+                    created_at=now,
+                )
+            if bucket.best_bid is None and _book_is_invalid(bucket):
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    position_id=order.position_id,
+                    reason="invalid_book",
+                    created_at=now,
+                )
             next_quote = _required_exit_quote_from_live_book(
                 bucket=bucket,
                 fair_value=fair_value,
@@ -811,20 +807,65 @@ class TemperatureExecutionPlanner:
                 reason=_REQUIRED_EXIT_REASON,
                 created_at=now,
             )
-        threshold_reached = _meets_passive_exit_inventory_threshold(
-            position=position,
-            configured_order_shares=configured_order_shares,
-        )
-        if not threshold_reached and not position.exit_required and fair_value.ev_net_exit <= 0:
+        if _book_is_invalid(bucket):
             return ExecutionIntent(
                 intent_id=f"{order.order_id}:cancel",
                 action=ExecutionIntentAction.CANCEL,
                 token_id=order.token_id,
                 order_id=order.order_id,
                 position_id=order.position_id,
-                reason="hold_preferred",
+                reason="invalid_book",
                 created_at=now,
             )
+
+        order_age = now - order.created_at
+        if order_age > timedelta(seconds=execution.max_quote_age_seconds):
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:cancel",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                position_id=order.position_id,
+                reason="quote_age_exceeded",
+                created_at=now,
+            )
+        if order.open_size < bucket.min_order_size:
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:cancel",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                position_id=order.position_id,
+                reason="residual_below_min_order_size",
+                created_at=now,
+            )
+        passive_exit_order = _is_passive_exit_order(order)
+        desired_size = _ordinary_open_size(position) if passive_exit_order else position.open_size
+        if passive_exit_order:
+            if desired_size <= 0:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    position_id=order.position_id,
+                    reason="no_ordinary_inventory_to_exit",
+                    created_at=now,
+                )
+            threshold_reached = _meets_passive_exit_inventory_threshold(
+                position=position,
+                configured_order_shares=configured_order_shares,
+            )
+            if not threshold_reached and order.open_size == order.original_size:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:cancel",
+                    action=ExecutionIntentAction.CANCEL,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    position_id=order.position_id,
+                    reason="ordinary_inventory_below_exit_threshold",
+                    created_at=now,
+                )
         if order.repricing_count >= execution.max_reprices_per_order:
             return ExecutionIntent(
                 intent_id=f"{order.order_id}:hold",
@@ -850,9 +891,42 @@ class TemperatureExecutionPlanner:
             bucket=bucket,
             fair_value=fair_value,
             execution=execution,
-            threshold_reached=threshold_reached,
+            threshold_reached=False,
         )
 
+        if desired_size < bucket.min_order_size:
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:cancel",
+                action=ExecutionIntentAction.CANCEL,
+                token_id=order.token_id,
+                order_id=order.order_id,
+                position_id=order.position_id,
+                reason="residual_below_min_order_size",
+                created_at=now,
+            )
+        if desired_size != order.open_size:
+            if bucket.best_bid is not None and order.price <= bucket.best_bid:
+                return ExecutionIntent(
+                    intent_id=f"{order.order_id}:hold",
+                    action=ExecutionIntentAction.HOLD,
+                    token_id=order.token_id,
+                    order_id=order.order_id,
+                    position_id=order.position_id,
+                    reason="replacement_would_cross_spread",
+                    created_at=now,
+                )
+            return ExecutionIntent(
+                intent_id=f"{order.order_id}:replace",
+                action=ExecutionIntentAction.REPLACE,
+                token_id=order.token_id,
+                side=order.side,
+                order_id=order.order_id,
+                position_id=order.position_id,
+                price=order.price,
+                size=desired_size,
+                reason="t1_exit_reprice",
+                created_at=now,
+            )
         if next_quote == order.price:
             return ExecutionIntent(
                 intent_id=f"{order.order_id}:hold",
@@ -882,7 +956,7 @@ class TemperatureExecutionPlanner:
             order_id=order.order_id,
             position_id=order.position_id,
             price=next_quote,
-            size=order.open_size,
+            size=desired_size,
             reason="t1_exit_reprice",
             created_at=now,
         )

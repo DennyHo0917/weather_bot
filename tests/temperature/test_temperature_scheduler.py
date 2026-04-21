@@ -238,7 +238,7 @@ def test_temperature_paper_scheduler_runs_deterministic_batch_and_updates_ledger
     assert batch.exposure.global_notional_usd == Decimal("0")
 
 
-def test_temperature_inventory_maintenance_lists_passive_exit_when_position_nears_order_shares() -> None:
+def test_temperature_inventory_maintenance_lists_passive_exit_when_position_reaches_order_shares() -> None:
     now = datetime.now(UTC)
     ledger = PaperExecutionLedger(
         positions={
@@ -253,7 +253,7 @@ def test_temperature_inventory_maintenance_lists_passive_exit_when_position_near
                 latest_distribution_id="dist-latest",
                 entry_price=Decimal("0.21"),
                 current_price=Decimal("0.23"),
-                open_size=Decimal("14.91"),
+                open_size=Decimal("15"),
                 created_at=now,
                 updated_at=now,
             )
@@ -292,7 +292,65 @@ def test_temperature_inventory_maintenance_lists_passive_exit_when_position_near
     assert len(result.execution_intents) == 1
     assert result.execution_intents[0].action.value == "exit"
     assert result.execution_intents[0].reason == "passive_exit"
-    assert result.execution_intents[0].size == Decimal("14.91")
+    assert result.execution_intents[0].size == Decimal("15")
+
+
+def test_temperature_inventory_maintenance_does_not_use_breakout_inventory_to_trigger_passive_exit() -> None:
+    now = datetime.now(UTC)
+    ledger = PaperExecutionLedger(
+        positions={
+            "token-exit": PositionThesis(
+                position_id="pos:token-exit",
+                token_id="token-exit",
+                status=PositionState.OPEN,
+                resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+                entry_fair_value=Decimal("0.40"),
+                latest_fair_value=Decimal("0.39"),
+                entry_distribution_id="dist-entry",
+                latest_distribution_id="dist-latest",
+                entry_price=Decimal("0.21"),
+                current_price=Decimal("0.23"),
+                open_size=Decimal("26"),
+                ordinary_open_size=Decimal("20"),
+                breakout_open_size=Decimal("6"),
+                created_at=now,
+                updated_at=now,
+            )
+        }
+    )
+    fair_values = [
+        BucketFairValue(
+            pricing_id="pricing-exit",
+            token_id="token-exit",
+            bucket_probability=Decimal("0.40"),
+            fair_value=Decimal("0.40"),
+            entry_price_target=Decimal("0.23"),
+            exit_price_target=Decimal("0.56"),
+            ev_net_entry=Decimal("0.02"),
+            ev_net_exit=Decimal("0.03"),
+            explanation=PricingExplanation(
+                provider_ids=["open_meteo"],
+                fee_cost=Decimal("0"),
+                fill_penalty=Decimal("0.01"),
+                stale_penalty=Decimal("0"),
+                entry_price_assumption=Decimal("0.21"),
+                exit_price_assumption=Decimal("0.55"),
+            ),
+        )
+    ]
+
+    result = TemperatureInventoryMaintenanceService().review_event(
+        event=_event("event-exit", "token-exit", "london"),
+        fair_values=fair_values,
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(),
+        now=now,
+        configured_order_shares=Decimal("26"),
+    )
+
+    assert len(result.execution_intents) == 1
+    assert result.execution_intents[0].action is ExecutionIntentAction.HOLD
+    assert result.execution_intents[0].reason == "ordinary_inventory_below_exit_threshold"
 
 
 def test_temperature_inventory_maintenance_synthesizes_exit_for_held_no_token_without_fair_value() -> None:
@@ -601,10 +659,10 @@ def test_temperature_inventory_maintenance_does_not_force_exit_for_non_stale_obs
     assert result.execution_intents[0].reason == "official_observation_missing_latest_timestamp"
     assert result.execution_intents[1].action is ExecutionIntentAction.HOLD
     assert result.execution_intents[1].position_id == "pos-paused-non-stale"
-    assert result.execution_intents[1].reason == "hold_preferred"
+    assert result.execution_intents[1].reason == "ordinary_inventory_below_exit_threshold"
 
 
-def test_temperature_inventory_maintenance_emits_required_exit_even_with_open_entry_hold() -> None:
+def test_temperature_inventory_maintenance_cancels_open_entry_when_required_exit_is_active() -> None:
     now = datetime.now(UTC)
     event = _event("event-required-exit-with-entry", "token-required-exit", "london")
     ledger = PaperExecutionLedger(
@@ -672,9 +730,9 @@ def test_temperature_inventory_maintenance_emits_required_exit_even_with_open_en
     )
 
     assert len(result.execution_intents) == 2
-    assert result.execution_intents[0].action is ExecutionIntentAction.HOLD
+    assert result.execution_intents[0].action is ExecutionIntentAction.CANCEL
     assert result.execution_intents[0].order_id == "entry-required-exit"
-    assert result.execution_intents[0].reason == "max_reprices_reached"
+    assert result.execution_intents[0].reason == "required_exit"
     assert result.execution_intents[1].action is ExecutionIntentAction.EXIT
     assert result.execution_intents[1].position_id == "pos-required-exit"
     assert result.execution_intents[1].reason == "required_exit"
@@ -1358,7 +1416,7 @@ def test_temperature_inventory_maintenance_requires_observed_high_to_be_close_to
 
     assert len(far_result.execution_intents) == 1
     assert far_result.execution_intents[0].action is ExecutionIntentAction.HOLD
-    assert far_result.execution_intents[0].reason == "hold_preferred"
+    assert far_result.execution_intents[0].reason == "ordinary_inventory_below_exit_threshold"
     assert far_ledger.positions["no-token-12-proximity"].exit_required is False
 
     near_forecast = OfficialForecastSnapshot(
@@ -1572,7 +1630,7 @@ def test_temperature_inventory_maintenance_waits_for_predicted_peak_window_befor
 
     assert len(before_window_result.execution_intents) == 1
     assert before_window_result.execution_intents[0].action is ExecutionIntentAction.HOLD
-    assert before_window_result.execution_intents[0].reason == "hold_preferred"
+    assert before_window_result.execution_intents[0].reason == "ordinary_inventory_below_exit_threshold"
     assert before_window_ledger.positions["no-token-12-peak-window"].exit_required is False
 
     after_window_ledger = PaperExecutionLedger(
@@ -1775,7 +1833,7 @@ def test_temperature_inventory_maintenance_keeps_observed_stop_loss_gated_until_
 
     assert len(result.execution_intents) == 1
     assert result.execution_intents[0].action is ExecutionIntentAction.HOLD
-    assert result.execution_intents[0].reason == "hold_preferred"
+    assert result.execution_intents[0].reason == "ordinary_inventory_below_exit_threshold"
     assert ledger.positions["no-token-13-reached-predicted-high"].exit_required is False
 
 
