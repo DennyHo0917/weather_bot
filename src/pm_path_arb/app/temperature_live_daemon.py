@@ -389,6 +389,16 @@ def _breakout_observation_sort_key(
     )
 
 
+def _max_signal_times(*signal_maps: dict[str, datetime]) -> dict[str, datetime]:
+    merged: dict[str, datetime] = {}
+    for signal_map in signal_maps:
+        for signal_type, signal_at in signal_map.items():
+            current = merged.get(signal_type)
+            if current is None or signal_at > current:
+                merged[signal_type] = signal_at
+    return merged
+
+
 def _should_log_breakout_prepare_telemetry(
     *,
     total_elapsed_ms: float,
@@ -1558,6 +1568,16 @@ class EnvDrivenTemperatureLiveCycleRunner:
             return None
         return LocalOrderBookCache(public_client)
 
+    def _breakout_orderbook_caches(self) -> tuple:
+        caches: list = []
+        for cache in (self._breakout_orderbook_cache, self._orderbook_cache):
+            if cache is None:
+                continue
+            if any(cache is existing for existing in caches):
+                continue
+            caches.append(cache)
+        return tuple(caches)
+
     @staticmethod
     def _prefetch_orderbooks(cache, token_ids: list[str], *, refresh: bool, allow_individual_fallback: bool) -> None:
         prefetch = getattr(cache, "prefetch")
@@ -1581,6 +1601,35 @@ class EnvDrivenTemperatureLiveCycleRunner:
             return False
 
     @staticmethod
+    def _orderbook_local_timestamp(book) -> datetime | None:
+        orderbook = getattr(book, "orderbook", None)
+        timestamp = getattr(orderbook, "ts_local", None)
+        return timestamp if isinstance(timestamp, datetime) else None
+
+    def _best_fresh_breakout_orderbook(self, token_id: str):
+        fresh_candidates: list[tuple[datetime | None, object]] = []
+        for cache in self._breakout_orderbook_caches():
+            if not self._cached_orderbook_is_fresh(
+                cache,
+                token_id,
+                max_age_ms=_BREAKOUT_ORDERBOOK_MAX_AGE_MS,
+            ):
+                continue
+            try:
+                book = self._get_cached_orderbook_from_cache(cache, token_id)
+            except Exception:
+                continue
+            fresh_candidates.append((self._orderbook_local_timestamp(book), book))
+        if not fresh_candidates:
+            raise RuntimeError(f"no fresh breakout orderbook for token {token_id}")
+        timestamped_candidates = [
+            candidate for candidate in fresh_candidates if candidate[0] is not None
+        ]
+        if timestamped_candidates:
+            return max(timestamped_candidates, key=lambda candidate: candidate[0])[1]
+        return fresh_candidates[0][1]
+
+    @staticmethod
     def _breakout_target_no_token_ids(
         cycle_input: TemperaturePaperCycleInput,
     ) -> tuple[str, ...]:
@@ -1600,8 +1649,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self,
         cycle_inputs: list[TemperaturePaperCycleInput],
     ) -> list[TemperaturePaperCycleInput]:
-        cache = self._breakout_orderbook_cache or self._orderbook_cache
-        if cache is None or not cycle_inputs:
+        caches = self._breakout_orderbook_caches()
+        if not caches or not cycle_inputs:
             return cycle_inputs
         target_tokens_by_event_id: dict[str, set[str]] = {}
         target_token_ids: list[str] = []
@@ -1611,10 +1660,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 return self._overlay_live_orderbooks(cycle_inputs)
             target_tokens_by_event_id[cycle_input.event.market_event_id] = set(target_no_token_ids)
             target_token_ids.extend(target_no_token_ids)
+        prefetch_cache = caches[0]
         with self._orderbook_lock:
             try:
                 self._prefetch_orderbooks(
-                    cache,
+                    prefetch_cache,
                     target_token_ids,
                     refresh=True,
                     allow_individual_fallback=False,
@@ -1637,17 +1687,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         "no_best_ask": None,
                     }
                     try:
-                        if self._cached_orderbook_is_fresh(
-                            cache,
-                            bucket.no_token_id,
-                            max_age_ms=_BREAKOUT_ORDERBOOK_MAX_AGE_MS,
-                        ):
-                            no_book = self._get_cached_orderbook_from_cache(
-                                cache,
-                                bucket.no_token_id,
-                            )
-                            updates["no_best_bid"] = no_book.best_bid
-                            updates["no_best_ask"] = no_book.best_ask
+                        no_book = self._best_fresh_breakout_orderbook(bucket.no_token_id)
+                        updates["no_best_bid"] = no_book.best_bid
+                        updates["no_best_ask"] = no_book.best_ask
                     except Exception:
                         pass
                     refreshed_buckets.append(
@@ -2271,6 +2313,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 timezone_name=completed_watch_input.event.timezone,
                 breakout_enabled=breakout_enabled,
             )
+            signal_ceiling_times = _max_signal_times(wu_signals, noaa_signals)
 
             active_cycle_input = cycle_input
             active_observation = observation
@@ -2398,10 +2441,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
             for signal_type, signal_at in active_signals.items():
                 signal_key = _breakout_signal_key(completed_watch_input.event.market_event_id, signal_type)
                 previous_signal_at = processed_signal_times.get(signal_key)
-                if previous_signal_at is not None and signal_at <= previous_signal_at:
+                effective_signal_at = signal_ceiling_times.get(signal_type, signal_at)
+                if previous_signal_at is not None and effective_signal_at <= previous_signal_at:
                     continue
                 signal_types.append(signal_type)
-                breakout_signal_times[signal_key] = signal_at
+                breakout_signal_times[signal_key] = effective_signal_at
             if not signal_types:
                 continue
             total_signal_type_count += len(signal_types)
