@@ -1053,6 +1053,8 @@ class TemperatureEntryCycleService:
             forecast_snapshot=forecast_snapshot,
             kill_switch=kill_switch,
             now=now,
+            same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
+            same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
         )
 
         execution_intents: list[ExecutionIntent] = []
