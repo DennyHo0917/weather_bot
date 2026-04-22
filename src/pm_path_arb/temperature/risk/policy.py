@@ -161,7 +161,10 @@ def _proposed_entry_size(
     buy_no_size_cap: Decimal | None,
     risk: TemperatureRiskConfig,
 ) -> Decimal:
-    if candidate.side == "buy_no":
+    if (
+        candidate.side == "buy_no"
+        and entry_source_from_candidate(candidate) is TemperatureEntrySource.ORDINARY
+    ):
         multiplier = _city_size_multiplier(event=event, risk=risk)
         if buy_no_size_cap is not None:
             return (buy_no_size_cap * multiplier).quantize(Decimal("1.000000"))
