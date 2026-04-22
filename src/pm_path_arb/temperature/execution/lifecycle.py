@@ -38,15 +38,25 @@ def _position_component_field(source: TemperatureEntrySource) -> str:
 def _apply_entry_source_fill(
     position: PositionThesis,
     *,
+    order: TemperatureOrder | None = None,
     source: TemperatureEntrySource | None,
     fill_size: Decimal,
 ) -> dict[str, Decimal]:
     if source is None:
         return {}
     field_name = _position_component_field(source)
-    return {
+    updates = {
         field_name: getattr(position, field_name) + fill_size,
     }
+    if source is TemperatureEntrySource.ORDINARY and order is not None:
+        threshold = order.original_size if order.original_size > 0 else fill_size
+        existing_threshold = position.ordinary_passive_exit_threshold_size
+        updates["ordinary_passive_exit_threshold_size"] = (
+            threshold
+            if existing_threshold is None
+            else max(existing_threshold, threshold)
+        )
+    return updates
 
 
 def _scale_position_sources(
@@ -333,6 +343,7 @@ class TemperaturePositionLifecycleService:
                         created_at=now,
                         updated_at=now,
                     ),
+                    order=order,
                     source=order.entry_source,
                     fill_size=fill_size,
                 ),
@@ -366,7 +377,12 @@ class TemperaturePositionLifecycleService:
                 "latest_distribution_id": distribution_id,
                 "current_price": fill_price,
                 "open_size": new_open_size,
-                **_apply_entry_source_fill(position, source=order.entry_source, fill_size=fill_size),
+                **_apply_entry_source_fill(
+                    position,
+                    order=order,
+                    source=order.entry_source,
+                    fill_size=fill_size,
+                ),
                 "updated_at": now,
             }
         )

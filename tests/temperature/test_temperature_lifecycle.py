@@ -68,6 +68,7 @@ def _position(
     open_size: str = "10",
     ordinary_open_size: str = "0",
     breakout_open_size: str = "0",
+    ordinary_passive_exit_threshold_size: str | None = None,
 ) -> PositionThesis:
     now = datetime.now(UTC)
     return PositionThesis(
@@ -84,6 +85,11 @@ def _position(
         open_size=Decimal(open_size),
         ordinary_open_size=Decimal(ordinary_open_size),
         breakout_open_size=Decimal(breakout_open_size),
+        ordinary_passive_exit_threshold_size=(
+            Decimal(ordinary_passive_exit_threshold_size)
+            if ordinary_passive_exit_threshold_size is not None
+            else None
+        ),
         exit_required=exit_required,
         created_at=now,
         updated_at=now,
@@ -172,6 +178,28 @@ def test_build_exit_intent_lists_sell_when_position_reaches_order_shares() -> No
     assert intent.side is Side.SELL
     assert intent.price == Decimal("0.99")
     assert intent.size == Decimal("15")
+
+
+def test_build_exit_intent_uses_position_specific_ordinary_exit_threshold() -> None:
+    planner = TemperatureExecutionPlanner()
+
+    intent = planner.build_exit_intent(
+        position=_position(
+            exit_required=False,
+            open_size="7.5",
+            ordinary_open_size="7.5",
+            ordinary_passive_exit_threshold_size="7.5",
+        ),
+        bucket=_bucket(best_bid="0.55", best_ask="0.60"),
+        fair_value=_fair_value(exit_target="0.56", ev_net_exit="-0.01"),
+        execution=TemperatureExecutionConfig(),
+        now=datetime.now(UTC),
+        configured_order_shares=Decimal("10"),
+    )
+
+    assert intent.action is ExecutionIntentAction.EXIT
+    assert intent.price == Decimal("0.99")
+    assert intent.size == Decimal("7.5")
 
 
 def test_build_exit_intent_ignores_breakout_inventory_for_passive_exit_threshold() -> None:
@@ -358,6 +386,39 @@ def test_order_lifecycle_and_entry_fill_open_position() -> None:
     assert position.position.status is PositionState.OPEN
     assert position.position.open_size == Decimal("10")
     assert position.position.entry_price == Decimal("0.21")
+
+
+def test_order_lifecycle_records_ordinary_passive_exit_threshold_size() -> None:
+    now = datetime.now(UTC)
+    order_service = TemperatureOrderLifecycleService()
+    position_service = TemperaturePositionLifecycleService()
+    intent = ExecutionIntent(
+        intent_id="cand-ordinary:create",
+        action=ExecutionIntentAction.CREATE,
+        token_id="token-1",
+        side=Side.BUY,
+        candidate_id="cand-ordinary",
+        price=Decimal("0.95"),
+        size=Decimal("7.5"),
+        reason="buy_no_same_day_band_entry",
+        created_at=now,
+    )
+
+    planned = order_service.create_order_from_intent(intent=intent, pricing_id="pricing-1", now=now)
+    submitting = order_service.begin_submission(planned.order)
+    resting = order_service.acknowledge_resting(submitting.order)
+    filled = order_service.apply_fill(order=resting.order, fill_size=Decimal("7.5"), filled_at=now)
+    position = position_service.record_entry_fill(
+        order=filled.order,
+        fill_size=Decimal("7.5"),
+        fill_price=Decimal("0.95"),
+        fair_value=_fair_value(entry_target="0.95"),
+        distribution_id="dist-1",
+        now=now,
+    )
+
+    assert position.position.ordinary_open_size == Decimal("7.5")
+    assert position.position.ordinary_passive_exit_threshold_size == Decimal("7.5")
 
 
 def test_exit_lifecycle_reduces_and_closes_position() -> None:

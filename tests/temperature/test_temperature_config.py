@@ -34,6 +34,10 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_city_high_accuracy_multiplier=Decimal("1.10"),
         polymarket_temperature_city_conservative_cities="Houston,Jakarta",
         polymarket_temperature_city_conservative_multiplier=Decimal("0.90"),
+        polymarket_temperature_ordinary_price_band_le_090_multiplier=Decimal("1.30"),
+        polymarket_temperature_ordinary_price_band_le_093_multiplier=Decimal("1.05"),
+        polymarket_temperature_ordinary_price_band_le_095_multiplier=Decimal("0.80"),
+        polymarket_temperature_ordinary_price_band_le_096_multiplier=Decimal("0.55"),
         polymarket_temperature_max_global_notional_usd=Decimal("120"),
     )
 
@@ -65,6 +69,10 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.risk.city_high_accuracy_multiplier == Decimal("1.10")
     assert config.risk.city_conservative_cities == ["houston", "jakarta"]
     assert config.risk.city_conservative_multiplier == Decimal("0.90")
+    assert config.risk.ordinary_price_band_le_090_multiplier == Decimal("1.30")
+    assert config.risk.ordinary_price_band_le_093_multiplier == Decimal("1.05")
+    assert config.risk.ordinary_price_band_le_095_multiplier == Decimal("0.80")
+    assert config.risk.ordinary_price_band_le_096_multiplier == Decimal("0.55")
     assert config.risk.max_global_notional_usd == Decimal("120")
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER
 

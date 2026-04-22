@@ -165,7 +165,10 @@ def _proposed_entry_size(
         candidate.side == "buy_no"
         and entry_source_from_candidate(candidate) is TemperatureEntrySource.ORDINARY
     ):
-        multiplier = _city_size_multiplier(event=event, risk=risk)
+        multiplier = _city_size_multiplier(event=event, risk=risk) * _ordinary_price_band_multiplier(
+            entry_price=candidate.market_price,
+            risk=risk,
+        )
         if buy_no_size_cap is not None:
             return (buy_no_size_cap * multiplier).quantize(Decimal("1.000000"))
         if risk.order_shares is not None:
@@ -193,6 +196,20 @@ def _city_size_multiplier(
         high_accuracy_city_keys=risk.city_high_accuracy_cities,
         conservative_city_keys=risk.city_conservative_cities,
     )
+
+
+def _ordinary_price_band_multiplier(
+    *,
+    entry_price: Decimal,
+    risk: TemperatureRiskConfig,
+) -> Decimal:
+    if entry_price <= Decimal("0.90"):
+        return risk.ordinary_price_band_le_090_multiplier
+    if entry_price <= Decimal("0.93"):
+        return risk.ordinary_price_band_le_093_multiplier
+    if entry_price <= Decimal("0.95"):
+        return risk.ordinary_price_band_le_095_multiplier
+    return risk.ordinary_price_band_le_096_multiplier
 
 
 class TemperatureCandidateSelector:

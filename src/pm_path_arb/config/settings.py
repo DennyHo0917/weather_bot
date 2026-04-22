@@ -161,6 +161,10 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_city_high_accuracy_multiplier: Decimal = Decimal("1.0")
     polymarket_temperature_city_conservative_cities: str | None = None
     polymarket_temperature_city_conservative_multiplier: Decimal = Decimal("1.0")
+    polymarket_temperature_ordinary_price_band_le_090_multiplier: Decimal = Decimal("1.25")
+    polymarket_temperature_ordinary_price_band_le_093_multiplier: Decimal = Decimal("1.00")
+    polymarket_temperature_ordinary_price_band_le_095_multiplier: Decimal = Decimal("0.75")
+    polymarket_temperature_ordinary_price_band_le_096_multiplier: Decimal = Decimal("0.50")
     polymarket_temperature_forecast_providers: str = "open_meteo,noaa_gfs,icon"
     polymarket_temperature_forecast_min_quorum: int = 3
     polymarket_temperature_forecast_soft_staleness_minutes: int = 90

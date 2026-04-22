@@ -1,6 +1,8 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+import pytest
+
 from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
@@ -207,7 +209,7 @@ def test_temperature_risk_policy_uses_venue_minimum_when_order_shares_are_unset(
 def test_temperature_risk_policy_applies_high_accuracy_city_multiplier() -> None:
     event = _event(city_key="nyc", display_name="New York, New York, United States")
     bucket = event.buckets[1]
-    fair_value = _fair_value("token-2", "0.40", "0.08", "0.27")
+    fair_value = _fair_value("token-2", "0.98", "0.08", "0.92")
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
             candidate_id="cand-high-accuracy",
@@ -216,8 +218,8 @@ def test_temperature_risk_policy_applies_high_accuracy_city_multiplier() -> None
             token_id=bucket.token_id,
             side="buy_no",
             fair_value=fair_value.fair_value,
-            market_price=Decimal("0.27"),
-            edge=Decimal("0.13"),
+            market_price=Decimal("0.92"),
+            edge=Decimal("0.06"),
             ev_net=Decimal("0.08"),
             forecast_snapshot_id="forecast-1",
             risk_status=CandidateRiskStatus.PENDING,
@@ -229,7 +231,7 @@ def test_temperature_risk_policy_applies_high_accuracy_city_multiplier() -> None
         fair_value=fair_value,
         bucket_index=1,
         bucket_width_c=1,
-        expected_entry_price=Decimal("0.27"),
+        expected_entry_price=Decimal("0.92"),
     )
 
     result = TemperatureRiskPolicyService().evaluate_candidates(
@@ -253,7 +255,7 @@ def test_temperature_risk_policy_applies_high_accuracy_city_multiplier() -> None
 def test_temperature_risk_policy_applies_env_configured_high_accuracy_city_multiplier() -> None:
     event = _event(city_key="seattle", display_name="Seattle, Washington, United States")
     bucket = event.buckets[1]
-    fair_value = _fair_value("token-2", "0.40", "0.08", "0.27")
+    fair_value = _fair_value("token-2", "0.98", "0.08", "0.92")
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
             candidate_id="cand-high-accuracy-configured",
@@ -262,8 +264,8 @@ def test_temperature_risk_policy_applies_env_configured_high_accuracy_city_multi
             token_id=bucket.token_id,
             side="buy_no",
             fair_value=fair_value.fair_value,
-            market_price=Decimal("0.27"),
-            edge=Decimal("0.13"),
+            market_price=Decimal("0.92"),
+            edge=Decimal("0.06"),
             ev_net=Decimal("0.08"),
             forecast_snapshot_id="forecast-1",
             risk_status=CandidateRiskStatus.PENDING,
@@ -275,7 +277,7 @@ def test_temperature_risk_policy_applies_env_configured_high_accuracy_city_multi
         fair_value=fair_value,
         bucket_index=1,
         bucket_width_c=1,
-        expected_entry_price=Decimal("0.27"),
+        expected_entry_price=Decimal("0.92"),
     )
 
     result = TemperatureRiskPolicyService().evaluate_candidates(
@@ -301,7 +303,7 @@ def test_temperature_risk_policy_applies_env_configured_high_accuracy_city_multi
 def test_temperature_risk_policy_applies_conservative_city_multiplier() -> None:
     event = _event(city_key="jakarta", display_name="Jakarta Pusat, Jakarta, Indonesia")
     bucket = event.buckets[1]
-    fair_value = _fair_value("token-2", "0.40", "0.08", "0.27")
+    fair_value = _fair_value("token-2", "0.98", "0.08", "0.92")
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
             candidate_id="cand-conservative",
@@ -310,8 +312,8 @@ def test_temperature_risk_policy_applies_conservative_city_multiplier() -> None:
             token_id=bucket.token_id,
             side="buy_no",
             fair_value=fair_value.fair_value,
-            market_price=Decimal("0.27"),
-            edge=Decimal("0.13"),
+            market_price=Decimal("0.92"),
+            edge=Decimal("0.06"),
             ev_net=Decimal("0.08"),
             forecast_snapshot_id="forecast-1",
             risk_status=CandidateRiskStatus.PENDING,
@@ -323,7 +325,7 @@ def test_temperature_risk_policy_applies_conservative_city_multiplier() -> None:
         fair_value=fair_value,
         bucket_index=1,
         bucket_width_c=1,
-        expected_entry_price=Decimal("0.27"),
+        expected_entry_price=Decimal("0.92"),
     )
 
     result = TemperatureRiskPolicyService().evaluate_candidates(
@@ -342,6 +344,61 @@ def test_temperature_risk_policy_applies_conservative_city_multiplier() -> None:
 
     assert len(result.approved) == 1
     assert result.approved[0].decision.proposed_size == Decimal("9.000000")
+
+
+@pytest.mark.parametrize(
+    ("market_price", "expected_size"),
+    [
+        (Decimal("0.88"), Decimal("12.500000")),
+        (Decimal("0.92"), Decimal("10.000000")),
+        (Decimal("0.95"), Decimal("7.500000")),
+        (Decimal("0.96"), Decimal("5.000000")),
+    ],
+)
+def test_temperature_risk_policy_applies_ordinary_price_band_multiplier(
+    market_price: Decimal,
+    expected_size: Decimal,
+) -> None:
+    event = _event(city_key="berlin", display_name="Berlin, Germany")
+    bucket = event.buckets[1]
+    fair_value = _fair_value("token-2", "0.99", "0.08", str(market_price))
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id=f"cand-price-band-{market_price}",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            side="buy_no",
+            fair_value=fair_value.fair_value,
+            market_price=market_price,
+            edge=Decimal("0.04"),
+            ev_net=Decimal("0.08"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="same_day_prediction_outside_range_no",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=1,
+        bucket_width_c=1,
+        expected_entry_price=market_price,
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert len(result.approved) == 1
+    assert result.approved[0].decision.proposed_size == expected_size
 
 
 def test_temperature_risk_policy_does_not_apply_city_multiplier_to_breakout_buy_no() -> None:
@@ -1366,7 +1423,7 @@ def test_temperature_risk_policy_allows_dual_source_entries_but_only_one_per_sou
         token_id="no-token-shared",
         bucket_probability=Decimal("1"),
         fair_value=Decimal("1"),
-        entry_price_target=Decimal("0.80"),
+        entry_price_target=Decimal("0.92"),
         exit_price_target=Decimal("0.99"),
         ev_net_entry=Decimal("0.19"),
         ev_net_exit=Decimal("1"),
@@ -1375,7 +1432,7 @@ def test_temperature_risk_policy_allows_dual_source_entries_but_only_one_per_sou
             fee_cost=Decimal("0"),
             fill_penalty=Decimal("0"),
             stale_penalty=Decimal("0"),
-            entry_price_assumption=Decimal("0.80"),
+            entry_price_assumption=Decimal("0.92"),
             exit_price_assumption=Decimal("0.99"),
         ),
     )
@@ -1387,8 +1444,8 @@ def test_temperature_risk_policy_allows_dual_source_entries_but_only_one_per_sou
             token_id="no-token-shared",
             side="buy_no",
             fair_value=Decimal("1"),
-            market_price=Decimal("0.80"),
-            edge=Decimal("0.20"),
+            market_price=Decimal("0.92"),
+            edge=Decimal("0.08"),
             ev_net=Decimal("0.19"),
             forecast_snapshot_id="forecast-1",
             decision_reason="same_day_prediction_outside_range_no",
@@ -1398,7 +1455,7 @@ def test_temperature_risk_policy_allows_dual_source_entries_but_only_one_per_sou
         fair_value=fair_value,
         bucket_index=0,
         bucket_width_c=1,
-        expected_entry_price=Decimal("0.80"),
+        expected_entry_price=Decimal("0.92"),
     )
     ordinary_2 = ordinary_1.model_copy(
         update={
@@ -1448,7 +1505,7 @@ def test_temperature_risk_policy_keeps_ordinary_buy_no_size_unchanged_by_breakou
         token_id="no-token-ordinary",
         bucket_probability=Decimal("1"),
         fair_value=Decimal("1"),
-        entry_price_target=Decimal("0.80"),
+        entry_price_target=Decimal("0.92"),
         exit_price_target=Decimal("0.99"),
         ev_net_entry=Decimal("0.19"),
         ev_net_exit=Decimal("1"),
@@ -1457,7 +1514,7 @@ def test_temperature_risk_policy_keeps_ordinary_buy_no_size_unchanged_by_breakou
             fee_cost=Decimal("0"),
             fill_penalty=Decimal("0"),
             stale_penalty=Decimal("0"),
-            entry_price_assumption=Decimal("0.80"),
+            entry_price_assumption=Decimal("0.92"),
             exit_price_assumption=Decimal("0.99"),
         ),
     )
@@ -1469,8 +1526,8 @@ def test_temperature_risk_policy_keeps_ordinary_buy_no_size_unchanged_by_breakou
             token_id="no-token-ordinary",
             side="buy_no",
             fair_value=Decimal("1"),
-            market_price=Decimal("0.80"),
-            edge=Decimal("0.20"),
+            market_price=Decimal("0.92"),
+            edge=Decimal("0.08"),
             ev_net=Decimal("0.19"),
             forecast_snapshot_id="forecast-1",
             decision_reason="same_day_prediction_outside_range_no",
@@ -1480,7 +1537,7 @@ def test_temperature_risk_policy_keeps_ordinary_buy_no_size_unchanged_by_breakou
         fair_value=fair_value,
         bucket_index=0,
         bucket_width_c=1,
-        expected_entry_price=Decimal("0.80"),
+        expected_entry_price=Decimal("0.92"),
     )
 
     result = TemperatureRiskPolicyService().evaluate_candidates(

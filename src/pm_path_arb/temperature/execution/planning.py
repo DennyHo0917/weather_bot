@@ -80,9 +80,12 @@ def _meets_passive_exit_inventory_threshold(
     position: PositionThesis,
     configured_order_shares: Decimal | None,
 ) -> bool:
-    if configured_order_shares is None or configured_order_shares <= 0:
+    effective_threshold = position.ordinary_passive_exit_threshold_size
+    if effective_threshold is None:
+        effective_threshold = configured_order_shares
+    if effective_threshold is None or effective_threshold <= 0:
         return False
-    return _ordinary_open_size(position) >= configured_order_shares
+    return _ordinary_open_size(position) >= effective_threshold
 
 
 def _ordinary_open_size(position: PositionThesis) -> Decimal:

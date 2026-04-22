@@ -68,12 +68,18 @@ The previous next-day re-anchor controls have been removed from the runtime and 
 - `POLYMARKET_TEMPERATURE_CITY_HIGH_ACCURACY_MULTIPLIER`
 - `POLYMARKET_TEMPERATURE_CITY_CONSERVATIVE_CITIES`
 - `POLYMARKET_TEMPERATURE_CITY_CONSERVATIVE_MULTIPLIER`
+- `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_090_MULTIPLIER`
+- `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_093_MULTIPLIER`
+- `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_095_MULTIPLIER`
+- `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_096_MULTIPLIER`
 
 These are the controls that currently determine entry size.
-The two city multipliers only affect buy-no entry sizing. The runtime currently applies the
-high-accuracy multiplier to the configured city pool and the conservative multiplier to the
-configured hot-bias city pool. If the city lists are omitted, the runtime falls back to the
-current built-in defaults.
+The city multipliers and ordinary price-band multipliers only affect ordinary `buy_no`
+entry sizing. They do not affect breakout sizing. The runtime applies the high-accuracy
+multiplier to the configured city pool, the conservative multiplier to the configured
+hot-bias city pool, and then applies the ordinary price-band multiplier based on the
+proposed ordinary entry price. If the city lists are omitted, the runtime falls back to
+the current built-in defaults.
 
 ## Compatibility Risk Fields
 

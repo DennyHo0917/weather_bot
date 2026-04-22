@@ -22,6 +22,7 @@ class PositionThesis(TemperatureBaseModel):
     ordinary_open_size: Decimal = Decimal("0")
     breakout_open_size: Decimal = Decimal("0")
     pullback_open_size: Decimal = Decimal("0")
+    ordinary_passive_exit_threshold_size: Decimal | None = None
     exit_required: bool = False
     created_at: datetime
     updated_at: datetime

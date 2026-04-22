@@ -151,6 +151,9 @@ def _apply_persisted_position_source_snapshot(
             "ordinary_open_size": scaled.ordinary_open_size,
             "breakout_open_size": scaled.breakout_open_size,
             "pullback_open_size": scaled.pullback_open_size,
+            "ordinary_passive_exit_threshold_size": (
+                scaled.ordinary_open_size if scaled.ordinary_open_size > 0 else None
+            ),
         }
     )
 
@@ -1215,6 +1218,7 @@ class TemperatureLivePortfolioReconciliationService:
                         created_at=now,
                         updated_at=now,
                     ),
+                    order=order,
                     source=order.entry_source,
                     fill_size=fill_size,
                 ),
@@ -1234,7 +1238,12 @@ class TemperatureLivePortfolioReconciliationService:
                 "latest_fair_value": order.price,
                 "latest_distribution_id": "live_observed_reconcile",
                 "open_size": new_open_size,
-                **_apply_entry_source_fill(existing_position, source=order.entry_source, fill_size=fill_size),
+                **_apply_entry_source_fill(
+                    existing_position,
+                    order=order,
+                    source=order.entry_source,
+                    fill_size=fill_size,
+                ),
                 "updated_at": now,
             }
         )
