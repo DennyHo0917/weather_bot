@@ -209,7 +209,9 @@ def _ordinary_price_band_multiplier(
         return risk.ordinary_price_band_le_093_multiplier
     if entry_price <= Decimal("0.95"):
         return risk.ordinary_price_band_le_095_multiplier
-    return risk.ordinary_price_band_le_096_multiplier
+    if entry_price <= Decimal("0.96"):
+        return risk.ordinary_price_band_le_096_multiplier
+    return Decimal("0")
 
 
 class TemperatureCandidateSelector:

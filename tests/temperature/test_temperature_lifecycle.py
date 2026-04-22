@@ -202,6 +202,28 @@ def test_build_exit_intent_uses_position_specific_ordinary_exit_threshold() -> N
     assert intent.size == Decimal("7.5")
 
 
+def test_build_exit_intent_clamps_stale_position_specific_threshold_to_remaining_inventory() -> None:
+    planner = TemperatureExecutionPlanner()
+
+    intent = planner.build_exit_intent(
+        position=_position(
+            exit_required=False,
+            open_size="3",
+            ordinary_open_size="3",
+            ordinary_passive_exit_threshold_size="7.5",
+        ),
+        bucket=_bucket(best_bid="0.55", best_ask="0.60"),
+        fair_value=_fair_value(exit_target="0.56", ev_net_exit="-0.01"),
+        execution=TemperatureExecutionConfig(),
+        now=datetime.now(UTC),
+        configured_order_shares=Decimal("10"),
+    )
+
+    assert intent.action is ExecutionIntentAction.EXIT
+    assert intent.price == Decimal("0.99")
+    assert intent.size == Decimal("3")
+
+
 def test_build_exit_intent_ignores_breakout_inventory_for_passive_exit_threshold() -> None:
     planner = TemperatureExecutionPlanner()
 

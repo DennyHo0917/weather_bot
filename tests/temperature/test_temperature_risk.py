@@ -401,6 +401,49 @@ def test_temperature_risk_policy_applies_ordinary_price_band_multiplier(
     assert result.approved[0].decision.proposed_size == expected_size
 
 
+def test_temperature_risk_policy_rejects_ordinary_price_above_096_band() -> None:
+    event = _event(city_key="berlin", display_name="Berlin, Germany")
+    bucket = event.buckets[1]
+    fair_value = _fair_value("token-2", "0.99", "0.08", "0.97")
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-price-band-097",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            side="buy_no",
+            fair_value=fair_value.fair_value,
+            market_price=Decimal("0.97"),
+            edge=Decimal("0.02"),
+            ev_net=Decimal("0.08"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="same_day_prediction_outside_range_no",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=1,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.97"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert result.approved == []
+    assert result.rejected[0].reason == "below_min_order_size"
+
+
 def test_temperature_risk_policy_does_not_apply_city_multiplier_to_breakout_buy_no() -> None:
     event = _event(
         city_key="nyc",
