@@ -109,6 +109,9 @@ class _FakeLogger:
     def info(self, message: str, *args) -> None:
         self.messages.append(message % args if args else message)
 
+    def warning(self, message: str, *args) -> None:
+        self.messages.append(message % args if args else message)
+
     def error(self, message: str, *args) -> None:
         self.messages.append(message % args if args else message)
 
@@ -119,6 +122,18 @@ class _FakeTelegramNotifier:
 
     def send_cycle_update(self, *, summary: str, table: str | None = None) -> None:
         self.calls.append((summary, table))
+
+
+class _FailOnceTelegramNotifier(_FakeTelegramNotifier):
+    def __init__(self) -> None:
+        super().__init__()
+        self.attempts = 0
+
+    def send_cycle_update(self, *, summary: str, table: str | None = None) -> None:
+        self.attempts += 1
+        if self.attempts == 1:
+            raise RuntimeError("telegram unavailable")
+        super().send_cycle_update(summary=summary, table=table)
 
 
 class _IntentRunner(_FakeRunner):
@@ -210,6 +225,28 @@ class _BreakoutThenGlobalRunner(_IntentRunner):
         if self._calls == 1:
             return _BreakoutPollRunner().run_cycle(cycle_number)
         return super().run_cycle(cycle_number)
+
+
+class _MaintenanceThenTwoGlobalRunner(_IntentRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self._calls = 0
+
+    def stop_reason(self) -> str | None:
+        return "test_stop" if self._calls >= 3 else None
+
+    def run_cycle(self, cycle_number: int) -> TemperaturePaperCycleReport:
+        self._calls += 1
+        report = super().run_cycle(cycle_number)
+        if self._calls == 1:
+            return report.model_copy(
+                update={
+                    "discovery_mode": "t1_maintenance",
+                    "resolved_city_count": 0,
+                    "eligible_event_count": 12,
+                }
+            )
+        return report
 
 
 class _AlwaysFailRunner(_FakeRunner):
@@ -459,7 +496,7 @@ def test_temperature_paper_daemon_keeps_maintenance_cycles_silent() -> None:
     daemon.run(max_cycles=1)
 
     assert logger.messages == []
-    assert telegram.calls == []
+    assert len(telegram.calls) == 1
 
 
 def test_temperature_paper_daemon_rolls_unsurfaced_orders_into_next_surface() -> None:
@@ -483,6 +520,53 @@ def test_temperature_paper_daemon_rolls_unsurfaced_orders_into_next_surface() ->
     assert table is not None
     assert table.count("London 2026-04-03") == 2
     assert table.count("Shanghai 2026-04-04") == 2
+
+
+def test_temperature_paper_daemon_retries_failed_telegram_summary_on_next_surface() -> None:
+    logger = _FakeLogger()
+    telegram = _FailOnceTelegramNotifier()
+    stop_event = _FakeStopEvent()
+    daemon = TemperaturePaperDaemonService(
+        cycle_runner=_MaintenanceThenTwoGlobalRunner(),
+        logger=logger,
+        stop_event=stop_event,
+        telegram_notifier=telegram,
+    )
+
+    report = daemon.run(max_cycles=3)
+
+    assert report.stop_reason == "max_cycles_reached"
+    assert telegram.attempts == 2
+    assert len(telegram.calls) == 1
+    summary, table = telegram.calls[0]
+    assert "NO 获批 6 条" in summary
+    assert "入场提交 3 条/成交 0 条" in summary
+    assert table is not None
+    assert table.count("London 2026-04-03") == 3
+    assert table.count("Shanghai 2026-04-04") == 3
+    assert any("telegram 推送失败" in message for message in logger.messages)
+
+
+def test_temperature_paper_daemon_flushes_unsurfaced_orders_before_stop() -> None:
+    logger = _FakeLogger()
+    telegram = _FakeTelegramNotifier()
+    daemon = TemperaturePaperDaemonService(
+        cycle_runner=_MaintenanceRunner(),
+        logger=logger,
+        telegram_notifier=telegram,
+    )
+
+    report = daemon.run(max_cycles=1)
+
+    assert report.stop_reason == "max_cycles_reached"
+    assert len(telegram.calls) == 1
+    summary, table = telegram.calls[0]
+    assert summary.startswith("停止前补发过去 10 分钟下单汇总：")
+    assert "NO 获批 2 条" in summary
+    assert "入场提交 1 条/成交 0 条" in summary
+    assert table is not None
+    assert "London 2026-04-03" in table
+    assert "Shanghai 2026-04-04" in table
 
 
 def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:

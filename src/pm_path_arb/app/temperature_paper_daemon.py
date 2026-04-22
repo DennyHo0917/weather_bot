@@ -11,6 +11,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from email.utils import parsedate_to_datetime
 from math import ceil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -125,6 +126,22 @@ def _merge_execution_summaries(
     if len(merged.top_yes_summaries) > 3:
         merged.top_yes_summaries = merged.top_yes_summaries[:3]
     return merged
+
+
+def _format_execution_summary_message(
+    summary: TemperatureExecutionSummary,
+    *,
+    prefix: str,
+) -> str:
+    top_yes = "；".join(summary.top_yes_summaries) if summary.top_yes_summaries else "无"
+    return (
+        f"{prefix}："
+        f"YES 筛选 {summary.screened_buy_yes_count} 条，"
+        f"NO 获批 {summary.approved_buy_no_count} 条，"
+        f"入场提交 {summary.submitted_entry_count} 条/成交 {summary.filled_entry_count} 条，"
+        f"离场提交 {summary.submitted_exit_count} 条/成交 {summary.filled_exit_count} 条，"
+        f"Top YES：{top_yes}"
+    )
 
 
 def _apply_execution_summary_to_cycle_report(cycle_report, summary: TemperatureExecutionSummary):
@@ -1050,6 +1067,7 @@ class TemperaturePaperDaemonService:
         self._report_model = report_model or TemperaturePaperDaemonReport
         self._deferred_execution_lock = threading.Lock()
         self._deferred_execution_summaries: list[TemperatureExecutionSummary] = []
+        self._pending_telegram_execution_summary: TemperatureExecutionSummary | None = None
 
     @staticmethod
     def _log_context(*, run_id: str, discovery_mode: str | None = None) -> str:
@@ -1093,20 +1111,60 @@ class TemperaturePaperDaemonService:
     def _buffer_unsurfaced_cycle_report(self, cycle_report) -> None:
         self._buffer_execution_summary(_execution_summary_from_cycle_report(cycle_report))
 
-    def _drain_deferred_execution_summaries(self) -> list[TemperatureExecutionSummary]:
+    def _snapshot_deferred_execution_summaries(self) -> list[TemperatureExecutionSummary]:
         with self._deferred_execution_lock:
-            summaries = list(self._deferred_execution_summaries)
+            return list(self._deferred_execution_summaries)
+
+    def _clear_deferred_execution_summaries(self) -> None:
+        with self._deferred_execution_lock:
             self._deferred_execution_summaries.clear()
-        return summaries
 
     def _prepare_surfaced_cycle_report(self, cycle_report):
-        deferred = self._drain_deferred_execution_summaries()
+        deferred = self._snapshot_deferred_execution_summaries()
         if not deferred:
             return cycle_report
         merged = _merge_execution_summaries(
             [*deferred, _execution_summary_from_cycle_report(cycle_report)]
         )
         return _apply_execution_summary_to_cycle_report(cycle_report, merged)
+
+    def _prepare_telegram_cycle_report(self, cycle_report):
+        pending = self._pending_telegram_execution_summary
+        if pending is None:
+            return cycle_report
+        merged = _merge_execution_summaries(
+            [pending, _execution_summary_from_cycle_report(cycle_report)]
+        )
+        return _apply_execution_summary_to_cycle_report(cycle_report, merged)
+
+    def _flush_final_telegram_summary(self) -> None:
+        if self._telegram_notifier is None:
+            self._pending_telegram_execution_summary = None
+            self._clear_deferred_execution_summaries()
+            return
+        summaries = self._snapshot_deferred_execution_summaries()
+        if self._pending_telegram_execution_summary is not None:
+            summaries.insert(0, self._pending_telegram_execution_summary)
+        if not summaries:
+            return
+        merged = _merge_execution_summaries(summaries)
+        if _execution_summary_is_empty(merged):
+            return
+        summary = _format_execution_summary_message(
+            merged,
+            prefix="停止前补发过去 10 分钟下单汇总",
+        )
+        table = _format_cycle_intent_telegram_table(
+            SimpleNamespace(intent_rows=merged.intent_rows)
+        )
+        try:
+            self._telegram_notifier.send_cycle_update(summary=summary, table=table)
+        except Exception as exc:  # pragma: no cover - network dependent
+            if self._logger is not None:
+                self._logger.warning("telegram 停止前补发失败：%s", exc)
+            return
+        self._pending_telegram_execution_summary = None
+        self._clear_deferred_execution_summaries()
 
     def run(self, *, max_cycles: int | None = None) -> TemperaturePaperDaemonReport:
         started_at = utc_now()
@@ -1165,6 +1223,7 @@ class TemperaturePaperDaemonService:
                 if surfaced:
                     cycle_report = self._prepare_surfaced_cycle_report(cycle_report)
                     cycles[-1] = cycle_report
+                    self._clear_deferred_execution_summaries()
                 else:
                     self._buffer_unsurfaced_cycle_report(cycle_report)
                 surfaced_cycle_number = sum(
@@ -1188,14 +1247,29 @@ class TemperaturePaperDaemonService:
                         self._logger.info(intent_table)
                 else:
                     intent_table = _format_cycle_intent_table(cycle_report)
-                telegram_intent_table = _format_cycle_intent_telegram_table(cycle_report)
+                telegram_cycle_report = (
+                    self._prepare_telegram_cycle_report(cycle_report)
+                    if surfaced
+                    else cycle_report
+                )
+                telegram_summary = _format_cycle_summary(
+                    telegram_cycle_report,
+                    display_cycle_number=surfaced_cycle_number,
+                )
+                telegram_intent_table = _format_cycle_intent_telegram_table(
+                    telegram_cycle_report
+                )
                 if self._telegram_notifier is not None and surfaced:
                     try:
                         self._telegram_notifier.send_cycle_update(
-                            summary=surface_summary,
+                            summary=telegram_summary,
                             table=telegram_intent_table,
                         )
+                        self._pending_telegram_execution_summary = None
                     except Exception as exc:  # pragma: no cover - network dependent
+                        self._pending_telegram_execution_summary = (
+                            _execution_summary_from_cycle_report(telegram_cycle_report)
+                        )
                         if self._logger is not None:
                             self._logger.warning("telegram 推送失败：%s", exc)
                 if system_run.status in {SystemRunState.DEGRADED, SystemRunState.PAUSED}:
@@ -1352,6 +1426,7 @@ class TemperaturePaperDaemonService:
                     self._stop_reason = "manual_stop"
                 break
 
+        self._flush_final_telegram_summary()
         system_run, stop_records = self._runtime_controller.graceful_stop(
             system_run,
             trigger=self._stop_reason or "daemon_stop",
