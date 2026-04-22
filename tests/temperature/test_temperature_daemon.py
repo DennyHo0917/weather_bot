@@ -431,7 +431,7 @@ def test_temperature_paper_daemon_logs_intent_table() -> None:
 
     daemon.run(max_cycles=1)
 
-    intent_log = next(message for message in logger.messages if "本轮下单执行结果" in message)
+    intent_log = next(message for message in logger.messages if "过去 10 分钟下单执行结果" in message)
     assert "市场名称" in intent_log
     assert "执行状态" in intent_log
     assert "模型预测概率" not in intent_log
@@ -517,7 +517,7 @@ def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:
     telegram_table = _format_cycle_intent_telegram_table(cycle)
 
     assert telegram_table is not None
-    assert "本轮下单执行结果：" in telegram_table
+    assert "过去 10 分钟下单执行结果：" in telegram_table
     assert "市场名称" in telegram_table
     assert "当地时间" in telegram_table
     assert "方向" in telegram_table

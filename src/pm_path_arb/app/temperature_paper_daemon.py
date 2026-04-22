@@ -499,6 +499,7 @@ def _format_cycle_summary(
     warning_suffix = _format_catalog_warning_summary(catalog_warnings=catalog_warnings)
     return (
         f"第 {visible_cycle_number} 轮完成："
+        f"过去 10 分钟汇总，"
         f"解析城市 {cycle.resolved_city_count} 个，"
         f"可交易事件 {cycle.eligible_event_count} 个，"
         f"YES 筛选 {screened_buy_yes_count} 条，"
@@ -580,7 +581,7 @@ def _format_cycle_intent_table(cycle) -> str | None:
         padded = [_pad_display(cell, width) for cell, width in zip(cells, column_widths, strict=True)]
         return "| " + " | ".join(padded) + " |"
 
-    lines = ["本轮下单执行结果：", _render_separator(), _render_row(headers), _render_separator()]
+    lines = ["过去 10 分钟下单执行结果：", _render_separator(), _render_row(headers), _render_separator()]
     for table_row in table_rows:
         lines.append(_render_row(table_row))
     lines.append(_render_separator())
@@ -630,7 +631,7 @@ def _format_cycle_intent_telegram_table(cycle) -> str | None:
         padded = [_pad_display(cell, width) for cell, width in zip(cells, column_widths, strict=True)]
         return "| " + " | ".join(padded) + " |"
 
-    lines = ["本轮下单执行结果：", _render_separator(), _render_row(headers), _render_separator()]
+    lines = ["过去 10 分钟下单执行结果：", _render_separator(), _render_row(headers), _render_separator()]
     for table_row in table_rows:
         lines.append(_render_row(table_row))
     lines.append(_render_separator())
