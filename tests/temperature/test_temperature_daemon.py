@@ -462,6 +462,29 @@ def test_temperature_paper_daemon_keeps_maintenance_cycles_silent() -> None:
     assert telegram.calls == []
 
 
+def test_temperature_paper_daemon_rolls_unsurfaced_orders_into_next_surface() -> None:
+    logger = _FakeLogger()
+    telegram = _FakeTelegramNotifier()
+    stop_event = _FakeStopEvent()
+    daemon = TemperaturePaperDaemonService(
+        cycle_runner=_MaintenanceThenGlobalRunner(),
+        logger=logger,
+        stop_event=stop_event,
+        telegram_notifier=telegram,
+    )
+
+    report = daemon.run(max_cycles=2)
+
+    assert report.stop_reason == "max_cycles_reached"
+    assert len(telegram.calls) == 1
+    summary, table = telegram.calls[0]
+    assert "NO 获批 4 条" in summary
+    assert "入场提交 2 条/成交 0 条" in summary
+    assert table is not None
+    assert table.count("London 2026-04-03") == 2
+    assert table.count("Shanghai 2026-04-04") == 2
+
+
 def test_temperature_paper_daemon_formats_telegram_table_in_chinese() -> None:
     cycle = TemperaturePaperCycleReport(
         cycle_number=1,

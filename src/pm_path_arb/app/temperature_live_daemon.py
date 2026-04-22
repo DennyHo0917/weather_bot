@@ -3161,7 +3161,11 @@ class TemperatureLiveDaemonService(TemperaturePaperDaemonService):
             return
         while not self._stop_event.is_set():
             try:
-                breakout_poll()
+                session_result = breakout_poll()
+                if session_result is not None:
+                    self._buffer_execution_summary(
+                        build_temperature_execution_summary(session_result)
+                    )
             except CycleStopRequestedError:
                 return
             except Exception as exc:  # pragma: no cover - thread timing dependent

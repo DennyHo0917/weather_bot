@@ -80,6 +80,69 @@ class TemperatureExecutionSummary(BaseModel):
     intent_rows: list[TemperatureIntentLogRow] = Field(default_factory=list)
 
 
+def _execution_summary_is_empty(summary: TemperatureExecutionSummary) -> bool:
+    return (
+        summary.screened_buy_yes_count == 0
+        and summary.approved_buy_no_count == 0
+        and summary.submitted_entry_count == 0
+        and summary.filled_entry_count == 0
+        and summary.submitted_exit_count == 0
+        and summary.filled_exit_count == 0
+        and not summary.top_yes_summaries
+        and not summary.intent_rows
+    )
+
+
+def _execution_summary_from_cycle_report(cycle_report) -> TemperatureExecutionSummary:
+    return TemperatureExecutionSummary(
+        screened_buy_yes_count=int(getattr(cycle_report, "screened_buy_yes_count", 0) or 0),
+        approved_buy_no_count=int(getattr(cycle_report, "approved_buy_no_count", 0) or 0),
+        submitted_entry_count=int(getattr(cycle_report, "submitted_entry_count", 0) or 0),
+        filled_entry_count=int(getattr(cycle_report, "filled_entry_count", 0) or 0),
+        submitted_exit_count=int(getattr(cycle_report, "submitted_exit_count", 0) or 0),
+        filled_exit_count=int(getattr(cycle_report, "filled_exit_count", 0) or 0),
+        top_yes_summaries=list(getattr(cycle_report, "top_yes_summaries", []) or []),
+        intent_rows=list(getattr(cycle_report, "intent_rows", []) or []),
+    )
+
+
+def _merge_execution_summaries(
+    summaries: list[TemperatureExecutionSummary],
+) -> TemperatureExecutionSummary:
+    merged = TemperatureExecutionSummary()
+    for summary in summaries:
+        merged.screened_buy_yes_count += summary.screened_buy_yes_count
+        merged.approved_buy_no_count += summary.approved_buy_no_count
+        merged.submitted_entry_count += summary.submitted_entry_count
+        merged.filled_entry_count += summary.filled_entry_count
+        merged.submitted_exit_count += summary.submitted_exit_count
+        merged.filled_exit_count += summary.filled_exit_count
+        for top_yes_summary in summary.top_yes_summaries:
+            if top_yes_summary in merged.top_yes_summaries:
+                continue
+            merged.top_yes_summaries.append(top_yes_summary)
+        merged.intent_rows.extend(summary.intent_rows)
+    if len(merged.top_yes_summaries) > 3:
+        merged.top_yes_summaries = merged.top_yes_summaries[:3]
+    return merged
+
+
+def _apply_execution_summary_to_cycle_report(cycle_report, summary: TemperatureExecutionSummary):
+    report_fields = getattr(type(cycle_report), "model_fields", {})
+    update = {
+        "screened_buy_yes_count": summary.screened_buy_yes_count,
+        "approved_buy_no_count": summary.approved_buy_no_count,
+        "submitted_entry_count": summary.submitted_entry_count,
+        "filled_entry_count": summary.filled_entry_count,
+        "submitted_exit_count": summary.submitted_exit_count,
+        "filled_exit_count": summary.filled_exit_count,
+        "intent_rows": summary.intent_rows,
+    }
+    if "top_yes_summaries" in report_fields:
+        update["top_yes_summaries"] = summary.top_yes_summaries
+    return cycle_report.model_copy(update=update)
+
+
 def _display_width(text: str) -> int:
     width = 0
     for char in text:
@@ -984,6 +1047,8 @@ class TemperaturePaperDaemonService:
         self._heartbeat_path = heartbeat_path
         self._telegram_notifier = telegram_notifier
         self._report_model = report_model or TemperaturePaperDaemonReport
+        self._deferred_execution_lock = threading.Lock()
+        self._deferred_execution_summaries: list[TemperatureExecutionSummary] = []
 
     @staticmethod
     def _log_context(*, run_id: str, discovery_mode: str | None = None) -> str:
@@ -1017,6 +1082,30 @@ class TemperaturePaperDaemonService:
             return False
         recover(error)
         return True
+
+    def _buffer_execution_summary(self, summary: TemperatureExecutionSummary) -> None:
+        if _execution_summary_is_empty(summary):
+            return
+        with self._deferred_execution_lock:
+            self._deferred_execution_summaries.append(summary)
+
+    def _buffer_unsurfaced_cycle_report(self, cycle_report) -> None:
+        self._buffer_execution_summary(_execution_summary_from_cycle_report(cycle_report))
+
+    def _drain_deferred_execution_summaries(self) -> list[TemperatureExecutionSummary]:
+        with self._deferred_execution_lock:
+            summaries = list(self._deferred_execution_summaries)
+            self._deferred_execution_summaries.clear()
+        return summaries
+
+    def _prepare_surfaced_cycle_report(self, cycle_report):
+        deferred = self._drain_deferred_execution_summaries()
+        if not deferred:
+            return cycle_report
+        merged = _merge_execution_summaries(
+            [*deferred, _execution_summary_from_cycle_report(cycle_report)]
+        )
+        return _apply_execution_summary_to_cycle_report(cycle_report, merged)
 
     def run(self, *, max_cycles: int | None = None) -> TemperaturePaperDaemonReport:
         started_at = utc_now()
@@ -1071,6 +1160,12 @@ class TemperaturePaperDaemonService:
                 cycles.append(cycle_report)
                 consecutive_failures = 0
                 override_wait_seconds = None
+                surfaced = self._should_surface_cycle(cycle_report)
+                if surfaced:
+                    cycle_report = self._prepare_surfaced_cycle_report(cycle_report)
+                    cycles[-1] = cycle_report
+                else:
+                    self._buffer_unsurfaced_cycle_report(cycle_report)
                 surfaced_cycle_number = sum(
                     1 for completed_cycle in cycles if self._should_surface_cycle(completed_cycle)
                 )
@@ -1078,7 +1173,7 @@ class TemperaturePaperDaemonService:
                     cycle_report,
                     display_cycle_number=surfaced_cycle_number,
                 )
-                if self._logger is not None and self._should_surface_cycle(cycle_report):
+                if self._logger is not None and surfaced:
                     self._logger.info(
                         "%s temperature paper daemon %s",
                         self._log_context(
@@ -1093,7 +1188,7 @@ class TemperaturePaperDaemonService:
                 else:
                     intent_table = _format_cycle_intent_table(cycle_report)
                 telegram_intent_table = _format_cycle_intent_telegram_table(cycle_report)
-                if self._telegram_notifier is not None and self._should_surface_cycle(cycle_report):
+                if self._telegram_notifier is not None and surfaced:
                     try:
                         self._telegram_notifier.send_cycle_update(
                             summary=surface_summary,

@@ -12,6 +12,10 @@ from pm_path_arb.app.temperature_live_daemon import (
     TemperatureLiveDaemonReport,
 )
 from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperCycleReport
+from pm_path_arb.app.temperature_paper_daemon import (
+    TemperatureExecutionSummary,
+    TemperatureIntentLogRow,
+)
 from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
@@ -149,6 +153,18 @@ class _FakeBackgroundBreakoutRunner(_FakeLiveRunner):
         return super().run_cycle(cycle_number)
 
 
+class _FakeBackgroundBreakoutSummaryRunner(_FakeStructuredLiveRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.background_calls = 0
+
+    def run_background_breakout_poll(self):
+        self.background_calls += 1
+        if self.background_calls == 1:
+            return object()
+        return None
+
+
 class _FakeStopEvent:
     def __init__(self) -> None:
         self.waits = []
@@ -173,6 +189,14 @@ class _FakeLogger:
         if args:
             message = message % args
         self.messages.append(message)
+
+
+class _FakeTelegramNotifier:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+
+    def send_cycle_update(self, *, summary: str, table: str | None = None) -> None:
+        self.calls.append((summary, table))
 
 
 class _FakeTradingClient:
@@ -1173,6 +1197,60 @@ def test_temperature_live_daemon_starts_background_breakout_watcher(monkeypatch)
 
     assert report.cycle_count == 1
     assert runner.background_calls >= 1
+
+
+def test_temperature_live_daemon_merges_background_breakout_orders_into_telegram_summary(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        TemperatureLiveDaemonService,
+        "_next_wait_seconds",
+        lambda self, *, backoff_override_seconds=None: 0,
+    )
+    monkeypatch.setattr(
+        TemperatureLiveDaemonService,
+        "_initial_start_wait_seconds",
+        lambda self: 0,
+    )
+    monkeypatch.setattr(
+        "pm_path_arb.app.temperature_live_daemon.build_temperature_execution_summary",
+        lambda session_result: TemperatureExecutionSummary(
+            approved_buy_no_count=1,
+            submitted_entry_count=1,
+            intent_rows=[
+                TemperatureIntentLogRow(
+                    market_name="Lagos 2026-04-21",
+                    local_time="2026-04-21 18:15",
+                    direction="买NO",
+                    bucket_label="≤28°C",
+                    price="0.967",
+                    shares="50",
+                    predicted_temperature="33°C",
+                    execution_status="已提交",
+                )
+            ],
+        ),
+    )
+    telegram = _FakeTelegramNotifier()
+    runner = _FakeBackgroundBreakoutSummaryRunner()
+    daemon = TemperatureLiveDaemonService(
+        cycle_runner=runner,
+        stop_event=threading.Event(),
+        telegram_notifier=telegram,
+        report_model=TemperatureLiveDaemonReport,
+    )
+
+    report = daemon.run(max_cycles=1)
+
+    assert report.cycle_count == 1
+    assert runner.background_calls >= 1
+    assert len(telegram.calls) == 1
+    summary, table = telegram.calls[0]
+    assert "NO 获批 1 条" in summary
+    assert "入场提交 1 条/成交 0 条" in summary
+    assert table is not None
+    assert "Lagos 2026-04-21" in table
+    assert "已提交" in table
 
 
 def test_temperature_live_daemon_waits_for_next_hour_on_start(monkeypatch) -> None:
