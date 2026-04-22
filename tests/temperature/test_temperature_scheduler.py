@@ -2438,6 +2438,16 @@ class _RestingExitMaintenanceService:
         )
 
 
+class _CaptureMaintenanceService:
+    def __init__(self) -> None:
+        self.seen_configured_order_shares: Decimal | None = None
+
+    def review_event(self, *, event, now, **kwargs):
+        del event, now
+        self.seen_configured_order_shares = kwargs.get("configured_order_shares")
+        return TemperatureMaintenanceCycleResult()
+
+
 class _PassthroughExecutionBackend:
     def execute_batch(
         self,
@@ -3483,3 +3493,42 @@ def test_temperature_scheduler_executes_breakout_only_entries_without_inventory_
     assert batch.outputs[0].maintenance_result.execution_intents == []
     assert batch.outputs[0].execution_result is not None
     assert backend.seen_actions == ["create"]
+
+
+def test_temperature_scheduler_passes_city_scaled_order_shares_to_maintenance() -> None:
+    now = datetime.now(UTC)
+    maintenance = _CaptureMaintenanceService()
+    scheduler = TemperaturePaperScheduler(
+        runtime=_FakeRuntime(),
+        maintenance_service=maintenance,
+    )
+    run = TemperatureRun(
+        run_id="scheduler-city-sized-maintenance",
+        mode=TemperatureRuntimeMode.PAPER,
+        status=TemperatureRunState.READY,
+        started_at=now,
+        updated_at=now,
+    )
+
+    scheduler.run_batch(
+        run=run,
+        cycle_inputs=[
+            TemperaturePaperCycleInput(
+                event=_event("event-jakarta", "token-jakarta", "jakarta"),
+                distribution=_distribution("dist-jakarta", "jakarta", 21),
+                forecast_snapshot=_forecast_snapshot("forecast-jakarta", "jakarta", "21"),
+            )
+        ],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            city_conservative_multiplier=Decimal("0.90"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert maintenance.seen_configured_order_shares == Decimal("9.000000")

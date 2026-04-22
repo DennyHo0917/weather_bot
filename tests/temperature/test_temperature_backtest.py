@@ -23,14 +23,19 @@ from pm_path_arb.temperature.models import (
     TemperatureDistribution,
     TemperatureMarketEvent,
 )
+from pm_path_arb.temperature.models.system import CycleSummaryRecord, PricingSnapshot, TemperatureRun
+from pm_path_arb.temperature.orchestration.cycle import TemperatureEntryCycleResult
 from pm_path_arb.temperature.orchestration import TemperaturePaperCycleInput
+from pm_path_arb.temperature.risk import RiskEvaluationBatch
 from pm_path_arb.temperature.types import (
     ForecastLifecycleState,
     ProviderKind,
     ProviderStatus,
+    TemperatureAlphaStatus,
     TemperatureBucketShape,
     TemperatureMetric,
     TemperatureMarketState,
+    TemperatureRunState,
     TemperatureRuntimeMode,
 )
 
@@ -129,6 +134,61 @@ def _global_scan_strategy_config() -> TemperatureStrategyConfig:
     )
 
 
+class _RecordingBacktestRuntime:
+    def __init__(self) -> None:
+        self.seen_kwargs: list[dict] = []
+
+    def start(self, *, active_city_keys, now, run_id=None):
+        return (
+            TemperatureRun(
+                run_id=run_id or "backtest-recording-runtime",
+                mode=TemperatureRuntimeMode.BACKTEST,
+                status=TemperatureRunState.READY,
+                active_city_keys=list(active_city_keys),
+                started_at=now,
+                updated_at=now,
+            ),
+            [],
+        )
+
+    def run_entry_cycle(self, **kwargs):
+        self.seen_kwargs.append(kwargs)
+        event = kwargs["event"]
+        distribution = kwargs["distribution"]
+        forecast_snapshot = kwargs["forecast_snapshot"]
+        now = kwargs["now"]
+        run = kwargs["run"]
+        return (
+            TemperatureEntryCycleResult(risk_batch=RiskEvaluationBatch()),
+            PricingSnapshot(
+                snapshot_id=f"pricing:{event.market_event_id}",
+                market_event_id=event.market_event_id,
+                city_key=event.city_key,
+                target_date=event.target_date,
+                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                distribution_id=distribution.distribution_id,
+                fair_values=[],
+                created_at=now,
+            ),
+            CycleSummaryRecord(
+                summary_id=f"summary:{event.market_event_id}",
+                run_id=run.run_id,
+                mode=TemperatureRuntimeMode.BACKTEST,
+                city_key=event.city_key,
+                target_date=event.target_date,
+                market_event_id=event.market_event_id,
+                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                distribution_id=distribution.distribution_id,
+                fair_value_count=0,
+                candidate_count=0,
+                risk_approved_count=0,
+                intent_count=0,
+                alpha_status=TemperatureAlphaStatus.DISABLED,
+                created_at=now,
+            ),
+        )
+
+
 def test_temperature_backtest_simulator_reports_positive_pnl_for_winning_bucket() -> None:
     result = TemperatureBacktestSimulator().run(
         strategy_config=_strategy_config(),
@@ -214,3 +274,51 @@ def test_temperature_backtest_derives_active_city_keys_when_global_scan_config_i
     )
 
     assert result.run.active_city_keys == ["london"]
+
+
+def test_temperature_backtest_passes_city_entry_hour_overrides_to_runtime() -> None:
+    runtime = _RecordingBacktestRuntime()
+    simulator = TemperatureBacktestSimulator(runtime=runtime)
+    event = _event().model_copy(
+        update={
+            "city_key": "nyc",
+            "display_name": "New York, New York, United States",
+            "timezone": "America/New_York",
+        }
+    )
+    strategy_config = TemperatureStrategyConfig(
+        universe=TemperatureUniverseConfig(
+            target_cities=["nyc"],
+            local_start_time=datetime(2026, 4, 1, 5, 0, tzinfo=UTC).time(),
+            city_entry_hour_map={"new york": datetime(2026, 4, 1, 2, 0, tzinfo=UTC).time()},
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(),
+        risk=TemperatureRiskConfig(),
+        runtime=TemperatureRuntimeConfig(mode=TemperatureRuntimeMode.BACKTEST),
+    )
+
+    simulator.run(
+        strategy_config=strategy_config,
+        backtest_input=TemperatureBacktestInput(
+            cycles=[
+                TemperaturePaperCycleInput(
+                    event=event,
+                    distribution=_distribution(),
+                    forecast_snapshot=_forecast_snapshot(),
+                )
+            ],
+            resolution_payouts_by_token={"token-1": Decimal("1.0")},
+        ),
+        now=datetime.now(UTC),
+        run_id="backtest-city-gate",
+    )
+
+    assert len(runtime.seen_kwargs) == 1
+    assert runtime.seen_kwargs[0]["same_day_buy_no_start_local_time"] == datetime(
+        2026, 4, 1, 5, 0, tzinfo=UTC
+    ).time()
+    assert runtime.seen_kwargs[0]["same_day_buy_no_start_local_time_by_city"] == {
+        "new york": datetime(2026, 4, 1, 2, 0, tzinfo=UTC).time()
+    }

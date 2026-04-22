@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import TypeVar
 
 T = TypeVar("T")
@@ -85,3 +86,17 @@ def is_high_accuracy_city(*, city_key: str | None = None, display_name: str | No
 
 def is_conservative_city(*, city_key: str | None = None, display_name: str | None = None) -> bool:
     return any(key in _CONSERVATIVE_CITY_KEYS for key in city_policy_lookup_keys(city_key, display_name))
+
+
+def city_size_multiplier(
+    *,
+    city_key: str | None = None,
+    display_name: str | None = None,
+    high_accuracy_multiplier: Decimal = Decimal("1.0"),
+    conservative_multiplier: Decimal = Decimal("1.0"),
+) -> Decimal:
+    if is_conservative_city(city_key=city_key, display_name=display_name):
+        return conservative_multiplier
+    if is_high_accuracy_city(city_key=city_key, display_name=display_name):
+        return high_accuracy_multiplier
+    return Decimal("1.0")
