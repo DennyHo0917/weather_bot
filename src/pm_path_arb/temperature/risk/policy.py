@@ -187,6 +187,8 @@ def _city_size_multiplier(
         display_name=event.display_name,
         high_accuracy_multiplier=risk.city_high_accuracy_multiplier,
         conservative_multiplier=risk.city_conservative_multiplier,
+        high_accuracy_city_keys=risk.city_high_accuracy_cities,
+        conservative_city_keys=risk.city_conservative_cities,
     )
 
 

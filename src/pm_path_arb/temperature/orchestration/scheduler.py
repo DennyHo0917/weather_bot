@@ -71,6 +71,8 @@ def _effective_ordinary_order_shares_for_event(
         display_name=event.display_name,
         high_accuracy_multiplier=risk.city_high_accuracy_multiplier,
         conservative_multiplier=risk.city_conservative_multiplier,
+        high_accuracy_city_keys=risk.city_high_accuracy_cities,
+        conservative_city_keys=risk.city_conservative_cities,
     )
     return (risk.order_shares * multiplier).quantize(Decimal("1.000000"))
 

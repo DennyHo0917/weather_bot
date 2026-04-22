@@ -9,7 +9,12 @@ from pathlib import Path
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from pm_path_arb.common.city_policy import canonical_city_policy_key
+from pm_path_arb.common.city_policy import (
+    canonical_city_policy_key,
+    canonical_city_policy_keys,
+    default_conservative_city_keys,
+    default_high_accuracy_city_keys,
+)
 from pm_path_arb.common.errors import ConfigurationError
 from pm_path_arb.common.types import SignatureType
 
@@ -152,7 +157,9 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_order_shares: Decimal | None = None
     polymarket_temperature_breakout_order_shares: Decimal | None = None
     polymarket_temperature_pullback_order_shares: Decimal | None = None
+    polymarket_temperature_city_high_accuracy_cities: str | None = None
     polymarket_temperature_city_high_accuracy_multiplier: Decimal = Decimal("1.0")
+    polymarket_temperature_city_conservative_cities: str | None = None
     polymarket_temperature_city_conservative_multiplier: Decimal = Decimal("1.0")
     polymarket_temperature_forecast_providers: str = "open_meteo,noaa_gfs,icon"
     polymarket_temperature_forecast_min_quorum: int = 3
@@ -280,6 +287,20 @@ class EnvSettings(BaseSettings):
                 )
             parsed[key] = time(hour=hour, minute=minute)
         return parsed
+
+    @property
+    def polymarket_temperature_city_high_accuracy_city_keys(self) -> list[str]:
+        parsed = canonical_city_policy_keys(
+            _parse_csv_values(self.polymarket_temperature_city_high_accuracy_cities)
+        )
+        return list(parsed or default_high_accuracy_city_keys())
+
+    @property
+    def polymarket_temperature_city_conservative_city_keys(self) -> list[str]:
+        parsed = canonical_city_policy_keys(
+            _parse_csv_values(self.polymarket_temperature_city_conservative_cities)
+        )
+        return list(parsed or default_conservative_city_keys())
 
     @property
     def polymarket_temperature_forecast_provider_ids(self) -> list[str]:

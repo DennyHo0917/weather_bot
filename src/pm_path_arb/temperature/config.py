@@ -157,7 +157,9 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
     order_shares: Decimal | None = None
     breakout_order_shares: Decimal | None = None
     pullback_order_shares: Decimal | None = None
+    city_high_accuracy_cities: list[str] = Field(default_factory=list)
     city_high_accuracy_multiplier: Decimal = Decimal("1.0")
+    city_conservative_cities: list[str] = Field(default_factory=list)
     city_conservative_multiplier: Decimal = Decimal("1.0")
     max_order_notional_usd: Decimal = Decimal("20")
     max_bucket_notional_usd: Decimal = Decimal("40")
@@ -274,8 +276,14 @@ def load_temperature_strategy_config(
             order_shares=settings.polymarket_temperature_order_shares,
             breakout_order_shares=settings.polymarket_temperature_breakout_order_shares,
             pullback_order_shares=settings.polymarket_temperature_pullback_order_shares,
+            city_high_accuracy_cities=(
+                settings.polymarket_temperature_city_high_accuracy_city_keys
+            ),
             city_high_accuracy_multiplier=(
                 settings.polymarket_temperature_city_high_accuracy_multiplier
+            ),
+            city_conservative_cities=(
+                settings.polymarket_temperature_city_conservative_city_keys
             ),
             city_conservative_multiplier=(
                 settings.polymarket_temperature_city_conservative_multiplier

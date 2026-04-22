@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
 from typing import TypeVar
 
@@ -40,6 +40,14 @@ _CONSERVATIVE_CITY_KEYS = frozenset(
 )
 
 
+def default_high_accuracy_city_keys() -> tuple[str, ...]:
+    return tuple(sorted(_HIGH_ACCURACY_CITY_KEYS))
+
+
+def default_conservative_city_keys() -> tuple[str, ...]:
+    return tuple(sorted(_CONSERVATIVE_CITY_KEYS))
+
+
 def normalize_city_policy_key(value: str | None) -> str:
     return " ".join(str(value or "").split()).casefold()
 
@@ -67,6 +75,20 @@ def city_policy_lookup_keys(*values: str | None) -> tuple[str, ...]:
     return tuple(keys)
 
 
+def canonical_city_policy_keys(values: Iterable[str] | None) -> tuple[str, ...]:
+    if values is None:
+        return ()
+    keys: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        key = canonical_city_policy_key(value)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        keys.append(key)
+    return tuple(keys)
+
+
 def resolve_city_policy_value(
     mapping: Mapping[str, T],
     *,
@@ -80,12 +102,28 @@ def resolve_city_policy_value(
     return None
 
 
-def is_high_accuracy_city(*, city_key: str | None = None, display_name: str | None = None) -> bool:
-    return any(key in _HIGH_ACCURACY_CITY_KEYS for key in city_policy_lookup_keys(city_key, display_name))
+def is_high_accuracy_city(
+    *,
+    city_key: str | None = None,
+    display_name: str | None = None,
+    configured_city_keys: Iterable[str] | None = None,
+) -> bool:
+    effective_keys = set(
+        canonical_city_policy_keys(configured_city_keys) or default_high_accuracy_city_keys()
+    )
+    return any(key in effective_keys for key in city_policy_lookup_keys(city_key, display_name))
 
 
-def is_conservative_city(*, city_key: str | None = None, display_name: str | None = None) -> bool:
-    return any(key in _CONSERVATIVE_CITY_KEYS for key in city_policy_lookup_keys(city_key, display_name))
+def is_conservative_city(
+    *,
+    city_key: str | None = None,
+    display_name: str | None = None,
+    configured_city_keys: Iterable[str] | None = None,
+) -> bool:
+    effective_keys = set(
+        canonical_city_policy_keys(configured_city_keys) or default_conservative_city_keys()
+    )
+    return any(key in effective_keys for key in city_policy_lookup_keys(city_key, display_name))
 
 
 def city_size_multiplier(
@@ -94,9 +132,19 @@ def city_size_multiplier(
     display_name: str | None = None,
     high_accuracy_multiplier: Decimal = Decimal("1.0"),
     conservative_multiplier: Decimal = Decimal("1.0"),
+    high_accuracy_city_keys: Iterable[str] | None = None,
+    conservative_city_keys: Iterable[str] | None = None,
 ) -> Decimal:
-    if is_conservative_city(city_key=city_key, display_name=display_name):
+    if is_conservative_city(
+        city_key=city_key,
+        display_name=display_name,
+        configured_city_keys=conservative_city_keys,
+    ):
         return conservative_multiplier
-    if is_high_accuracy_city(city_key=city_key, display_name=display_name):
+    if is_high_accuracy_city(
+        city_key=city_key,
+        display_name=display_name,
+        configured_city_keys=high_accuracy_city_keys,
+    ):
         return high_accuracy_multiplier
     return Decimal("1.0")

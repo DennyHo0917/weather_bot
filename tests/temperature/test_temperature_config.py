@@ -30,7 +30,9 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_buy_no=False,
         polymarket_temperature_buy_no_min_entry_price=Decimal("0.60"),
         polymarket_temperature_breakout_buy_no_max_entry_price=Decimal("0.95"),
+        polymarket_temperature_city_high_accuracy_cities="London,Seattle",
         polymarket_temperature_city_high_accuracy_multiplier=Decimal("1.10"),
+        polymarket_temperature_city_conservative_cities="Houston,Jakarta",
         polymarket_temperature_city_conservative_multiplier=Decimal("0.90"),
         polymarket_temperature_max_global_notional_usd=Decimal("120"),
     )
@@ -59,7 +61,9 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.execution.buy_no is False
     assert config.execution.buy_no_min_entry_price == Decimal("0.60")
     assert config.execution.breakout_buy_no_max_entry_price == Decimal("0.95")
+    assert config.risk.city_high_accuracy_cities == ["london", "seattle"]
     assert config.risk.city_high_accuracy_multiplier == Decimal("1.10")
+    assert config.risk.city_conservative_cities == ["houston", "jakarta"]
     assert config.risk.city_conservative_multiplier == Decimal("0.90")
     assert config.risk.max_global_notional_usd == Decimal("120")
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER

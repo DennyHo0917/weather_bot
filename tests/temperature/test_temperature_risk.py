@@ -250,6 +250,54 @@ def test_temperature_risk_policy_applies_high_accuracy_city_multiplier() -> None
     assert result.approved[0].decision.proposed_size == Decimal("11.000000")
 
 
+def test_temperature_risk_policy_applies_env_configured_high_accuracy_city_multiplier() -> None:
+    event = _event(city_key="seattle", display_name="Seattle, Washington, United States")
+    bucket = event.buckets[1]
+    fair_value = _fair_value("token-2", "0.40", "0.08", "0.27")
+    envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-high-accuracy-configured",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            side="buy_no",
+            fair_value=fair_value.fair_value,
+            market_price=Decimal("0.27"),
+            edge=Decimal("0.13"),
+            ev_net=Decimal("0.08"),
+            forecast_snapshot_id="forecast-1",
+            risk_status=CandidateRiskStatus.PENDING,
+            state=CandidateState.PRICED,
+            decision_reason="same_day_prediction_outside_range_no",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=fair_value,
+        bucket_index=1,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.27"),
+    )
+
+    result = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            city_high_accuracy_cities=["seattle"],
+            city_high_accuracy_multiplier=Decimal("1.10"),
+            city_conservative_cities=[],
+        ),
+        execution=TemperatureExecutionConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
+        forecast_snapshot=_snapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime.now(UTC),
+    )
+
+    assert len(result.approved) == 1
+    assert result.approved[0].decision.proposed_size == Decimal("11.000000")
+
+
 def test_temperature_risk_policy_applies_conservative_city_multiplier() -> None:
     event = _event(city_key="jakarta", display_name="Jakarta Pusat, Jakarta, Indonesia")
     bucket = event.buckets[1]
