@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from pm_path_arb.common.city_policy import is_conservative_city, is_high_accuracy_city
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
@@ -155,11 +156,17 @@ def _buy_no_source_slot_occupied(
 def _proposed_entry_size(
     *,
     candidate: TradeCandidate,
+    event: TemperatureMarketEvent,
     bucket: TemperatureBucketMarket,
     buy_no_size_cap: Decimal | None,
     risk: TemperatureRiskConfig,
 ) -> Decimal:
-    del candidate
+    if candidate.side == "buy_no":
+        multiplier = _city_size_multiplier(event=event, risk=risk)
+        if buy_no_size_cap is not None:
+            return (buy_no_size_cap * multiplier).quantize(Decimal("1.000000"))
+        if risk.order_shares is not None:
+            return (risk.order_shares * multiplier).quantize(Decimal("1.000000"))
     if buy_no_size_cap is not None:
         return buy_no_size_cap.quantize(Decimal("1.000000"))
 
@@ -168,6 +175,18 @@ def _proposed_entry_size(
         return requested_size.quantize(Decimal("1.000000"))
 
     return bucket.min_order_size.quantize(Decimal("1.000000"))
+
+
+def _city_size_multiplier(
+    *,
+    event: TemperatureMarketEvent,
+    risk: TemperatureRiskConfig,
+) -> Decimal:
+    if is_conservative_city(city_key=event.city_key, display_name=event.display_name):
+        return risk.city_conservative_multiplier
+    if is_high_accuracy_city(city_key=event.city_key, display_name=event.display_name):
+        return risk.city_high_accuracy_multiplier
+    return Decimal("1.0")
 
 
 class TemperatureCandidateSelector:
@@ -521,6 +540,7 @@ class TemperatureRiskPolicyService:
 
         size = _proposed_entry_size(
             candidate=candidate,
+            event=event,
             bucket=bucket,
             buy_no_size_cap=buy_no_size_cap,
             risk=risk,

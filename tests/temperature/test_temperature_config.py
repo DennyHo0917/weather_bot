@@ -15,6 +15,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_global_top_k_buckets=20,
         polymarket_temperature_max_days_ahead=0,
         polymarket_temperature_local_start_time="07:00",
+        polymarket_temperature_city_entry_hour_map_json='{"Toronto":"01:00","NYC":"02:00"}',
         polymarket_temperature_forecast_providers="open_meteo,noaa_gfs,icon",
         polymarket_temperature_forecast_min_quorum=3,
         polymarket_temperature_same_day_observation_max_age_minutes=90,
@@ -29,6 +30,8 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_buy_no=False,
         polymarket_temperature_buy_no_min_entry_price=Decimal("0.60"),
         polymarket_temperature_breakout_buy_no_max_entry_price=Decimal("0.95"),
+        polymarket_temperature_city_high_accuracy_multiplier=Decimal("1.10"),
+        polymarket_temperature_city_conservative_multiplier=Decimal("0.90"),
         polymarket_temperature_max_global_notional_usd=Decimal("120"),
     )
 
@@ -38,6 +41,10 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.universe.global_top_k_buckets == 20
     assert config.universe.max_days_ahead == 0
     assert config.universe.local_start_time == time(hour=7)
+    assert config.universe.city_entry_hour_map == {
+        "toronto": time(hour=1),
+        "new york": time(hour=2),
+    }
     assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]
     assert config.forecast.min_quorum == 3
     assert config.forecast.same_day_observation_guard_local_time == time(hour=11)
@@ -52,6 +59,8 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.execution.buy_no is False
     assert config.execution.buy_no_min_entry_price == Decimal("0.60")
     assert config.execution.breakout_buy_no_max_entry_price == Decimal("0.95")
+    assert config.risk.city_high_accuracy_multiplier == Decimal("1.10")
+    assert config.risk.city_conservative_multiplier == Decimal("0.90")
     assert config.risk.max_global_notional_usd == Decimal("120")
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER
 

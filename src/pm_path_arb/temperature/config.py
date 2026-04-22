@@ -39,6 +39,7 @@ class TemperatureUniverseConfig(TemperatureBaseConfig):
     global_top_k_buckets: int = 20
     max_days_ahead: int = 0
     local_start_time: time = time(hour=7)
+    city_entry_hour_map: dict[str, time] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_target_cities(self) -> Self:
@@ -156,6 +157,8 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
     order_shares: Decimal | None = None
     breakout_order_shares: Decimal | None = None
     pullback_order_shares: Decimal | None = None
+    city_high_accuracy_multiplier: Decimal = Decimal("1.0")
+    city_conservative_multiplier: Decimal = Decimal("1.0")
     max_order_notional_usd: Decimal = Decimal("20")
     max_bucket_notional_usd: Decimal = Decimal("40")
     max_event_notional_usd: Decimal = Decimal("60")
@@ -168,7 +171,13 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
 
     @model_validator(mode="after")
     def validate_caps(self) -> Self:
-        for field_name in ("order_shares", "breakout_order_shares", "pullback_order_shares"):
+        for field_name in (
+            "order_shares",
+            "breakout_order_shares",
+            "pullback_order_shares",
+            "city_high_accuracy_multiplier",
+            "city_conservative_multiplier",
+        ):
             value = getattr(self, field_name)
             if value is not None and value <= 0:
                 raise ConfigurationError(f"{field_name} must be > 0 when configured")
@@ -205,6 +214,7 @@ def load_temperature_strategy_config(
             global_top_k_buckets=settings.polymarket_temperature_global_top_k_buckets,
             max_days_ahead=settings.polymarket_temperature_max_days_ahead,
             local_start_time=settings.polymarket_temperature_local_start_time_value,
+            city_entry_hour_map=settings.polymarket_temperature_city_entry_hour_map,
         ),
         forecast=TemperatureForecastConfig(
             providers=settings.polymarket_temperature_forecast_provider_ids,
@@ -264,6 +274,12 @@ def load_temperature_strategy_config(
             order_shares=settings.polymarket_temperature_order_shares,
             breakout_order_shares=settings.polymarket_temperature_breakout_order_shares,
             pullback_order_shares=settings.polymarket_temperature_pullback_order_shares,
+            city_high_accuracy_multiplier=(
+                settings.polymarket_temperature_city_high_accuracy_multiplier
+            ),
+            city_conservative_multiplier=(
+                settings.polymarket_temperature_city_conservative_multiplier
+            ),
             max_order_notional_usd=settings.polymarket_temperature_max_order_notional_usd,
             max_bucket_notional_usd=settings.polymarket_temperature_max_bucket_notional_usd,
             max_event_notional_usd=settings.polymarket_temperature_max_event_notional_usd,

@@ -14,6 +14,8 @@ This file documents the temperature runtime knobs that matter for current behavi
   - retained compatibility field; current runtime still only participates in same-day local events.
 - `POLYMARKET_TEMPERATURE_LOCAL_START_TIME`
   - local activation time used by the runtime.
+- `POLYMARKET_TEMPERATURE_CITY_ENTRY_HOUR_MAP_JSON`
+  - optional JSON object keyed by city name / city_key; overrides the global same-day local entry gate for matching cities.
 
 ## Forecast
 
@@ -62,8 +64,13 @@ The previous next-day re-anchor controls have been removed from the runtime and 
 - `POLYMARKET_TEMPERATURE_ORDER_SHARES`
 - `POLYMARKET_TEMPERATURE_BREAKOUT_ORDER_SHARES`
 - `POLYMARKET_TEMPERATURE_PULLBACK_ORDER_SHARES`
+- `POLYMARKET_TEMPERATURE_CITY_HIGH_ACCURACY_MULTIPLIER`
+- `POLYMARKET_TEMPERATURE_CITY_CONSERVATIVE_MULTIPLIER`
 
 These are the controls that currently determine entry size.
+The two city multipliers only affect buy-no entry sizing. The runtime currently applies the
+high-accuracy multiplier to the built-in city pool with >=95% 5am forecast-high hit rate and
+the conservative multiplier to the configured hot-bias city pool.
 
 ## Compatibility Risk Fields
 

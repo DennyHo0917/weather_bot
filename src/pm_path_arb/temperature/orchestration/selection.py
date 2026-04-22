@@ -50,6 +50,7 @@ class TemperatureTopKSelectionService:
         forecast: TemperatureForecastConfig,
         now: datetime,
         same_day_buy_no_start_local_time: time = time(hour=3),
+        same_day_buy_no_start_local_time_by_city: dict[str, time] | None = None,
     ) -> tuple[list[TemperaturePaperCycleInput], list[ScoredTemperatureOpportunity]]:
         if top_k < 1 or not cycle_inputs:
             return [], []
@@ -74,6 +75,7 @@ class TemperatureTopKSelectionService:
                 forecast=forecast,
                 now=now,
                 same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
+                same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
                 fee_rate_bps=cycle_input.fee_rate_bps,
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
                 breakout_only=cycle_input.breakout_only,

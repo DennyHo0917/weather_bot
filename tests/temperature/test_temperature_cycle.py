@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
 from pm_path_arb.domain.value_objects.price_level import PriceLevel
@@ -23,7 +23,10 @@ from pm_path_arb.temperature.models import (
     TemperatureMarketEvent,
     TemperatureSameDayNoAnchorState,
 )
-from pm_path_arb.temperature.orchestration.cycle import _official_predicted_high_bucket
+from pm_path_arb.temperature.orchestration.cycle import (
+    _official_predicted_high_bucket,
+    _same_day_buy_no_forecast_window_open,
+)
 from pm_path_arb.temperature.orchestration import TemperatureEntryCycleService
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
 from pm_path_arb.temperature.types import (
@@ -4138,3 +4141,28 @@ def test_temperature_entry_cycle_ignores_pullback_signal_for_fahrenheit_markets_
 
     assert result.planned_candidates == []
     assert result.execution_intents == []
+
+
+def test_same_day_buy_no_forecast_window_open_uses_city_override_map() -> None:
+    event = _event().model_copy(
+        update={
+            "city_key": "nyc",
+            "display_name": "New York, New York, United States",
+            "timezone": "America/New_York",
+        }
+    )
+
+    assert (
+        _same_day_buy_no_forecast_window_open(
+            event=event,
+            now=datetime(2026, 4, 1, 6, 30, tzinfo=UTC),
+            default_start_local_time=time(hour=5),
+        )
+        is False
+    )
+    assert _same_day_buy_no_forecast_window_open(
+        event=event,
+        now=datetime(2026, 4, 1, 6, 30, tzinfo=UTC),
+        default_start_local_time=time(hour=5),
+        city_start_local_time_overrides={"new york": time(hour=2)},
+    )

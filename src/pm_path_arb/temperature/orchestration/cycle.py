@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
+from pm_path_arb.common.city_policy import resolve_city_policy_value
 from pm_path_arb.state_machines.temperature_sm import CandidateStateMachine
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.market_semantics import (
@@ -241,12 +243,18 @@ def _same_day_buy_no_forecast_window_open(
     event: TemperatureMarketEvent,
     now: datetime,
     default_start_local_time: time,
+    city_start_local_time_overrides: Mapping[str, time] | None = None,
 ) -> bool:
     local_now = now.astimezone(ZoneInfo(event.timezone))
-    start_local_time = _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY.get(
-        str(event.city_key or "").strip().casefold(),
-        default_start_local_time,
-    )
+    start_local_time = resolve_city_policy_value(
+        city_start_local_time_overrides or {},
+        city_key=event.city_key,
+        display_name=event.display_name,
+    ) or resolve_city_policy_value(
+        _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY,
+        city_key=event.city_key,
+        display_name=event.display_name,
+    ) or default_start_local_time
     return (local_now.hour, local_now.minute) >= (
         start_local_time.hour,
         start_local_time.minute,
@@ -391,6 +399,7 @@ def _evaluate_same_day_no_anchor(
     execution: TemperatureExecutionConfig,
     now: datetime,
     same_day_buy_no_start_local_time: time,
+    same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None = None,
 ) -> _SameDayNoAnchorEvaluation:
     if (
         not execution.buy_no
@@ -399,6 +408,7 @@ def _evaluate_same_day_no_anchor(
             event=event,
             now=now,
             default_start_local_time=same_day_buy_no_start_local_time,
+            city_start_local_time_overrides=same_day_buy_no_start_local_time_by_city,
         )
     ):
         return _SameDayNoAnchorEvaluation(state=prior_state)
@@ -735,6 +745,7 @@ def _build_same_day_no_band_candidates(
     execution: TemperatureExecutionConfig,
     now: datetime,
     same_day_buy_no_start_local_time: time,
+    same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None = None,
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
         return [], [], []
@@ -744,6 +755,7 @@ def _build_same_day_no_band_candidates(
         event=event,
         now=now,
         default_start_local_time=same_day_buy_no_start_local_time,
+        city_start_local_time_overrides=same_day_buy_no_start_local_time_by_city,
     ):
         return [], [], []
     return _build_predicted_no_band_candidates(
@@ -882,6 +894,7 @@ class TemperatureEntryCycleService:
         forecast: TemperatureForecastConfig,
         now: datetime,
         same_day_buy_no_start_local_time: time = _DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME,
+        same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None = None,
         fee_rate_bps: Decimal = Decimal("0"),
         remaining_t1_cycles: int | None = None,
         breakout_only: bool = False,
@@ -938,6 +951,7 @@ class TemperatureEntryCycleService:
             execution=execution,
             now=now,
             same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
+            same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
         )
         enabled_breakout_signals = set(
             ("new_high",)
@@ -970,6 +984,7 @@ class TemperatureEntryCycleService:
                 execution=execution,
                 now=now,
                 same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
+                same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
             )
             if allow_buy_no and not breakout_only
             else ([], [], [])
