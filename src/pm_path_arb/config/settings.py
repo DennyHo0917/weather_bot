@@ -161,6 +161,8 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_city_high_accuracy_multiplier: Decimal = Decimal("1.0")
     polymarket_temperature_city_conservative_cities: str | None = None
     polymarket_temperature_city_conservative_multiplier: Decimal = Decimal("1.0")
+    polymarket_temperature_city_hot_bias_cities: str | None = None
+    polymarket_temperature_city_cold_bias_cities: str | None = None
     polymarket_temperature_ordinary_price_band_le_090_multiplier: Decimal = Decimal("1.25")
     polymarket_temperature_ordinary_price_band_le_093_multiplier: Decimal = Decimal("1.00")
     polymarket_temperature_ordinary_price_band_le_095_multiplier: Decimal = Decimal("0.75")
@@ -305,6 +307,22 @@ class EnvSettings(BaseSettings):
             _parse_csv_values(self.polymarket_temperature_city_conservative_cities)
         )
         return list(parsed or default_conservative_city_keys())
+
+    @property
+    def polymarket_temperature_city_hot_bias_city_keys(self) -> list[str]:
+        return list(
+            canonical_city_policy_keys(
+                _parse_csv_values(self.polymarket_temperature_city_hot_bias_cities)
+            )
+        )
+
+    @property
+    def polymarket_temperature_city_cold_bias_city_keys(self) -> list[str]:
+        return list(
+            canonical_city_policy_keys(
+                _parse_csv_values(self.polymarket_temperature_city_cold_bias_cities)
+            )
+        )
 
     @property
     def polymarket_temperature_forecast_provider_ids(self) -> list[str]:
