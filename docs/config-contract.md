@@ -68,6 +68,8 @@ The previous next-day re-anchor controls have been removed from the runtime and 
 - `POLYMARKET_TEMPERATURE_CITY_HIGH_ACCURACY_MULTIPLIER`
 - `POLYMARKET_TEMPERATURE_CITY_CONSERVATIVE_CITIES`
 - `POLYMARKET_TEMPERATURE_CITY_CONSERVATIVE_MULTIPLIER`
+- `POLYMARKET_TEMPERATURE_CITY_HOT_BIAS_CITIES`
+- `POLYMARKET_TEMPERATURE_CITY_COLD_BIAS_CITIES`
 - `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_090_MULTIPLIER`
 - `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_093_MULTIPLIER`
 - `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_095_MULTIPLIER`
@@ -80,6 +82,12 @@ multiplier to the configured city pool, the conservative multiplier to the confi
 hot-bias city pool, and then applies the ordinary price-band multiplier based on the
 proposed ordinary entry price. If the city lists are omitted, the runtime falls back to
 the current built-in defaults.
+
+The directional same-day protected-band controls are separate from sizing. The runtime
+uses `POLYMARKET_TEMPERATURE_CITY_HOT_BIAS_CITIES` to widen the upper side of the
+ordinary same-day `buy_no` protected band by `1°C`, and
+`POLYMARKET_TEMPERATURE_CITY_COLD_BIAS_CITIES` to widen the lower side by `1°C`.
+If either list is omitted, that directional widening stays disabled for the missing side.
 
 ## Compatibility Risk Fields
 

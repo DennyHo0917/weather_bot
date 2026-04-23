@@ -34,6 +34,8 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_city_high_accuracy_multiplier=Decimal("1.10"),
         polymarket_temperature_city_conservative_cities="Houston,Jakarta",
         polymarket_temperature_city_conservative_multiplier=Decimal("0.90"),
+        polymarket_temperature_city_hot_bias_cities="Tokyo,Busan",
+        polymarket_temperature_city_cold_bias_cities="San Francisco,NYC",
         polymarket_temperature_ordinary_price_band_le_090_multiplier=Decimal("1.30"),
         polymarket_temperature_ordinary_price_band_le_093_multiplier=Decimal("1.05"),
         polymarket_temperature_ordinary_price_band_le_095_multiplier=Decimal("0.80"),
@@ -69,6 +71,8 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.risk.city_high_accuracy_multiplier == Decimal("1.10")
     assert config.risk.city_conservative_cities == ["houston", "jakarta"]
     assert config.risk.city_conservative_multiplier == Decimal("0.90")
+    assert config.risk.city_hot_bias_cities == ["tokyo", "busan"]
+    assert config.risk.city_cold_bias_cities == ["san francisco", "new york"]
     assert config.risk.ordinary_price_band_le_090_multiplier == Decimal("1.30")
     assert config.risk.ordinary_price_band_le_093_multiplier == Decimal("1.05")
     assert config.risk.ordinary_price_band_le_095_multiplier == Decimal("0.80")
