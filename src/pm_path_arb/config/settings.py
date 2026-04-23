@@ -136,6 +136,10 @@ class EnvSettings(BaseSettings):
     polymarket_openweather_api_key: SecretStr | None = None
     polymarket_accuweather_api_key: SecretStr | None = None
     polymarket_noaa_cdo_api_token: SecretStr | None = None
+    polymarket_user_watch_address: str | None = None
+    polymarket_user_watch_poll_interval_seconds: float = 1.5
+    polymarket_user_watch_trades_limit: int = 50
+    polymarket_user_watch_state_json: str = ".runtime/polymarket_user_trade_watch_state.json"
 
     polymarket_temperature_target_cities: str | None = None
     polymarket_temperature_blacklist_cities: str | None = None
@@ -401,3 +405,9 @@ class EnvSettings(BaseSettings):
         if not self.polymarket_temperature_kill_switch_file:
             return None
         return Path(self.polymarket_temperature_kill_switch_file)
+
+    @property
+    def polymarket_user_watch_state_path(self) -> Path | None:
+        if not self.polymarket_user_watch_state_json:
+            return None
+        return Path(self.polymarket_user_watch_state_json)

@@ -74,3 +74,32 @@ def test_data_api_adapter_builds_activity_and_value_queries() -> None:
     assert fake_client.calls[1][0] == "/activity"
     assert fake_client.calls[1][1]["type"] == "TRADE"
     assert fake_client.calls[1][1]["side"] == "BUY"
+
+
+def test_data_api_adapter_builds_trades_query() -> None:
+    fake_client = _FakeHttpClient()
+    adapter = PolymarketDataApiClientAdapter(
+        host="https://data-api.polymarket.com",
+        http_client=fake_client,  # type: ignore[arg-type]
+    )
+
+    adapter.get_trades(
+        user="0xfunder",
+        market_id="condition-1",
+        event_id="event-1",
+        side="BUY",
+        taker_only=True,
+        filter_type="TOKENS",
+        filter_amount=25,
+        limit=10,
+        offset=3,
+    )
+
+    assert fake_client.calls[0][0] == "/trades"
+    assert fake_client.calls[0][1]["user"] == "0xfunder"
+    assert fake_client.calls[0][1]["market"] == "condition-1"
+    assert fake_client.calls[0][1]["eventId"] == "event-1"
+    assert fake_client.calls[0][1]["side"] == "BUY"
+    assert fake_client.calls[0][1]["takerOnly"] == "true"
+    assert fake_client.calls[0][1]["filterType"] == "TOKENS"
+    assert fake_client.calls[0][1]["filterAmount"] == 25

@@ -72,3 +72,18 @@ def test_env_settings_parse_temperature_runtime_fields() -> None:
     assert settings.polymarket_temperature_alpha_enabled is True
     assert settings.polymarket_temperature_alpha_manifest_path is not None
     assert settings.polymarket_temperature_alpha_manifest_path.name == "model_manifest.json"
+
+
+def test_env_settings_parse_user_watch_fields() -> None:
+    settings = EnvSettings(
+        polymarket_user_watch_address="0x331bf91c132af9d921e1908ca0979363fc47193f",
+        polymarket_user_watch_poll_interval_seconds=1.5,
+        polymarket_user_watch_trades_limit=25,
+        polymarket_user_watch_state_json=".runtime/user-watch.json",
+    )
+
+    assert settings.polymarket_user_watch_address == "0x331bf91c132af9d921e1908ca0979363fc47193f"
+    assert settings.polymarket_user_watch_poll_interval_seconds == 1.5
+    assert settings.polymarket_user_watch_trades_limit == 25
+    assert settings.polymarket_user_watch_state_path is not None
+    assert settings.polymarket_user_watch_state_path.name == "user-watch.json"

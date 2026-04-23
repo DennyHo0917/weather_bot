@@ -108,6 +108,39 @@ class PolymarketDataApiClientAdapter:
             params["endTs"] = end_ts
         return self._get_list("/activity", params=params)
 
+    def get_trades(
+        self,
+        *,
+        user: str | None = None,
+        market_id: str | None = None,
+        event_id: str | None = None,
+        side: str | None = None,
+        taker_only: bool | None = None,
+        filter_type: str | None = None,
+        filter_amount: float | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {
+            "limit": limit,
+            "offset": offset,
+        }
+        if taker_only is not None:
+            params["takerOnly"] = _normalize_bool(taker_only)
+        if filter_type:
+            params["filterType"] = filter_type
+        if filter_amount is not None:
+            params["filterAmount"] = filter_amount
+        if market_id:
+            params["market"] = market_id
+        if event_id:
+            params["eventId"] = event_id
+        if user:
+            params["user"] = user
+        if side:
+            params["side"] = side
+        return self._get_list("/trades", params=params)
+
     def get_value(self, *, user: str) -> list[dict[str, Any]]:
         return self._get_list("/value", params={"user": user})
 

@@ -112,3 +112,14 @@ Today they are mostly compatibility / observability fields. The active entry pat
 - `POLYMARKET_TEMPERATURE_SNAPSHOT_DIR`
 - `POLYMARKET_TEMPERATURE_REPLAY_DATASET_DIR`
 - `POLYMARKET_TEMPERATURE_KILL_SWITCH_FILE`
+
+## Utility Watchers
+
+- `POLYMARKET_USER_WATCH_ADDRESS`
+  - standalone user-trade watcher target address; does not alter the temperature runtime.
+- `POLYMARKET_USER_WATCH_POLL_INTERVAL_SECONDS`
+  - polling interval for the standalone watcher.
+- `POLYMARKET_USER_WATCH_TRADES_LIMIT`
+  - recent trade window fetched from Data API on each poll.
+- `POLYMARKET_USER_WATCH_STATE_JSON`
+  - local watcher dedupe state file used across restarts.
