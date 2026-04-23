@@ -2502,6 +2502,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
             if wu_age_seconds is not None:
                 wu_age_seconds_samples.append(wu_age_seconds)
 
+            baseline_observation_ready = (
+                self._breakout_observation_success(observation)
+                and cycle_input.forecast_snapshot.official_observation_trading_ok
+            )
+
             noaa_result = noaa_results_by_event_id.get(
                 completed_watch_input.event.market_event_id,
                 _BreakoutNoaaFetchResult(
@@ -2511,6 +2516,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     data_age_seconds=None,
                 ),
             )
+            if not baseline_observation_ready:
+                deferred_retry_count += 1
+                with self._state_lock:
+                    self._breakout_observation_retry_after[completed_watch_input.event.market_event_id] = (
+                        started_at + timedelta(seconds=_BREAKOUT_OBSERVATION_FAILURE_RETRY_SECONDS)
+                    )
+                continue
             noaa_observation = noaa_result.observation
             noaa_trading_guard = noaa_result.trading_guard
             noaa_signals = self._collect_breakout_signals(

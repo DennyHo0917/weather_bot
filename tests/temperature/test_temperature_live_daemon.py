@@ -606,9 +606,16 @@ class _FakeForecastCycleBuilder:
 
 
 class _FakeBreakoutForecastCycleBuilder:
-    def __init__(self, *, observation_by_event_id: dict[str, OfficialObservationSnapshot | None]) -> None:
+    def __init__(
+        self,
+        *,
+        observation_by_event_id: dict[str, OfficialObservationSnapshot | None],
+        observation_trading_guard_by_event_id: dict[str, tuple[bool, str | None, str | None]]
+        | None = None,
+    ) -> None:
         self.calls = []
         self._observation_by_event_id = observation_by_event_id
+        self._observation_trading_guard_by_event_id = observation_trading_guard_by_event_id or {}
 
     def build_cycle_input(self, **kwargs) -> TemperaturePaperCycleInput:
         self.calls.append(kwargs)
@@ -616,6 +623,10 @@ class _FakeBreakoutForecastCycleBuilder:
         city = kwargs["city"]
         now = kwargs["now"]
         observation = self._observation_by_event_id.get(event.market_event_id)
+        trading_ok, trading_reason, trading_details = self._observation_trading_guard_by_event_id.get(
+            event.market_event_id,
+            (True, None, None),
+        )
         return TemperaturePaperCycleInput(
             event=event,
             distribution=TemperatureDistribution(
@@ -633,6 +644,9 @@ class _FakeBreakoutForecastCycleBuilder:
                 target_date=event.target_date,
                 providers=[],
                 official_observation=observation,
+                official_observation_trading_ok=trading_ok,
+                official_observation_trading_reason=trading_reason,
+                official_observation_trading_details=trading_details,
                 built_at=now,
                 freshness_ok=True,
                 provider_disagreement_score=Decimal("0"),
@@ -1891,6 +1905,99 @@ def test_env_driven_temperature_live_cycle_runner_prefers_noaa_breakout_signal_w
     submitted_cycle_input = session_service.calls[0]["cycle_inputs"][0]
     assert submitted_cycle_input.forecast_snapshot.official_observation is not None
     assert submitted_cycle_input.forecast_snapshot.official_observation.source_name == "weather.gov"
+
+
+def test_env_driven_temperature_live_cycle_runner_skips_noaa_breakout_when_baseline_guard_paused() -> None:
+    now = datetime(2026, 4, 4, 15, 5, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-breakout-noaa-guard-paused")
+    event = event.model_copy(
+        update={
+            "resolution_source": event.resolution_source.model_copy(
+                update={
+                    "source_name": "wunderground.com",
+                    "station_id": "EGLL",
+                }
+            )
+        }
+    )
+    city_profile = _city_profile()
+    wu_observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-noaa-guard-paused-wu",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("21"),
+        observed_high_bucket_c=21,
+        latest_observed_temp_c=Decimal("21"),
+        latest_observed_bucket_c=21,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=False,
+        new_high_at=None,
+    )
+    noaa_signal_at = datetime(2026, 4, 4, 15, 4, 0, tzinfo=UTC)
+    noaa_observation = OfficialObservationSnapshot(
+        observation_id="obs-breakout-noaa-guard-paused-noaa",
+        source_name="weather.gov",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        observed_high_c=Decimal("22"),
+        observed_high_bucket_c=22,
+        latest_observed_temp_c=Decimal("22"),
+        latest_observed_bucket_c=22,
+        prior_observed_high_bucket_c=21,
+        new_high_detected=True,
+        new_high_at=noaa_signal_at,
+    )
+    noaa_observation_service = _FakeBreakoutNoaaObservationService(
+        observation_by_station_id={"EGLL": noaa_observation}
+    )
+    forecast_service = _FakeBreakoutNoaaForecastService(
+        observation_service=noaa_observation_service
+    )
+    session_service = _FakeBreakoutExecutionSessionService(submit_entry=True)
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config().model_copy(
+            update={
+                "execution": TemperatureExecutionConfig(
+                    t1_seconds=180,
+                    buy_yes=False,
+                    buy_no=True,
+                )
+            }
+        ),
+        forecast_cycle_builder=_FakeBreakoutForecastCycleBuilder(
+            observation_by_event_id={event.market_event_id: wu_observation},
+            observation_trading_guard_by_event_id={
+                event.market_event_id: (
+                    False,
+                    "official_observation_unavailable_after_guard",
+                    "official observation feed unavailable after local guard time 11:00",
+                )
+            },
+        ),
+        forecast_service=forecast_service,
+        session_service=session_service,
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    runner._breakout_watch_inputs = [
+        SimpleNamespace(event=event, city_profile=city_profile)
+    ]
+
+    runner._run_breakout_cycle(cycle_number=2, started_at=now)
+
+    assert len(noaa_observation_service.calls) == 1
+    assert len(forecast_service.guard_calls) == 1
+    assert session_service.calls == []
+    assert f"{event.market_event_id}::new_high" not in runner._breakout_processed_signal_times
+    assert runner._last_breakout_poll_at == now
 
 
 def test_env_driven_temperature_live_cycle_runner_uses_wu_snapshot_downstream_after_noaa_trigger() -> None:
