@@ -87,6 +87,20 @@ def _observation_guard_not_required(
     return request.target_date != local_now.date()
 
 
+def _same_day_observation_guard_has_started(
+    *,
+    request: ForecastRequest,
+    config: TemperatureForecastConfig,
+    built_at: datetime,
+) -> bool:
+    local_now = built_at.astimezone(ZoneInfo(request.timezone))
+    guard_local_time = config.same_day_observation_guard_local_time
+    return (local_now.hour, local_now.minute) >= (
+        guard_local_time.hour,
+        guard_local_time.minute,
+    )
+
+
 def _latest_same_day_observed_at(official_observation) -> datetime | None:
     if official_observation is None or official_observation.status != "success":
         return None
@@ -102,6 +116,16 @@ def _observation_data_age_seconds(*, built_at: datetime, official_observation) -
     if latest_observed_at is None:
         return None
     return max(0.0, (built_at - latest_observed_at).total_seconds())
+
+
+def _same_day_observation_point_count(official_observation) -> int:
+    if official_observation is None or official_observation.status != "success":
+        return 0
+    if official_observation.hourly_points:
+        return len(official_observation.hourly_points)
+    if official_observation.latest_observed_at is not None:
+        return 1
+    return 0
 
 
 def _should_log_official_observation_telemetry(
@@ -145,6 +169,9 @@ class TemperatureForecastPipelineService:
         self._last_official_warning_at: dict[tuple[str, str, str, str], datetime] = {}
         self._observation_guard_state_lock = threading.Lock()
         self._last_seen_same_day_observed_at: dict[tuple[str, str, str, str], datetime] = {}
+        self._last_seen_same_day_observation_point_count: dict[
+            tuple[str, str, str, str], int
+        ] = {}
 
     @staticmethod
     def _same_day_observation_state_key(
@@ -194,6 +221,27 @@ class TemperatureForecastPipelineService:
                 return current_latest
             return remembered_latest
 
+    def _remember_same_day_observation_point_count(
+        self,
+        *,
+        request: ForecastRequest,
+        official_observation,
+    ) -> int:
+        state_key = self._same_day_observation_state_key(
+            request=request,
+            official_observation=official_observation,
+        )
+        current_count = _same_day_observation_point_count(official_observation)
+        with self._observation_guard_state_lock:
+            remembered_count = self._last_seen_same_day_observation_point_count.get(
+                state_key,
+                0,
+            )
+            if current_count > remembered_count:
+                self._last_seen_same_day_observation_point_count[state_key] = current_count
+                return current_count
+            return remembered_count
+
     def _assess_official_observation_trading_guard(
         self,
         *,
@@ -205,12 +253,31 @@ class TemperatureForecastPipelineService:
         if _observation_guard_not_required(request=request, built_at=built_at):
             return True, None, None
 
+        guard_started = _same_day_observation_guard_has_started(
+            request=request,
+            config=config,
+            built_at=built_at,
+        )
         latest_observed_at = self._remember_same_day_observed_at(
             request=request,
             official_observation=official_observation,
         )
+        remembered_point_count = self._remember_same_day_observation_point_count(
+            request=request,
+            official_observation=official_observation,
+        )
         if latest_observed_at is None:
-            return True, None, None
+            if not guard_started:
+                return True, None, None
+            guard_local_time = config.same_day_observation_guard_local_time
+            return (
+                False,
+                "official_observation_unavailable_after_guard",
+                (
+                    "official observation feed unavailable after local guard time "
+                    f"{guard_local_time.strftime('%H:%M')}"
+                ),
+            )
 
         current_latest = _latest_same_day_observed_at(official_observation)
         if (
@@ -230,6 +297,18 @@ class TemperatureForecastPipelineService:
                     f"latest same-day point at {latest_observed_at.isoformat()} "
                     f"is {age_minutes} minute(s) old after first observation; "
                     f"max allowed is {config.same_day_observation_max_age_minutes}"
+                ),
+            )
+
+        if guard_started and remembered_point_count < config.same_day_observation_min_points_after_guard:
+            guard_local_time = config.same_day_observation_guard_local_time
+            return (
+                False,
+                "official_observation_too_sparse_after_guard",
+                (
+                    f"only {remembered_point_count} same-day point(s) available after local "
+                    f"guard time {guard_local_time.strftime('%H:%M')}; minimum required is "
+                    f"{config.same_day_observation_min_points_after_guard}"
                 ),
             )
 

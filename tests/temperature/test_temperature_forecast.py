@@ -843,7 +843,11 @@ def test_forecast_pipeline_keeps_same_day_market_tradable_when_first_point_is_fr
 
     result = service.fetch_and_build(
         request=_request(),
-        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        config=TemperatureForecastConfig(
+            providers=["open_meteo"],
+            min_quorum=1,
+            same_day_observation_min_points_after_guard=1,
+        ),
         built_at=datetime(2026, 4, 1, 11, 30, 0, tzinfo=UTC),
         require_primary_ensemble=False,
     )
@@ -887,12 +891,58 @@ def test_forecast_pipeline_keeps_same_day_market_tradable_before_first_observati
     result = service.fetch_and_build(
         request=_request(),
         config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
-        built_at=datetime(2026, 4, 1, 18, 0, 0, tzinfo=UTC),
+        built_at=datetime(2026, 4, 1, 8, 0, 0, tzinfo=UTC),
         require_primary_ensemble=False,
     )
 
     assert result.forecast_snapshot.official_observation_trading_ok is True
     assert result.forecast_snapshot.official_observation_trading_reason is None
+
+
+def test_forecast_pipeline_pauses_same_day_market_when_first_observation_missing_after_guard() -> None:
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_FailingObservationService("wunderground_observation_not_yet_available"),
+        official_forecast_service=_NullOfficialForecastService(),
+    )
+
+    result = service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        built_at=datetime(2026, 4, 1, 18, 0, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+
+    assert result.forecast_snapshot.official_observation_trading_ok is False
+    assert (
+        result.forecast_snapshot.official_observation_trading_reason
+        == "official_observation_unavailable_after_guard"
+    )
+
+
+def test_forecast_pipeline_pauses_same_day_market_when_points_remain_sparse_after_guard() -> None:
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_SparseSameDayObservationService(),
+        official_forecast_service=_NullOfficialForecastService(),
+    )
+
+    result = service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(
+            providers=["open_meteo"],
+            min_quorum=1,
+            same_day_observation_min_points_after_guard=2,
+        ),
+        built_at=datetime(2026, 4, 1, 11, 30, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+    )
+
+    assert result.forecast_snapshot.official_observation_trading_ok is False
+    assert (
+        result.forecast_snapshot.official_observation_trading_reason
+        == "official_observation_too_sparse_after_guard"
+    )
 
 
 def test_forecast_pipeline_uses_last_seen_same_day_observation_timestamp_after_fetch_failure() -> None:
@@ -908,6 +958,7 @@ def test_forecast_pipeline_uses_last_seen_same_day_observation_timestamp_after_f
             providers=["open_meteo"],
             min_quorum=1,
             same_day_observation_max_age_minutes=59,
+            same_day_observation_min_points_after_guard=1,
         ),
         built_at=datetime(2026, 4, 1, 12, 0, 0, tzinfo=UTC),
         require_primary_ensemble=False,
@@ -918,6 +969,7 @@ def test_forecast_pipeline_uses_last_seen_same_day_observation_timestamp_after_f
             providers=["open_meteo"],
             min_quorum=1,
             same_day_observation_max_age_minutes=59,
+            same_day_observation_min_points_after_guard=1,
         ),
         built_at=datetime(2026, 4, 1, 12, 59, 0, tzinfo=UTC),
         require_primary_ensemble=False,
