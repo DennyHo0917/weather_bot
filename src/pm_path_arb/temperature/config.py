@@ -7,6 +7,7 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pm_path_arb.common.city_policy import canonical_city_policy_keys
 from pm_path_arb.common.errors import ConfigurationError
 from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.temperature.types import TemperatureRuntimeMode
@@ -198,6 +199,15 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
             value = getattr(self, field_name)
             if value is not None and value < 0:
                 raise ConfigurationError(f"{field_name} must be >= 0 when configured")
+        overlapping_directional_cities = sorted(
+            set(canonical_city_policy_keys(self.city_hot_bias_cities))
+            & set(canonical_city_policy_keys(self.city_cold_bias_cities))
+        )
+        if overlapping_directional_cities:
+            raise ConfigurationError(
+                "city_hot_bias_cities and city_cold_bias_cities must not overlap: "
+                f"{', '.join(overlapping_directional_cities)}"
+            )
         return self
 
 

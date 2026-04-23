@@ -120,6 +120,21 @@ def test_load_temperature_strategy_config_reads_blacklist_without_removing_overl
     assert config.universe.blacklist_cities == ["Shenzhen", "Shanghai"]
 
 
+def test_load_temperature_strategy_config_rejects_overlapping_directional_bias_cities() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_mode="paper",
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_city_hot_bias_cities="Tokyo, NYC",
+        polymarket_temperature_city_cold_bias_cities="new york, Shanghai",
+    )
+
+    with pytest.raises(
+        ConfigurationError,
+        match="city_hot_bias_cities and city_cold_bias_cities must not overlap: new york",
+    ):
+        load_temperature_strategy_config(env_settings=settings)
+
+
 def test_load_temperature_strategy_config_uses_calibration_table_path() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="Shanghai",
