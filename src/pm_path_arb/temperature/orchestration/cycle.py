@@ -56,7 +56,6 @@ from pm_path_arb.temperature.types import (
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 2
-_DIRECTIONAL_PROTECTED_BAND_EXTRA_C = 1
 _DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME = time(hour=3)
 _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY = {
     "seoul": time(hour=4),
@@ -214,8 +213,6 @@ def _protected_band_bounds(
     event: TemperatureMarketEvent,
     predicted_bucket: int,
     unit: str,
-    lower_extra_extension: int = 0,
-    upper_extra_extension: int = 0,
 ) -> tuple[int, int]:
     typical_span = _typical_bucket_span(event=event, unit=unit)
     extension = typical_span * _BUY_NO_PROTECTED_BUCKETS_PER_SIDE
@@ -225,77 +222,20 @@ def _protected_band_bounds(
         unit=unit,
     )
     if center_bucket is None:
-        return (
-            predicted_bucket - extension - lower_extra_extension,
-            predicted_bucket + extension + upper_extra_extension,
-        )
+        return predicted_bucket - extension, predicted_bucket + extension
 
     lower, upper = center_bucket.integer_bounds(unit=unit)
     if center_bucket.bucket_shape is TemperatureBucketShape.OPEN_LOW:
         effective_upper = upper if upper is not None else predicted_bucket
         effective_lower = effective_upper - typical_span + 1
-        return (
-            effective_lower - lower_extra_extension,
-            effective_upper + extension + upper_extra_extension,
-        )
+        return effective_lower, effective_upper + extension
     if center_bucket.bucket_shape is TemperatureBucketShape.OPEN_HIGH:
         effective_lower = lower if lower is not None else predicted_bucket
         effective_upper = effective_lower + typical_span - 1
-        return (
-            effective_lower - extension - lower_extra_extension,
-            effective_upper + upper_extra_extension,
-        )
+        return effective_lower - extension, effective_upper
     if lower is None or upper is None:
-        return (
-            predicted_bucket - extension - lower_extra_extension,
-            predicted_bucket + extension + upper_extra_extension,
-        )
-    return (
-        lower - extension - lower_extra_extension,
-        upper + extension + upper_extra_extension,
-    )
-
-
-def _same_day_no_directional_band_extra(
-    *,
-    event: TemperatureMarketEvent,
-    unit: str,
-    risk: TemperatureRiskConfig,
-) -> tuple[int, int]:
-    extra_extension = abs(
-        _convert_predicted_bucket(
-            _DIRECTIONAL_PROTECTED_BAND_EXTRA_C,
-            source_unit="C",
-            target_unit=unit,
-        )
-        - _convert_predicted_bucket(0, source_unit="C", target_unit=unit)
-    )
-    if extra_extension <= 0:
-        return 0, 0
-
-    hot_bias_lookup = {city_key: True for city_key in risk.city_hot_bias_cities}
-    cold_bias_lookup = {city_key: True for city_key in risk.city_cold_bias_cities}
-    lower_extra_extension = (
-        extra_extension
-        if resolve_city_policy_value(
-            cold_bias_lookup,
-            city_key=event.city_key,
-            display_name=event.display_name,
-        )
-        is True
-        else 0
-    )
-    upper_extra_extension = (
-        extra_extension
-        if resolve_city_policy_value(
-            hot_bias_lookup,
-            city_key=event.city_key,
-            display_name=event.display_name,
-        )
-        is True
-        else 0
-    )
-    return lower_extra_extension, upper_extra_extension
+        return predicted_bucket - extension, predicted_bucket + extension
+    return lower - extension, upper + extension
 
 
 def _same_day_buy_no_forecast_window_open(
@@ -675,7 +615,6 @@ def _build_predicted_no_band_candidates(
     score_suffix: str,
     formula_version: str,
     execution: TemperatureExecutionConfig,
-    risk: TemperatureRiskConfig,
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
         return [], [], []
@@ -689,11 +628,6 @@ def _build_predicted_no_band_candidates(
 
     for bucket_index, bucket in enumerate(event.buckets):
         band_unit = bucket.reference_unit.upper()
-        lower_extra_extension, upper_extra_extension = _same_day_no_directional_band_extra(
-            event=event,
-            unit=band_unit,
-            risk=risk,
-        )
         bucket_protected_buckets = _unique_predicted_buckets(
             *(
                 _convert_predicted_bucket(
@@ -716,8 +650,6 @@ def _build_predicted_no_band_candidates(
                 event=event,
                 predicted_bucket=protected_bucket,
                 unit=band_unit,
-                lower_extra_extension=lower_extra_extension,
-                upper_extra_extension=upper_extra_extension,
             ),)
         ):
             continue
@@ -811,7 +743,6 @@ def _build_same_day_no_band_candidates(
     protected_predicted_buckets: tuple[int, ...],
     persisted_predicted_buckets: tuple[int, ...],
     execution: TemperatureExecutionConfig,
-    risk: TemperatureRiskConfig,
     now: datetime,
     same_day_buy_no_start_local_time: time,
     same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None = None,
@@ -844,7 +775,6 @@ def _build_same_day_no_band_candidates(
         score_suffix="same-day-no",
         formula_version="buy_no_same_day_band_v1",
         execution=execution,
-        risk=risk,
     )
 
 
@@ -1052,7 +982,6 @@ class TemperatureEntryCycleService:
                 protected_predicted_buckets=same_day_no_anchor.protected_predicted_buckets,
                 persisted_predicted_buckets=same_day_no_anchor.persisted_predicted_buckets,
                 execution=execution,
-                risk=risk,
                 now=now,
                 same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
                 same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,

@@ -161,8 +161,6 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
     city_high_accuracy_multiplier: Decimal = Decimal("1.0")
     city_conservative_cities: list[str] = Field(default_factory=list)
     city_conservative_multiplier: Decimal = Decimal("1.0")
-    city_hot_bias_cities: list[str] = Field(default_factory=list)
-    city_cold_bias_cities: list[str] = Field(default_factory=list)
     ordinary_price_band_le_090_multiplier: Decimal = Decimal("1.25")
     ordinary_price_band_le_093_multiplier: Decimal = Decimal("1.00")
     ordinary_price_band_le_095_multiplier: Decimal = Decimal("0.75")
@@ -302,12 +300,6 @@ def load_temperature_strategy_config(
             ),
             city_conservative_multiplier=(
                 settings.polymarket_temperature_city_conservative_multiplier
-            ),
-            city_hot_bias_cities=(
-                settings.polymarket_temperature_city_hot_bias_city_keys
-            ),
-            city_cold_bias_cities=(
-                settings.polymarket_temperature_city_cold_bias_city_keys
             ),
             ordinary_price_band_le_090_multiplier=(
                 settings.polymarket_temperature_ordinary_price_band_le_090_multiplier
