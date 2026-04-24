@@ -9,13 +9,26 @@ if [[ -n "${TEMPERATURE_LIVE_TMUX_BIN:-}" ]]; then
 else
   readonly TMUX_BIN="/usr/bin/tmux"
 fi
-if [[ -n "${TEMPERATURE_LIVE_DAEMON_PYTHON_BIN:-}" ]]; then
-  readonly PYTHON_BIN="$TEMPERATURE_LIVE_DAEMON_PYTHON_BIN"
-elif [[ -x "$WORKDIR/.venv/bin/python" ]]; then
-  readonly PYTHON_BIN="$WORKDIR/.venv/bin/python"
-else
-  readonly PYTHON_BIN="$(command -v python)"
-fi
+python_has_runtime_deps() {
+  "$1" -c 'import pydantic, pydantic_settings' >/dev/null 2>&1
+}
+
+resolve_python_bin() {
+  if [[ -n "${TEMPERATURE_LIVE_DAEMON_PYTHON_BIN:-}" ]]; then
+    printf '%s\n' "$TEMPERATURE_LIVE_DAEMON_PYTHON_BIN"
+    return 0
+  fi
+
+  local venv_python="$WORKDIR/.venv/bin/python"
+  if [[ -x "$venv_python" ]] && python_has_runtime_deps "$venv_python"; then
+    printf '%s\n' "$venv_python"
+    return 0
+  fi
+
+  command -v python
+}
+
+readonly PYTHON_BIN="$(resolve_python_bin)"
 printf -v START_CMD 'export PYTHONUNBUFFERED=1; %q scripts/run_temperature_live_daemon.py' "$PYTHON_BIN"
 readonly START_CMD
 
