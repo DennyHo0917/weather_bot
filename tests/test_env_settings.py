@@ -14,6 +14,7 @@ def test_env_settings_parse_single_file_weather_fields() -> None:
         polymarket_live_action="weather_cycle",
         polymarket_automation_enabled=True,
         polymarket_automation_mode="live_execute",
+        polymarket_builder_code="0x" + "34" * 32,
         polymarket_builder_api_key="builder-key",
         polymarket_builder_secret="builder-secret",
         polymarket_builder_passphrase="builder-passphrase",
@@ -27,6 +28,7 @@ def test_env_settings_parse_single_file_weather_fields() -> None:
     assert settings.polymarket_live_action == "weather_cycle"
     assert settings.polymarket_automation_enabled is True
     assert settings.polymarket_automation_mode == "live_execute"
+    assert settings.polymarket_builder_code == "0x" + "34" * 32
     assert settings.polymarket_builder_api_key == "builder-key"
 
 

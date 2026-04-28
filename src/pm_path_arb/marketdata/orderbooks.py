@@ -281,10 +281,7 @@ class LocalOrderBookCache:
         if "fee_rate_bps" in payload:
             return parse_decimal(payload.get("fee_rate_bps"), default="0")
         if "base_fee" in payload:
-            legacy_value = parse_decimal(payload.get("base_fee"), default="0")
-            if legacy_value == 0:
-                return Decimal("0")
-            raise ValueError("CLOB /fee-rate returned legacy base_fee without fee_rate_bps")
+            return parse_decimal(payload.get("base_fee"), default="0")
         return Decimal("0")
 
     @staticmethod

@@ -11,20 +11,24 @@ from pm_path_arb.domain.services.protocols import AuthCredentialStore
 from pydantic import SecretStr
 
 try:
-    from py_clob_client.client import ClobClient
-    from py_clob_client.clob_types import (
+    from py_clob_client_v2.client import ClobClient
+    from py_clob_client_v2.clob_types import (
         ApiCreds as SdkApiCreds,
         AssetType,
         BalanceAllowanceParams,
+        BuilderConfig,
         OpenOrderParams,
         OrderArgs,
+        OrderMarketCancelParams,
+        OrderPayload,
         OrderType,
         PartialCreateOrderOptions,
         TradeParams,
     )
+    from py_clob_client_v2.constants import BYTES32_ZERO
 except ImportError as exc:  # pragma: no cover - dependency presence is validated in runtime/tests
     raise ConfigurationError(
-        "py-clob-client is required for authenticated Polymarket trading"
+        "py-clob-client-v2 is required for authenticated Polymarket trading"
     ) from exc
 
 
@@ -44,6 +48,7 @@ class ClobTradingClientAdapter:
         wallet_context: WalletContext,
         credential_store: AuthCredentialStore,
         client_factory: Callable[..., Any] | None = None,
+        builder_code: str | None = None,
     ) -> None:
         if wallet_context.signature_type != SignatureType.PROXY_WALLET:
             raise ConfigurationError("live trading adapter must be initialized with signature_type=2")
@@ -57,6 +62,7 @@ class ClobTradingClientAdapter:
         self._wallet_context = wallet_context
         self._credential_store = credential_store
         self._client_factory = client_factory or ClobClient
+        self._builder_code = builder_code
 
     @property
     def wallet_context(self) -> WalletContext:
@@ -67,7 +73,7 @@ class ClobTradingClientAdapter:
 
     def create_or_derive_api_credentials(self, nonce: int | None = None) -> ApiCredentials:
         sdk_client = self._make_sdk_client()
-        sdk_creds = sdk_client.create_or_derive_api_creds(nonce=nonce)
+        sdk_creds = sdk_client.create_or_derive_api_key(nonce=nonce)
         if sdk_creds is None:
             raise ConfigurationError("failed to create or derive API credentials")
         credentials = self._from_sdk_creds(sdk_creds)
@@ -107,12 +113,10 @@ class ClobTradingClientAdapter:
         options: dict[str, Any] | None = None,
         order_type: str = "GTC",
     ) -> dict:
-        signed_order = self.create_order(order_args, options=options)
-        return self.submit_signed_order(
-            {
-                "signed_order": signed_order,
-                "order_type": order_type,
-            }
+        return self._make_level_2_sdk_client().create_and_post_order(
+            self._build_order_args(order_args),
+            self._build_partial_create_order_options(options),
+            self._resolve_order_type(order_type),
         )
 
     def get_order(self, order_id: str) -> dict:
@@ -154,7 +158,7 @@ class ClobTradingClientAdapter:
         return self._make_level_2_sdk_client().get_trades(params=params, next_cursor=next_cursor)
 
     def cancel_order(self, order_id: str) -> dict:
-        return self._make_level_2_sdk_client().cancel(order_id)
+        return self._make_level_2_sdk_client().cancel_order(OrderPayload(orderID=order_id))
 
     def cancel_orders(self, order_ids: list[str]) -> dict:
         return self._make_level_2_sdk_client().cancel_orders(order_ids)
@@ -163,7 +167,9 @@ class ClobTradingClientAdapter:
         return self._make_level_2_sdk_client().cancel_all()
 
     def cancel_market_orders(self, *, market_id: str = "", asset_id: str = "") -> dict:
-        return self._make_level_2_sdk_client().cancel_market_orders(market=market_id, asset_id=asset_id)
+        return self._make_level_2_sdk_client().cancel_market_orders(
+            OrderMarketCancelParams(market=market_id, asset_id=asset_id)
+        )
 
     def get_balance_allowance(
         self,
@@ -207,6 +213,9 @@ class ClobTradingClientAdapter:
             creds=self._to_sdk_creds(credentials) if credentials is not None else None,
             signature_type=int(self._wallet_context.signature_type),
             funder=self._wallet_context.funder_address,
+            builder_config=(
+                BuilderConfig(builder_code=self._builder_code) if self._builder_code else None
+            ),
         )
 
     def _make_level_2_sdk_client(self) -> Any:
@@ -263,10 +272,9 @@ class ClobTradingClientAdapter:
             price=float(order_args["price"]),
             size=float(order_args["size"]),
             side=side,
-            fee_rate_bps=int(order_args.get("fee_rate_bps", 0)),
-            nonce=int(order_args.get("nonce", 0)),
             expiration=int(order_args.get("expiration", 0)),
-            taker=str(order_args.get("taker", "0x0000000000000000000000000000000000000000")),
+            builder_code=str(order_args.get("builder_code", BYTES32_ZERO)),
+            metadata=str(order_args.get("metadata", BYTES32_ZERO)),
         )
 
     @staticmethod

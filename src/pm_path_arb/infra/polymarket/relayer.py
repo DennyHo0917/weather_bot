@@ -24,7 +24,7 @@ except ImportError as exc:  # pragma: no cover - dependency presence is validate
 _ZERO_BYTES32 = b"\x00" * 32
 _ONE_SHARE_SCALE = Decimal("1000000")
 _CONDITIONAL_TOKENS_ADDRESS = to_checksum_address("0x4D97DCd97eC945f40cF65F87097ACe5EA0476045")
-_USDC_ADDRESS = to_checksum_address("0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174")
+_PUSD_ADDRESS = to_checksum_address("0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB")
 _NEG_RISK_ADAPTER_ADDRESS_BY_CHAIN_ID = {
     137: to_checksum_address("0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296"),
     80001: to_checksum_address("0x9A6930BB811fe3dFE1c35e4502134B38EC54399C"),
@@ -109,7 +109,7 @@ class PolymarketRelayerClientAdapter:
         call_data = _encode_call(
             "redeemPositions(address,bytes32,bytes32,uint256[])",
             ["address", "bytes32", "bytes32", "uint256[]"],
-            [_USDC_ADDRESS, _ZERO_BYTES32, _condition_bytes(condition_id), index_sets],
+            [_PUSD_ADDRESS, _ZERO_BYTES32, _condition_bytes(condition_id), index_sets],
         )
         return self._execute_single_call(
             target_address=_CONDITIONAL_TOKENS_ADDRESS,
@@ -149,7 +149,7 @@ class PolymarketRelayerClientAdapter:
         call_data = _encode_call(
             "mergePositions(address,bytes32,bytes32,uint256[],uint256)",
             ["address", "bytes32", "bytes32", "uint256[]", "uint256"],
-            [_USDC_ADDRESS, _ZERO_BYTES32, _condition_bytes(condition_id), partition, amount_raw],
+            [_PUSD_ADDRESS, _ZERO_BYTES32, _condition_bytes(condition_id), partition, amount_raw],
         )
         return self._execute_single_call(
             target_address=_CONDITIONAL_TOKENS_ADDRESS,

@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from py_clob_client.exceptions import PolyApiException
+from py_clob_client_v2.exceptions import PolyApiException
 
 from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.execution import (
@@ -56,10 +56,6 @@ class _FakeTradingClient:
 class _FakePublicClient:
     def __init__(self) -> None:
         self.fail_orderbook = None
-
-    def get_fee_rate(self, token_id: str):
-        assert token_id == "yes-token-1"
-        return {"fee_rate_bps": "7"}
 
     def get_orderbook(self, token_id: str):
         assert token_id == "yes-token-1"
@@ -162,7 +158,13 @@ def test_temperature_live_execution_executor_submits_create_order() -> None:
     assert result.intent_results[0].order.order_id == "exchange-1"
     assert result.intent_results[0].order.status is TemperatureOrderState.RESTING
     assert result.ledger.open_orders["exchange-1"].pricing_id == "pricing-1"
-    assert trading.created_orders[0][0]["fee_rate_bps"] == 7
+    submitted_order_args = trading.created_orders[0][0]
+    assert submitted_order_args == {
+        "token_id": "yes-token-1",
+        "price": "0.23",
+        "size": "5",
+        "side": "BUY",
+    }
 
 
 def test_temperature_live_execution_executor_cancel_removes_order_and_reopens_exit_position() -> None:

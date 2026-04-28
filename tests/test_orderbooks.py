@@ -36,6 +36,9 @@ class _RecordingPublicClient:
             raise RuntimeError("single failed")
         return _orderbook_payload(token_id)
 
+    def get_fee_rate(self, token_id: str) -> dict:
+        return {"base_fee": "200"}
+
 
 def test_local_orderbook_cache_prefetch_batches_bulk_requests() -> None:
     client = _RecordingPublicClient()
@@ -91,3 +94,10 @@ def test_local_orderbook_cache_export_payloads_include_local_timestamp() -> None
             "asks": [{"price": "0.55", "size": "10"}],
         }
     ]
+
+
+def test_local_orderbook_cache_accepts_v2_base_fee_payload() -> None:
+    client = _RecordingPublicClient()
+    cache = LocalOrderBookCache(client)
+
+    assert cache.ensure_fee_rate_bps("token-1") == 200

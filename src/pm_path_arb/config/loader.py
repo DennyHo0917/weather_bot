@@ -34,9 +34,15 @@ def load_runtime_config(
             clob_host=settings.polymarket_clob_host,
             data_api_host=settings.polymarket_data_api_host,
             signature_type=settings.polymarket_signature_type,
+            builder_code=settings.polymarket_builder_code,
         ),
     )
     app_data = app_defaults.model_dump(mode="python")
+    polymarket_overrides = app_overrides.pop("polymarket", None)
+    if isinstance(polymarket_overrides, dict):
+        app_data["polymarket"].update(polymarket_overrides)
+    elif polymarket_overrides is not None:
+        app_overrides["polymarket"] = polymarket_overrides
     app_data.update(app_overrides)
     return RuntimeConfig(
         app=AppConfig.model_validate(app_data),

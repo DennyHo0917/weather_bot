@@ -12,7 +12,6 @@ from pm_path_arb.common.errors import ConfigurationError
 from pm_path_arb.common.types import Side
 from pm_path_arb.infra.polymarket.parsing import parse_decimal
 from pm_path_arb.temperature.execution.lifecycle import (
-    FillLifecycleUpdate,
     OrderLifecycleUpdate,
     TemperatureOrderLifecycleService,
     TemperaturePositionLifecycleService,
@@ -54,15 +53,6 @@ def _extract_order_id(payload: Any) -> str | None:
         if text:
             return text
     return None
-
-
-def _parse_fee_rate_bps(payload: Any) -> int:
-    if not isinstance(payload, dict):
-        return 0
-    value = payload.get("fee_rate_bps")
-    if value in (None, ""):
-        return 0
-    return int(Decimal(str(value)))
 
 
 def _truncate_submission_failure_reason(text: str) -> str:
@@ -437,10 +427,6 @@ class TemperatureLiveExecutionExecutor:
                 order_transitions=[submitting, failure],
             )
 
-        fee_rate_started = time.perf_counter()
-        fee_rate_bps = self._resolve_fee_rate_bps(intent.token_id)
-        fee_rate_elapsed_ms = (time.perf_counter() - fee_rate_started) * 1000.0
-
         submission_started = time.perf_counter()
         external_order_id: str | None = None
         selected_order_type = str(self._order_type).upper()
@@ -469,7 +455,6 @@ class TemperatureLiveExecutionExecutor:
                         "price": str(attempt_order.price),
                         "size": str(attempt_order.original_size),
                         "side": self._resolve_side(attempt_order.side),
-                        "fee_rate_bps": fee_rate_bps,
                     },
                     options=submission_options,
                     order_type=attempt_order_type,
@@ -512,13 +497,11 @@ class TemperatureLiveExecutionExecutor:
             self._append_order_updates(journal_store, [failure], now)
             if self._logger is not None:
                 self._logger.info(
-                    "execution 埋点：submit token=%s action=%s order_type=%s fee_bps=%s fee_ms=%.1f "
+                    "execution 埋点：submit token=%s action=%s order_type=%s "
                     "submit_ms=%.1f status=%s error=%s",
                     intent.token_id,
                     _enum_value(intent.action),
                     selected_order_type,
-                    fee_rate_bps,
-                    fee_rate_elapsed_ms,
                     submission_elapsed_ms,
                     _enum_value(failure.order.status),
                     "" if selected_exc is None else _submission_failure_reason(selected_exc),
@@ -542,13 +525,11 @@ class TemperatureLiveExecutionExecutor:
 
         if self._logger is not None:
             self._logger.info(
-                "execution 埋点：submit token=%s action=%s order_type=%s fee_bps=%s fee_ms=%.1f "
+                "execution 埋点：submit token=%s action=%s order_type=%s "
                 "submit_ms=%.1f status=%s external_order_id=%s",
                 intent.token_id,
                 _enum_value(intent.action),
                 selected_order_type,
-                fee_rate_bps,
-                fee_rate_elapsed_ms,
                 submission_elapsed_ms,
                 _enum_value(acknowledged.order.status),
                 external_order_id,
@@ -667,14 +648,6 @@ class TemperatureLiveExecutionExecutor:
             balance_usd=_extract_collateral_balance_usd(payload),
             allowance_usd=_extract_collateral_allowance_usd(payload),
         )
-
-    def _resolve_fee_rate_bps(self, token_id: str) -> int:
-        if self._public_client is None:
-            return 0
-        try:
-            return _parse_fee_rate_bps(self._public_client.get_fee_rate(token_id))
-        except Exception:
-            return 0
 
     def _classify_submission_failure(
         self,

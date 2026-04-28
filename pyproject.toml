@@ -17,7 +17,7 @@ dependencies = [
   "pydantic-settings>=2.7,<3",
   "py-builder-relayer-client>=0.0.1,<0.1",
   "py-builder-signing-sdk>=0.0.2,<0.1",
-  "py-clob-client>=0.28,<0.29",
+  "py-clob-client-v2>=1.0,<2",
   "PyYAML>=6.0.2,<7",
   "websockets>=14,<16",
 ]

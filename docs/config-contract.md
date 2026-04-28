@@ -2,6 +2,13 @@
 
 This file documents the temperature runtime knobs that matter for current behavior.
 
+## Polymarket Integration
+
+- `POLYMARKET_CLOB_HOST`
+  - CLOB REST host. The v2 SDK can point at `https://clob-v2.polymarket.com` during migration testing; after the Polymarket v2 cutover, production may use the canonical production host.
+- `POLYMARKET_BUILDER_CODE`
+  - optional CLOB v2 builder attribution code (`bytes32`). When set, it is passed through the v2 SDK `BuilderConfig` so new orders inherit the code. The existing `POLYMARKET_BUILDER_*` HMAC credentials remain relayer-only.
+
 ## Universe
 
 - `POLYMARKET_TEMPERATURE_TARGET_CITIES`

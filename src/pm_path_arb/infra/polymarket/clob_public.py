@@ -37,6 +37,14 @@ class ClobPublicClientAdapter:
             raise TypeError("CLOB /last-trade-price must return an object payload")
         return payload
 
+    def get_clob_market_info(self, condition_id: str) -> dict:
+        response = self._client.get(f"/clob-markets/{condition_id}")
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise TypeError("CLOB /clob-markets/{condition_id} must return an object payload")
+        return payload
+
     def get_fee_rate(self, token_id: str) -> dict:
         response = self._client.get("/fee-rate", params={"token_id": token_id})
         response.raise_for_status()

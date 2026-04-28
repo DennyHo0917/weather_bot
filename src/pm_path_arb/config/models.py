@@ -16,6 +16,7 @@ class PolymarketConfig(BaseModel):
     clob_host: str
     data_api_host: str = "https://data-api.polymarket.com"
     signature_type: SignatureType = SignatureType.PROXY_WALLET
+    builder_code: str | None = None
 
 
 class AppConfig(BaseModel):

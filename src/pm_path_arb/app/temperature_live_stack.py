@@ -116,6 +116,7 @@ def build_temperature_live_stack(
         chain_id=context.runtime_config.app.polymarket.chain_id,
         wallet_context=context.wallet_context,
         credential_store=context.auth_store,
+        builder_code=context.runtime_config.app.polymarket.builder_code,
     )
     ensure_temperature_live_api_credentials(
         trading_client,

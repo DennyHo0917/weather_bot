@@ -12,10 +12,12 @@ def test_load_runtime_config_reads_simplified_env_runtime_shape() -> None:
         polymarket_shares_per_bucket="10",
         polymarket_order_check_interval_minutes=10,
         polymarket_redeem_check_interval_minutes=30,
+        polymarket_builder_code="0x" + "56" * 32,
     )
 
     config = load_runtime_config(env_settings=settings)
 
     assert config.app.polymarket.signature_type == SignatureType.PROXY_WALLET
+    assert config.app.polymarket.builder_code == "0x" + "56" * 32
     assert config.trading.target_cities == ["San Francisco", "New York", "Tokyo"]
     assert config.trading.local_order_time == time(hour=2)
