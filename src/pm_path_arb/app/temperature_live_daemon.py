@@ -77,6 +77,62 @@ _BREAKOUT_ORDERBOOK_WS_POLL_MAX_MESSAGES = 500
 _BREAKOUT_ORDERBOOK_WS_POLL_TIMEOUT_SECONDS = 0.01
 _BREAKOUT_TELEMETRY_SLOW_MS = 2000.0
 _LIVE_FORECAST_BUILD_MAX_WORKERS = 8
+_LIVE_CYCLE_TELEMETRY_SLOW_MS = 1000.0
+
+
+class _CycleStageTimer:
+    def __init__(self) -> None:
+        now = time.perf_counter()
+        self._started_at = now
+        self._stage_started_at = now
+        self._stages: list[tuple[str, float]] = []
+
+    @property
+    def total_ms(self) -> float:
+        return (time.perf_counter() - self._started_at) * 1000.0
+
+    @property
+    def stages(self) -> list[tuple[str, float]]:
+        return list(self._stages)
+
+    def mark(self, stage: str) -> None:
+        now = time.perf_counter()
+        self._stages.append((stage, (now - self._stage_started_at) * 1000.0))
+        self._stage_started_at = now
+
+
+def _format_stage_timings(stages: list[tuple[str, float]]) -> str:
+    if not stages:
+        return "none"
+    return " ".join(f"{stage}={elapsed_ms:.1f}" for stage, elapsed_ms in stages)
+
+
+def _log_live_cycle_stage_telemetry(
+    logger,
+    *,
+    mode: str,
+    cycle_number: int,
+    eligible_event_count: int,
+    prepared_step_count: int,
+    maintenance_input_count: int,
+    breakout_watch_count: int,
+    total_elapsed_ms: float,
+    stages: list[tuple[str, float]],
+) -> None:
+    if logger is None or total_elapsed_ms < _LIVE_CYCLE_TELEMETRY_SLOW_MS:
+        return
+    logger.info(
+        "live cycle 埋点：mode=%s cycle=%s eligible=%s steps=%s maintenance_inputs=%s "
+        "breakout_watch=%s total_ms=%.1f stages[%s]",
+        mode,
+        cycle_number,
+        eligible_event_count,
+        prepared_step_count,
+        maintenance_input_count,
+        breakout_watch_count,
+        total_elapsed_ms,
+        _format_stage_timings(stages),
+    )
 
 
 def _resume_requested() -> bool:
@@ -813,11 +869,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
         cycle_number: int,
         started_at,
     ) -> TemperatureLiveCycleReport:
+        stage_timer = _CycleStageTimer()
         self._log_balance_snapshot()
         automation_service = self._stack.automation_service
         session_service = getattr(self._stack, "session_service", None)
         discovery_result = None
         prepared_steps = None
+        prepared_step_count = 0
         use_split_global_scan = (
             session_service is not None
             and
@@ -835,6 +893,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     strategy_config=self._stack.strategy_config,
                     now=started_at,
                 )
+                stage_timer.mark("discover")
                 if discovery_result.eligible_events:
                     prepared_steps = session_service.build_forecast_t1_steps(
                         strategy_config=self._stack.strategy_config,
@@ -843,6 +902,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         now=started_at,
                         step_count=self._config.step_count,
                     )
+                    prepared_step_count = len(prepared_steps)
+                    stage_timer.mark("build_steps")
 
             reconciliation_healthy = None
             reconciliation_actions: list[str] = []
@@ -869,12 +930,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         previous=pre_cycle_exposure,
                     )
                 self._exposure = pre_cycle_exposure
+                stage_timer.mark("pre_reconcile")
                 if use_split_global_scan:
                     session_result = None
                     if prepared_steps:
                         # Keep discovery YES quotes on the split global scan path,
                         # but require live NO quotes wherever buy_no logic uses them.
                         prepared_steps = self._overlay_live_no_orderbooks_for_steps(prepared_steps)
+                        stage_timer.mark("overlay_orderbooks")
                         session_result = session_service.run_timeline(
                             strategy_config=self._stack.strategy_config,
                             steps=prepared_steps,
@@ -884,6 +947,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                             initial_exposure=self._exposure,
                             initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
                         )
+                        stage_timer.mark("run_timeline")
                     result = TemperaturePaperAutomationResult(
                         city_results=discovery_result.city_results if discovery_result is not None else [],
                         catalog_snapshots=(
@@ -905,6 +969,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         initial_exposure=self._exposure,
                         initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
                     )
+                    stage_timer.mark("run_once")
                 if result.session_result is not None:
                     self._ledger = result.session_result.batch_result.ledger.model_copy(deep=True)
                     self._exposure = result.session_result.batch_result.exposure.model_copy(deep=True)
@@ -922,14 +987,17 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         cycle_outputs=result.session_result.batch_result.outputs,
                         now=started_at,
                     )
+                    stage_timer.mark("apply_resolution")
                     self._maintenance_cycle_inputs = self._build_maintenance_watch_inputs(
                         automation_result=result,
                         started_at=started_at,
                     )
+                    stage_timer.mark("maintenance_watch")
                     self._breakout_watch_inputs = self._build_breakout_watch_inputs(
                         automation_result=result,
                         started_at=started_at,
                     )
+                    stage_timer.mark("breakout_watch")
                     reconciliation = self._stack.live_reconciliation_service.reconcile(
                         ledger=self._ledger,
                         now=started_at,
@@ -940,10 +1008,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     reconciliation_mismatch_count = len(
                         reconciliation.reconciliation.snapshot.position_size_mismatches
                     )
+                    stage_timer.mark("post_reconcile")
                 else:
                     self._maintenance_cycle_inputs = []
                     self._breakout_watch_inputs = []
                     self._breakout_processed_signal_times = {}
+                    stage_timer.mark("clear_watch")
                 if self._config.auto_redeem:
                     self._raise_if_stopping("settlement watcher")
                     settlement = self._stack.settlement_service.run_cycle()
@@ -953,11 +1023,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         now=started_at,
                     )
                     self._ledger = feedback.ledger
+                    stage_timer.mark("settlement")
                 self._exposure = self._exposure_builder.from_ledger(
                     ledger=self._ledger,
                     events=list(self._tracked_events_by_id.values()),
                     previous=self._exposure,
                 )
+                stage_timer.mark("exposure")
                 finished_at = utc_now()
                 self._last_forecast_cycle_at = started_at
                 self._maintenance_hour_start = (
@@ -969,6 +1041,18 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._prune_same_day_no_anchor_states(now=finished_at)
             self._persist_same_day_no_anchor_states()
             self._persist_maintenance_state()
+            stage_timer.mark("persist")
+            _log_live_cycle_stage_telemetry(
+                getattr(self._context, "logger", None),
+                mode="global_scan",
+                cycle_number=cycle_number,
+                eligible_event_count=result.eligible_event_count,
+                prepared_step_count=prepared_step_count,
+                maintenance_input_count=len(self._maintenance_cycle_inputs),
+                breakout_watch_count=len(self._breakout_watch_inputs),
+                total_elapsed_ms=stage_timer.total_ms,
+                stages=stage_timer.stages,
+            )
             return self._build_cycle_report(
                 cycle_number=cycle_number,
                 started_at=started_at,
@@ -994,6 +1078,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         cycle_number: int,
         started_at,
     ) -> TemperatureLiveCycleReport:
+        stage_timer = _CycleStageTimer()
         with self._execution_lock:
             if self._last_forecast_cycle_at is None or not self._maintenance_cycle_inputs:
                 raise RuntimeError("maintenance cycle requested before forecast cache is available")
@@ -1016,6 +1101,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 cycle_input.model_copy(deep=True) for cycle_input in self._maintenance_cycle_inputs
             ]
             last_forecast_cycle_at = self._last_forecast_cycle_at
+            stage_timer.mark("pre_reconcile")
         maintenance_inputs = _build_maintenance_cycle_inputs(
             maintenance_cycle_inputs,
             catalog_service=self._stack.catalog_service,
@@ -1023,11 +1109,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
             t1_seconds=self._stack.strategy_config.execution.t1_seconds,
             last_forecast_cycle_at=last_forecast_cycle_at,
         )
+        stage_timer.mark("build_inputs")
         maintenance_inputs = self._refresh_maintenance_forecasts(
             cycle_inputs=maintenance_inputs,
             now=started_at,
         )
+        stage_timer.mark("refresh_forecasts")
         maintenance_inputs = self._overlay_live_orderbooks(maintenance_inputs)
+        stage_timer.mark("overlay_orderbooks")
         with self._execution_lock:
             session_result = self._stack.session_service.run_session(
                 strategy_config=self._stack.strategy_config,
@@ -1039,6 +1128,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 initial_exposure=self._exposure,
                 initial_same_day_no_anchor_states=self._same_day_no_anchor_states,
             )
+            stage_timer.mark("run_session")
             self._ledger = session_result.batch_result.ledger.model_copy(deep=True)
             self._exposure = session_result.batch_result.exposure.model_copy(deep=True)
             self._same_day_no_anchor_states = {
@@ -1051,6 +1141,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 cycle_outputs=session_result.batch_result.outputs,
                 now=started_at,
             )
+            stage_timer.mark("apply_resolution")
             self._maintenance_cycle_inputs = _as_maintenance_watch_cycle_inputs(maintenance_inputs)
             reconciliation = self._stack.live_reconciliation_service.reconcile(
                 ledger=self._ledger,
@@ -1062,6 +1153,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             reconciliation_mismatch_count = len(
                 reconciliation.reconciliation.snapshot.position_size_mismatches
             )
+            stage_timer.mark("post_reconcile")
             finished_at = utc_now()
             if not self._maintenance_cycle_inputs:
                 self._maintenance_hour_start = None
@@ -1077,6 +1169,18 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._prune_same_day_no_anchor_states(now=finished_at)
         self._persist_same_day_no_anchor_states()
         self._persist_maintenance_state()
+        stage_timer.mark("persist")
+        _log_live_cycle_stage_telemetry(
+            getattr(self._context, "logger", None),
+            mode="t1_maintenance",
+            cycle_number=cycle_number,
+            eligible_event_count=len(maintenance_inputs),
+            prepared_step_count=0,
+            maintenance_input_count=len(self._maintenance_cycle_inputs),
+            breakout_watch_count=len(self._breakout_watch_inputs),
+            total_elapsed_ms=stage_timer.total_ms,
+            stages=stage_timer.stages,
+        )
         return self._build_cycle_report(
             cycle_number=cycle_number,
             started_at=started_at,
