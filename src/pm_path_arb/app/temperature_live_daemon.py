@@ -19,14 +19,12 @@ from pm_path_arb.app.temperature_live_stack import TemperatureLiveStack, build_t
 from pm_path_arb.app.temperature_paper_daemon import TemperaturePaperDaemonService
 from pm_path_arb.app.temperature_paper_daemon import (
     _FORECAST_CYCLE_INTERVAL_SECONDS,
-    _HOURLY_CYCLE_INTERVAL_SECONDS,
     _is_entry_intent,
     _was_order_filled,
     _was_order_submitted,
     _build_catalog_warnings,
     _local_forecast_cycle_start,
     _build_maintenance_cycle_inputs,
-    _local_hour_start,
     _seconds_until_next_forecast_cycle,
     TemperatureExecutionSummary,
     TemperatureIntentLogRow,
@@ -34,7 +32,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
     daemon_report_json,
     _render_bucket_label,
 )
-from pm_path_arb.common.errors import CycleStopRequestedError
+from pm_path_arb.common.errors import ConfigurationError, CycleStopRequestedError
 from pm_path_arb.common.time import utc_now
 from pm_path_arb.domain.value_objects.price_level import PriceLevel
 from pm_path_arb.domain.entities.settlement import SettlementReport
@@ -78,6 +76,7 @@ _BREAKOUT_ORDERBOOK_MAX_AGE_MS = 1500
 _BREAKOUT_ORDERBOOK_WS_POLL_MAX_MESSAGES = 500
 _BREAKOUT_ORDERBOOK_WS_POLL_TIMEOUT_SECONDS = 0.01
 _BREAKOUT_TELEMETRY_SLOW_MS = 2000.0
+_LIVE_FORECAST_BUILD_MAX_WORKERS = 8
 
 
 def _resume_requested() -> bool:
@@ -85,6 +84,12 @@ def _resume_requested() -> bool:
     if value is None:
         return False
     return value.strip().lower() in {"1", "true", "yes"}
+
+
+def _live_forecast_build_max_workers(item_count: int) -> int | None:
+    if item_count <= 1:
+        return None
+    return min(_LIVE_FORECAST_BUILD_MAX_WORKERS, item_count)
 
 
 def _normalize_collateral_balance(payload: dict[str, object], value: object) -> Decimal:
@@ -1159,22 +1164,18 @@ class EnvDrivenTemperatureLiveCycleRunner:
     ) -> list[TemperaturePaperCycleInput]:
         forecast_cycle_builder = getattr(self._stack, "forecast_cycle_builder", None)
         logger = getattr(self._context, "logger", None)
-        refreshed_inputs: list[TemperaturePaperCycleInput] = []
-        for cycle_input in cycle_inputs:
+
+        def refresh_one(cycle_input: TemperaturePaperCycleInput) -> TemperaturePaperCycleInput:
             requires_refresh = (
                 cycle_input.maintenance_only
                 and cycle_input.allow_ordinary_buy_no_entry_during_maintenance
             )
             if not requires_refresh:
-                refreshed_inputs.append(cycle_input)
-                continue
+                return cycle_input
             if forecast_cycle_builder is None or cycle_input.city_profile is None:
-                refreshed_inputs.append(
-                    cycle_input.model_copy(
-                        update={"allow_ordinary_buy_no_entry_during_maintenance": False}
-                    )
+                return cycle_input.model_copy(
+                    update={"allow_ordinary_buy_no_entry_during_maintenance": False}
                 )
-                continue
             try:
                 refreshed = forecast_cycle_builder.build_cycle_input(
                     event=cycle_input.event,
@@ -1192,23 +1193,35 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         cycle_input.event.market_event_id,
                         exc,
                     )
-                refreshed_inputs.append(
-                    cycle_input.model_copy(
-                        update={"allow_ordinary_buy_no_entry_during_maintenance": False}
-                    )
+                return cycle_input.model_copy(
+                    update={"allow_ordinary_buy_no_entry_during_maintenance": False}
                 )
-                continue
-            refreshed_inputs.append(
-                cycle_input.model_copy(
-                    update={
-                        "event": refreshed.event,
-                        "distribution": refreshed.distribution,
-                        "forecast_snapshot": refreshed.forecast_snapshot,
-                        "city_profile": refreshed.city_profile,
-                    }
+            return cycle_input.model_copy(
+                update={
+                    "event": refreshed.event,
+                    "distribution": refreshed.distribution,
+                    "forecast_snapshot": refreshed.forecast_snapshot,
+                    "city_profile": refreshed.city_profile,
+                }
+            )
+
+        worker_count = _live_forecast_build_max_workers(
+            sum(
+                1
+                for cycle_input in cycle_inputs
+                if (
+                    cycle_input.maintenance_only
+                    and cycle_input.allow_ordinary_buy_no_entry_during_maintenance
                 )
             )
-        return refreshed_inputs
+        )
+        if worker_count is None:
+            return [refresh_one(cycle_input) for cycle_input in cycle_inputs]
+        with ThreadPoolExecutor(
+            max_workers=worker_count,
+            thread_name_prefix="temperature-maintenance-refresh",
+        ) as executor:
+            return list(executor.map(refresh_one, cycle_inputs))
 
     def _build_cycle_report(
         self,
@@ -1351,6 +1364,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 forecast=strategy_config.forecast,
                 now=started_at,
                 require_primary_ensemble=strategy_config.execution.buy_yes,
+                max_workers=_live_forecast_build_max_workers(len(watch_events)),
             )
         except Exception:
             return fallback_inputs

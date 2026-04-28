@@ -1,5 +1,7 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
+import threading
+import time
 
 from pm_path_arb.temperature.config import TemperatureForecastConfig
 from pm_path_arb.temperature.forecast import (
@@ -46,6 +48,38 @@ class StaticOpenMeteoProvider:
             fetched_at=now,
             high_c=Decimal("21.4"),
         )
+
+
+class ConcurrentOpenMeteoProvider:
+    provider_id = "open_meteo"
+    provider_kind = ProviderKind.PRIMARY
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active = 0
+        self.max_active = 0
+
+    def fetch(self, request):
+        with self._lock:
+            self._active += 1
+            self.max_active = max(self.max_active, self._active)
+        try:
+            time.sleep(0.05)
+            now = datetime.now(UTC)
+            return ProviderForecast(
+                provider_forecast_id=f"open_meteo:{request.city_key}:{request.target_date.isoformat()}",
+                provider_id=self.provider_id,
+                provider_kind=self.provider_kind,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("21.4"),
+            )
+        finally:
+            with self._lock:
+                self._active -= 1
 
 
 class FixedAlignmentService:
@@ -185,3 +219,46 @@ def test_temperature_forecast_cycle_builder_skips_primary_ensemble_when_buy_yes_
     assert cycle_input.forecast_snapshot.providers[0].provider_id == "official_only"
     assert cycle_input.forecast_snapshot.freshness_ok is True
     assert cycle_input.forecast_snapshot.provider_disagreement_score == Decimal("0")
+
+
+def test_temperature_forecast_cycle_builder_can_build_inputs_in_parallel() -> None:
+    provider = ConcurrentOpenMeteoProvider()
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([provider])
+    )
+    builder = TemperatureForecastCycleBuilder(forecast_service=service)
+    events = []
+    cities_by_key = {}
+    for index in range(4):
+        city_key = f"city-{index}"
+        events.append(
+            _event().model_copy(
+                update={
+                    "market_event_id": f"event-{index}",
+                    "city_key": city_key,
+                    "display_name": f"City {index}",
+                    "event_id": f"evt-{index}",
+                    "event_slug": f"evt-{index}",
+                }
+            )
+        )
+        cities_by_key[city_key] = _city().model_copy(
+            update={
+                "city_key": city_key,
+                "requested_name": f"City {index}",
+                "display_name": f"City {index}",
+            }
+        )
+
+    cycle_inputs = builder.build_cycle_inputs(
+        events=events,
+        cities_by_key=cities_by_key,
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=datetime.now(UTC),
+        max_workers=4,
+    )
+
+    assert [cycle_input.event.market_event_id for cycle_input in cycle_inputs] == [
+        event.market_event_id for event in events
+    ]
+    assert provider.max_active > 1

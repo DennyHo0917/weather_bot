@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
 
@@ -85,35 +86,41 @@ class TemperatureForecastCycleBuilder:
         require_primary_ensemble: bool = True,
         official_observation_only: bool = False,
         log_official_warnings: bool = True,
+        max_workers: int | None = None,
     ) -> list[TemperaturePaperCycleInput]:
-        cycle_inputs: list[TemperaturePaperCycleInput] = []
-        for event in events:
+        def build_one(event: TemperatureMarketEvent) -> TemperaturePaperCycleInput:
             try:
                 city = cities_by_key[event.city_key]
             except KeyError as exc:
                 raise ConfigurationError(f"missing city profile for event city_key={event.city_key}") from exc
-            cycle_inputs.append(
-                self.build_cycle_input(
-                    event=event,
-                    city=city,
-                    forecast=forecast,
-                    now=now,
-                    remaining_t1_cycles=(
-                        None
-                        if remaining_t1_cycles_by_event is None
-                        else remaining_t1_cycles_by_event.get(event.market_event_id)
-                    ),
-                    fee_rate_bps=(
-                        Decimal("0")
-                        if fee_rate_bps_by_event is None
-                        else fee_rate_bps_by_event.get(event.market_event_id, Decimal("0"))
-                    ),
-                    require_primary_ensemble=require_primary_ensemble,
-                    official_observation_only=official_observation_only,
-                    log_official_warnings=log_official_warnings,
-                )
+            return self.build_cycle_input(
+                event=event,
+                city=city,
+                forecast=forecast,
+                now=now,
+                remaining_t1_cycles=(
+                    None
+                    if remaining_t1_cycles_by_event is None
+                    else remaining_t1_cycles_by_event.get(event.market_event_id)
+                ),
+                fee_rate_bps=(
+                    Decimal("0")
+                    if fee_rate_bps_by_event is None
+                    else fee_rate_bps_by_event.get(event.market_event_id, Decimal("0"))
+                ),
+                require_primary_ensemble=require_primary_ensemble,
+                official_observation_only=official_observation_only,
+                log_official_warnings=log_official_warnings,
             )
-        return cycle_inputs
+
+        worker_count = _resolve_worker_count(max_workers=max_workers, item_count=len(events))
+        if worker_count <= 1:
+            return [build_one(event) for event in events]
+        with ThreadPoolExecutor(
+            max_workers=worker_count,
+            thread_name_prefix="temperature-forecast-build",
+        ) as executor:
+            return list(executor.map(build_one, events))
 
     @staticmethod
     def _validate_city_alignment(*, event: TemperatureMarketEvent, city: TemperatureCityProfile) -> None:
@@ -127,3 +134,9 @@ class TemperatureForecastCycleBuilder:
                 f"timezone mismatch for event {event.market_event_id}: "
                 f"{event.timezone} != {city.timezone}"
             )
+
+
+def _resolve_worker_count(*, max_workers: int | None, item_count: int) -> int:
+    if item_count <= 1 or max_workers is None:
+        return 1
+    return max(1, min(int(max_workers), item_count))

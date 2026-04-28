@@ -30,6 +30,10 @@ from pm_path_arb.temperature.orchestration.runtime import TemperaturePaperRuntim
 from pm_path_arb.temperature.persistence import FileDecisionLogStore, FileExecutionJournalStore
 from pm_path_arb.temperature.replay.dataset import FileTemperatureReplayDataset
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
+from pm_path_arb.temperature.types import TemperatureRuntimeMode
+
+
+_LIVE_FORECAST_BUILD_MAX_WORKERS = 8
 
 
 class TemperaturePaperSessionResult(TemperatureBaseModel):
@@ -269,6 +273,10 @@ class TemperaturePaperSessionService:
                             now=step_at,
                             remaining_t1_cycles_by_event=step_remaining_cycles,
                             require_primary_ensemble=strategy_config.execution.buy_yes,
+                            max_workers=_forecast_build_max_workers(
+                                strategy_config=strategy_config,
+                                event_count=len(events),
+                            ),
                         )
                     ],
                 )
@@ -457,3 +465,15 @@ class TemperaturePaperSessionService:
                 continue
             merged[output.cycle_input.event.market_event_id] = state.model_copy(deep=True)
         return merged
+
+
+def _forecast_build_max_workers(
+    *,
+    strategy_config: TemperatureStrategyConfig,
+    event_count: int,
+) -> int | None:
+    if event_count <= 1:
+        return None
+    if strategy_config.runtime.mode is not TemperatureRuntimeMode.LIVE:
+        return None
+    return min(_LIVE_FORECAST_BUILD_MAX_WORKERS, event_count)
