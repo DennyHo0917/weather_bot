@@ -127,6 +127,120 @@ def _decimal_text(value: Decimal | None) -> str:
     return "" if value is None else format(value, "f")
 
 
+def _compact_json(value: dict[str, Any]) -> str:
+    compacted = {
+        key: item
+        for key, item in value.items()
+        if item not in (None, "", [], {}, ())
+    }
+    if not compacted:
+        return ""
+    return json.dumps(compacted, sort_keys=True, separators=(",", ":"), default=str)
+
+
+_POSITION_LIFECYCLE_FIELDS = [
+    "token_id",
+    "position_ids",
+    "city",
+    "city_source",
+    "event_slug",
+    "event_slug_source",
+    "target_date",
+    "target_date_source",
+    "title",
+    "title_source",
+    "first_seen_at",
+    "last_seen_at",
+    "first_entry_at",
+    "last_exit_at",
+    "fill_count",
+    "entry_fill_count",
+    "exit_fill_count",
+    "order_ids",
+    "candidate_ids",
+    "entry_sources",
+    "buy_size",
+    "buy_cost",
+    "avg_buy_price",
+    "sell_size",
+    "sell_proceeds",
+    "avg_sell_price",
+    "max_sell_price",
+    "remaining_size_from_fills",
+    "net_cash_from_fills",
+    "latest_performance_bucket",
+    "latest_performance_generated_at",
+    "latest_portfolio_size",
+    "latest_realized_pnl",
+    "latest_cash_pnl",
+    "latest_cur_price",
+    "resolution_outcomes",
+    "resolution_states",
+    "redeem_statuses",
+    "win_evidence",
+    "loss_evidence",
+    "final_outcome",
+    "final_reason",
+    "lifecycle_status",
+    "terminal_evidence",
+    "terminal_evidence_source",
+    "terminal_evidence_at",
+    "data_sources",
+    "data_quality_flags",
+]
+
+_CITY_SUMMARY_FIELDS = [
+    "city",
+    "win_rate",
+    "wins",
+    "losses",
+    "unknown",
+    "position_count",
+    "no_fill_record_count",
+    "sell_threshold_wins",
+    "redeem_wins",
+    "resolution_wins",
+]
+
+_MARKET_MAP_FIELDS = [
+    "token_id",
+    "city",
+    "city_source",
+    "event_slug",
+    "event_slug_source",
+    "target_date",
+    "target_date_source",
+    "title",
+    "title_source",
+    "data_sources",
+    "data_quality_flags",
+]
+
+_LIFECYCLE_EVENT_FIELDS = [
+    "token_id",
+    "position_id",
+    "event_time",
+    "event_type",
+    "source",
+    "city",
+    "target_date",
+    "event_slug",
+    "title",
+    "order_id",
+    "side",
+    "price",
+    "size",
+    "fill_role",
+    "order_status",
+    "resolution_outcome",
+    "resolution_state",
+    "redeem_status",
+    "final_outcome",
+    "final_reason",
+    "details",
+]
+
+
 @dataclass
 class _TokenReviewBuilder:
     token_id: str
@@ -161,6 +275,8 @@ class _TokenReviewBuilder:
     resolution_states: set[str] = field(default_factory=set)
     win_evidence: set[str] = field(default_factory=set)
     loss_evidence: set[str] = field(default_factory=set)
+    win_evidence_events: list[tuple[str, str, str]] = field(default_factory=list)
+    loss_evidence_events: list[tuple[str, str, str]] = field(default_factory=list)
     data_sources: set[str] = field(default_factory=set)
     data_quality_flags: set[str] = field(default_factory=set)
 
@@ -198,6 +314,14 @@ class _TokenReviewBuilder:
         if title:
             self.title_candidates.append((priority, source, title))
 
+    def add_win_evidence(self, evidence: str, *, source: str, timestamp: Any) -> None:
+        self.win_evidence.add(evidence)
+        self.win_evidence_events.append((evidence, source, "" if timestamp in (None, "") else str(timestamp)))
+
+    def add_loss_evidence(self, evidence: str, *, source: str, timestamp: Any) -> None:
+        self.loss_evidence.add(evidence)
+        self.loss_evidence_events.append((evidence, source, "" if timestamp in (None, "") else str(timestamp)))
+
     @staticmethod
     def _select_candidate(candidates: list[tuple[int, str, str]]) -> tuple[str | None, str]:
         if not candidates:
@@ -205,6 +329,20 @@ class _TokenReviewBuilder:
         selected = sorted(candidates, key=lambda item: (item[0], item[1], item[2]))[0]
         sources = sorted({source for _, source, value in candidates if value == selected[2]})
         return selected[2], "|".join(sources)
+
+    @staticmethod
+    def _select_evidence_event(
+        events: list[tuple[str, str, str]],
+        evidence: set[str],
+    ) -> tuple[str, str, str]:
+        filtered = [event for event in events if event[0] in evidence]
+        if not filtered:
+            return "", "", ""
+        evidence_name, source, timestamp = sorted(
+            filtered,
+            key=lambda event: (event[2] or "9999", event[1], event[0]),
+        )[0]
+        return evidence_name, source, timestamp
 
     def to_row(self, *, unresolved_policy: str) -> dict[str, Any]:
         city, city_source = self._select_candidate(self.city_candidates)
@@ -226,17 +364,37 @@ class _TokenReviewBuilder:
         if self.win_evidence:
             final_outcome = "won"
             final_reason = _sorted_join(self.win_evidence)
+            lifecycle_status = "terminal_won"
+            terminal_evidence, terminal_source, terminal_at = self._select_evidence_event(
+                self.win_evidence_events,
+                self.win_evidence,
+            )
         elif "resolution_lost" in self.loss_evidence:
             final_outcome = "lost"
             final_reason = "resolution_lost"
+            lifecycle_status = "terminal_lost"
+            terminal_evidence, terminal_source, terminal_at = self._select_evidence_event(
+                self.loss_evidence_events,
+                {"resolution_lost"},
+            )
         elif unresolved_policy == "loss":
             final_outcome = "lost_by_policy"
             final_reason = "no_win_evidence"
+            lifecycle_status = "policy_loss_unresolved"
+            terminal_evidence = "no_win_evidence"
+            terminal_source = "policy"
+            terminal_at = self.last_seen_at or ""
             self.data_quality_flags.add("no_win_evidence_marked_loss")
         else:
             final_outcome = "unknown"
             final_reason = "no_win_evidence"
+            lifecycle_status = "unknown_unresolved"
+            terminal_evidence = ""
+            terminal_source = ""
+            terminal_at = ""
             self.data_quality_flags.add("unresolved_outcome")
+        if self.win_evidence and self.loss_evidence:
+            lifecycle_status = f"{lifecycle_status}_conflicted"
 
         remaining_size_from_fills = self.buy_size - self.sell_size
         avg_buy_price = self.buy_cost / self.buy_size if self.buy_size > 0 else None
@@ -286,6 +444,10 @@ class _TokenReviewBuilder:
             "loss_evidence": _sorted_join(self.loss_evidence),
             "final_outcome": final_outcome,
             "final_reason": final_reason,
+            "lifecycle_status": lifecycle_status,
+            "terminal_evidence": terminal_evidence,
+            "terminal_evidence_source": terminal_source,
+            "terminal_evidence_at": terminal_at,
             "data_sources": _sorted_join(self.data_sources),
             "data_quality_flags": _sorted_join(self.data_quality_flags),
         }
@@ -395,7 +557,11 @@ def build_temperature_trade_review(
             token.sell_proceeds += price * size
             token.max_sell_price = price if token.max_sell_price is None else max(token.max_sell_price, price)
             if price >= sell_win_price:
-                token.win_evidence.add("sell_at_or_above_threshold")
+                token.add_win_evidence(
+                    "sell_at_or_above_threshold",
+                    source="fill_journal",
+                    timestamp=record.get("created_at"),
+                )
             if token.last_exit_at is None or str(record.get("created_at")) > token.last_exit_at:
                 token.last_exit_at = str(record.get("created_at") or "")
         elif fill_role == "entry":
@@ -421,9 +587,9 @@ def build_temperature_trade_review(
         if state:
             token.resolution_states.add(state)
         if outcome == "won":
-            token.win_evidence.add("resolution_won")
+            token.add_win_evidence("resolution_won", source="resolution_journal", timestamp=record.get("created_at"))
         elif outcome == "lost":
-            token.loss_evidence.add("resolution_lost")
+            token.add_loss_evidence("resolution_lost", source="resolution_journal", timestamp=record.get("created_at"))
 
     redemption_records = _read_json_mapping_values(paths.redemption_ledger)
     for record in redemption_records:
@@ -443,7 +609,7 @@ def build_temperature_trade_review(
         if status:
             token.redeem_statuses.add(status)
         if action == "REDEEM" and status == "SUCCEEDED":
-            token.win_evidence.add("redeem_succeeded")
+            token.add_win_evidence("redeem_succeeded", source="redemption_ledger", timestamp=record.get("created_at"))
 
     performance_records = _read_jsonl(paths.performance_journal)
     _apply_latest_performance_records(tokens=tokens, records=performance_records)
@@ -460,10 +626,20 @@ def build_temperature_trade_review(
         token.to_row(unresolved_policy=unresolved_policy)
         for token in sorted(tokens.values(), key=lambda item: item.token_id)
     ]
+    lifecycle_event_rows = _build_lifecycle_events(
+        decision_records=decision_records,
+        order_records=order_records,
+        fill_records=fill_records,
+        resolution_records=resolution_records,
+        redemption_records=redemption_records,
+        performance_records=performance_records,
+        position_rows=position_rows,
+    )
     city_rows = _build_city_summary(position_rows)
     market_map_rows = _build_market_map(position_rows)
     quality_report = _build_quality_report(
         position_rows=position_rows,
+        lifecycle_event_rows=lifecycle_event_rows,
         city_rows=city_rows,
         source_counts={
             "decision_log_records": len(decision_records),
@@ -478,12 +654,14 @@ def build_temperature_trade_review(
     )
 
     output_path.mkdir(parents=True, exist_ok=True)
-    _write_csv(output_path / "position_lifecycle.csv", position_rows)
-    _write_csv(output_path / "city_summary.csv", city_rows)
-    _write_csv(output_path / "token_market_map.csv", market_map_rows)
+    _write_csv(output_path / "position_lifecycle.csv", position_rows, fieldnames=_POSITION_LIFECYCLE_FIELDS)
+    _write_csv(output_path / "lifecycle_events.csv", lifecycle_event_rows, fieldnames=_LIFECYCLE_EVENT_FIELDS)
+    _write_csv(output_path / "city_summary.csv", city_rows, fieldnames=_CITY_SUMMARY_FIELDS)
+    _write_csv(output_path / "token_market_map.csv", market_map_rows, fieldnames=_MARKET_MAP_FIELDS)
     _write_csv(
         output_path / "unmapped_tokens.csv",
         [row for row in position_rows if not row["city"]],
+        fieldnames=_POSITION_LIFECYCLE_FIELDS,
     )
     (output_path / "data_quality_report.json").write_text(
         json.dumps(quality_report, ensure_ascii=False, indent=2, sort_keys=True),
@@ -493,6 +671,7 @@ def build_temperature_trade_review(
     return {
         "output_dir": str(output_path),
         "position_count": len(position_rows),
+        "lifecycle_event_count": len(lifecycle_event_rows),
         "mapped_position_count": sum(1 for row in position_rows if row["city"]),
         "unmapped_position_count": sum(1 for row in position_rows if not row["city"]),
         "city_count": len(city_rows),
@@ -592,6 +771,271 @@ def _apply_latest_performance_records(
         token.add_target_date(position.get("end_time"), source="performance_journal", priority=60)
 
 
+def _build_lifecycle_events(
+    *,
+    decision_records: list[dict[str, Any]],
+    order_records: list[dict[str, Any]],
+    fill_records: list[dict[str, Any]],
+    resolution_records: list[dict[str, Any]],
+    redemption_records: list[dict[str, Any]],
+    performance_records: list[dict[str, Any]],
+    position_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    review_by_token = {str(row["token_id"]): row for row in position_rows}
+    rows: list[dict[str, Any]] = []
+
+    def append_event(
+        *,
+        token_id: Any,
+        event_time: Any,
+        event_type: str,
+        source: str,
+        position_id: Any = None,
+        city: Any = None,
+        target_date: Any = None,
+        event_slug: Any = None,
+        title: Any = None,
+        order_id: Any = None,
+        side: Any = None,
+        price: Any = None,
+        size: Any = None,
+        fill_role: Any = None,
+        order_status: Any = None,
+        resolution_outcome: Any = None,
+        resolution_state: Any = None,
+        redeem_status: Any = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        if token_id in (None, ""):
+            return
+        token_text = str(token_id)
+        review = review_by_token.get(token_text, {})
+        rows.append(
+            {
+                "token_id": token_text,
+                "position_id": "" if position_id in (None, "") else str(position_id),
+                "event_time": "" if event_time in (None, "") else str(event_time),
+                "event_type": event_type,
+                "source": source,
+                "city": str(city or review.get("city") or ""),
+                "target_date": str(target_date or review.get("target_date") or ""),
+                "event_slug": str(event_slug or review.get("event_slug") or ""),
+                "title": str(title or review.get("title") or ""),
+                "order_id": "" if order_id in (None, "") else str(order_id),
+                "side": "" if side in (None, "") else str(side),
+                "price": _decimal_text(_decimal_or_none(price)),
+                "size": _decimal_text(_decimal_or_none(size)),
+                "fill_role": "" if fill_role in (None, "") else str(fill_role),
+                "order_status": "" if order_status in (None, "") else str(order_status),
+                "resolution_outcome": "" if resolution_outcome in (None, "") else str(resolution_outcome),
+                "resolution_state": "" if resolution_state in (None, "") else str(resolution_state),
+                "redeem_status": "" if redeem_status in (None, "") else str(redeem_status),
+                "final_outcome": str(review.get("final_outcome") or ""),
+                "final_reason": str(review.get("final_reason") or ""),
+                "details": _compact_json(details or {}),
+            }
+        )
+
+    for record in decision_records:
+        payload = record.get("decision_payload") or {}
+        inputs = payload.get("inputs") if isinstance(payload, dict) else {}
+        outputs = payload.get("outputs") if isinstance(payload, dict) else {}
+        reasons = payload.get("reasons") if isinstance(payload, dict) else []
+        append_event(
+            token_id=record.get("token_id"),
+            event_time=record.get("created_at"),
+            event_type=f"decision:{record.get('decision_type') or 'unknown'}",
+            source="decision_log",
+            city=record.get("city_key"),
+            target_date=record.get("target_date"),
+            details={
+                "entity_type": record.get("entity_type"),
+                "entity_id": record.get("entity_id"),
+                "forecast_snapshot_id": inputs.get("forecast_snapshot_id") if isinstance(inputs, dict) else None,
+                "distribution_id": inputs.get("distribution_id") if isinstance(inputs, dict) else None,
+                "pricing_snapshot_id": inputs.get("pricing_snapshot_id") if isinstance(inputs, dict) else None,
+                "market_price": inputs.get("market_price") if isinstance(inputs, dict) else None,
+                "fair_value": inputs.get("fair_value") if isinstance(inputs, dict) else None,
+                "ev_net": inputs.get("ev_net") if isinstance(inputs, dict) else None,
+                "intent_action": outputs.get("intent_action") if isinstance(outputs, dict) else None,
+                "intent_reason": outputs.get("intent_reason") if isinstance(outputs, dict) else None,
+                "intent_price": outputs.get("intent_price") if isinstance(outputs, dict) else None,
+                "intent_size": outputs.get("intent_size") if isinstance(outputs, dict) else None,
+                "reasons": reasons,
+            },
+        )
+
+    for record in order_records:
+        append_event(
+            token_id=record.get("token_id"),
+            position_id=record.get("position_id"),
+            event_time=record.get("created_at"),
+            event_type="order_transition" if record.get("trigger") else "order_snapshot",
+            source="order_journal",
+            order_id=record.get("order_id"),
+            side=record.get("side"),
+            price=record.get("price"),
+            size=record.get("original_size"),
+            order_status=record.get("status"),
+            details={
+                "journal_id": record.get("journal_id"),
+                "intent_id": record.get("intent_id"),
+                "candidate_id": record.get("candidate_id"),
+                "pricing_id": record.get("pricing_id"),
+                "entry_source": record.get("entry_source"),
+                "rationale": record.get("rationale"),
+                "open_size": record.get("open_size"),
+                "repricing_count": record.get("repricing_count"),
+                "trigger": record.get("trigger"),
+                "from_state": record.get("from_state"),
+                "to_state": record.get("to_state"),
+                "reason": record.get("reason"),
+                "payload": record.get("payload"),
+            },
+        )
+
+    for record in fill_records:
+        side = str(record.get("side") or "").upper()
+        fill_role = str(record.get("fill_role") or "").lower()
+        if side == "BUY" or fill_role == "entry":
+            event_type = "entry_fill"
+        elif side == "SELL" or fill_role == "exit":
+            event_type = "exit_fill"
+        else:
+            event_type = "fill"
+        append_event(
+            token_id=record.get("token_id"),
+            position_id=record.get("position_id"),
+            event_time=record.get("created_at"),
+            event_type=event_type,
+            source="fill_journal",
+            order_id=record.get("order_id"),
+            side=record.get("side"),
+            price=record.get("price"),
+            size=record.get("size"),
+            fill_role=record.get("fill_role"),
+            details={
+                "fill_id": record.get("fill_id"),
+                "remaining_order_size": record.get("remaining_order_size"),
+                "resulting_position_size": record.get("resulting_position_size"),
+            },
+        )
+
+    for record in resolution_records:
+        outcome = str(record.get("outcome") or "")
+        append_event(
+            token_id=record.get("token_id"),
+            position_id=record.get("position_id"),
+            event_time=record.get("created_at"),
+            event_type=f"resolution:{outcome or 'unknown'}",
+            source="resolution_journal",
+            city=record.get("city_key"),
+            target_date=record.get("target_date"),
+            event_slug=record.get("event_slug"),
+            title=record.get("title"),
+            resolution_outcome=record.get("outcome"),
+            resolution_state=record.get("resolution_state"),
+            details={
+                "journal_id": record.get("journal_id"),
+                "record_source": record.get("source"),
+                "market_event_id": record.get("market_event_id"),
+                "event_id": record.get("event_id"),
+                "payout_per_share": record.get("payout_per_share"),
+                "observation_id": record.get("observation_id"),
+                "observed_high_bucket": record.get("observed_high_bucket"),
+                "reference_unit": record.get("reference_unit"),
+                "payload": record.get("payload"),
+            },
+        )
+
+    for record in redemption_records:
+        token_id = record.get("asset")
+        action = str(record.get("action_type") or "").lower()
+        status = str(record.get("status") or "").lower()
+        append_event(
+            token_id=token_id,
+            event_time=record.get("created_at"),
+            event_type="redeem_succeeded" if action == "redeem" and status == "succeeded" else f"{action}:{status}",
+            source="redemption_ledger",
+            event_slug=record.get("event_slug"),
+            redeem_status=record.get("status"),
+            details={
+                "action_type": record.get("action_type"),
+                "condition_id": record.get("condition_id"),
+                "task_key": record.get("task_key"),
+            },
+        )
+
+    for record in performance_records:
+        generated_at = record.get("generated_at")
+        for bucket in ("current_positions", "closed_positions"):
+            for position in record.get(bucket) or []:
+                if not isinstance(position, dict):
+                    continue
+                token_id = position.get("token_id")
+                event_slug = position.get("event_slug") or position.get("slug")
+                if token_id in (None, ""):
+                    continue
+                if str(token_id) not in review_by_token and _city_from_slug(event_slug) is None:
+                    continue
+                append_event(
+                    token_id=token_id,
+                    event_time=generated_at,
+                    event_type=f"portfolio:{bucket.removesuffix('_positions')}",
+                    source="performance_journal",
+                    event_slug=event_slug,
+                    title=position.get("title"),
+                    price=position.get("cur_price"),
+                    size=position.get("size"),
+                    details={
+                        "portfolio_bucket": position.get("portfolio_bucket") or bucket,
+                        "avg_price": position.get("avg_price"),
+                        "initial_value": position.get("initial_value"),
+                        "current_value": position.get("current_value"),
+                        "cash_pnl": position.get("cash_pnl"),
+                        "realized_pnl": position.get("realized_pnl"),
+                        "redeemable": position.get("redeemable"),
+                        "mergeable": position.get("mergeable"),
+                        "end_time": position.get("end_time"),
+                    },
+                )
+
+    for review in position_rows:
+        append_event(
+            token_id=review["token_id"],
+            position_id=review.get("position_ids"),
+            event_time=review.get("terminal_evidence_at") or review.get("last_seen_at") or review.get("first_seen_at"),
+            event_type="final_outcome",
+            source=review.get("terminal_evidence_source") or "review",
+            city=review.get("city"),
+            target_date=review.get("target_date"),
+            event_slug=review.get("event_slug"),
+            title=review.get("title"),
+            resolution_outcome=review.get("final_outcome"),
+            details={
+                "final_reason": review.get("final_reason"),
+                "lifecycle_status": review.get("lifecycle_status"),
+                "terminal_evidence": review.get("terminal_evidence"),
+                "terminal_evidence_source": review.get("terminal_evidence_source"),
+                "buy_size": review.get("buy_size"),
+                "sell_size": review.get("sell_size"),
+                "net_cash_from_fills": review.get("net_cash_from_fills"),
+                "data_quality_flags": review.get("data_quality_flags"),
+            },
+        )
+
+    return sorted(
+        rows,
+        key=lambda row: (
+            str(row["token_id"]),
+            str(row["event_time"]),
+            str(row["event_type"]),
+            str(row["source"]),
+            str(row["order_id"]),
+        ),
+    )
+
+
 def _build_city_summary(position_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     grouped: dict[str, Counter[str]] = {}
     for row in position_rows:
@@ -663,6 +1107,7 @@ def _build_market_map(position_rows: list[dict[str, Any]]) -> list[dict[str, Any
 def _build_quality_report(
     *,
     position_rows: list[dict[str, Any]],
+    lifecycle_event_rows: list[dict[str, Any]],
     city_rows: list[dict[str, Any]],
     source_counts: dict[str, int],
     sell_win_price: Decimal,
@@ -683,6 +1128,7 @@ def _build_quality_report(
         "sell_win_price": format(sell_win_price, "f"),
         "unresolved_policy": unresolved_policy,
         "position_count": len(position_rows),
+        "lifecycle_event_count": len(lifecycle_event_rows),
         "mapped_position_count": sum(1 for row in position_rows if row["city"]),
         "unmapped_position_count": sum(1 for row in position_rows if not row["city"]),
         "city_count": len(city_rows),
@@ -693,12 +1139,12 @@ def _build_quality_report(
     }
 
 
-def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+def _write_csv(path: Path, rows: list[dict[str, Any]], *, fieldnames: list[str] | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not rows:
+    if fieldnames is None and not rows:
         path.write_text("", encoding="utf-8")
         return
     with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(handle, fieldnames=fieldnames or list(rows[0]), extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)

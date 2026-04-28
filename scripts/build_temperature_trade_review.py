@@ -40,6 +40,7 @@ def main() -> int:
     print(
         "review built: "
         f"positions={result['position_count']} "
+        f"events={result['lifecycle_event_count']} "
         f"mapped={result['mapped_position_count']} "
         f"unmapped={result['unmapped_position_count']} "
         f"cities={result['city_count']} "

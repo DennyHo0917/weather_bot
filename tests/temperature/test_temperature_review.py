@@ -96,6 +96,26 @@ def test_build_temperature_trade_review_outputs_lifecycle_and_city_summary(tmp_p
         ],
     )
     _write_jsonl(
+        execution_root / "order_journal.jsonl",
+        [
+            {
+                "journal_id": "order-1",
+                "order_id": "Tokyo:1:token-sell:create",
+                "token_id": "token-sell",
+                "side": "BUY",
+                "status": "filled",
+                "candidate_id": "candidate-token-sell",
+                "price": "0.50",
+                "original_size": "10",
+                "open_size": "0",
+                "trigger": "fill_complete",
+                "from_state": "resting",
+                "to_state": "filled",
+                "created_at": "2026-04-20T01:01:00Z",
+            }
+        ],
+    )
+    _write_jsonl(
         execution_root / "resolution_journal.jsonl",
         [
             {
@@ -156,10 +176,15 @@ def test_build_temperature_trade_review_outputs_lifecycle_and_city_summary(tmp_p
     lifecycle = {row["token_id"]: row for row in _read_csv(output_dir / "position_lifecycle.csv")}
     assert lifecycle["token-sell"]["final_outcome"] == "won"
     assert lifecycle["token-sell"]["win_evidence"] == "sell_at_or_above_threshold"
+    assert lifecycle["token-sell"]["lifecycle_status"] == "terminal_won"
+    assert lifecycle["token-sell"]["terminal_evidence_source"] == "fill_journal"
     assert lifecycle["token-redeem"]["city"] == "Paris"
     assert lifecycle["token-redeem"]["final_outcome"] == "won"
     assert lifecycle["token-loss"]["final_outcome"] == "lost_by_policy"
+    assert lifecycle["token-loss"]["lifecycle_status"] == "policy_loss_unresolved"
+    assert lifecycle["token-loss"]["terminal_evidence_source"] == "policy"
     assert lifecycle["token-resolution-loss"]["final_outcome"] == "lost"
+    assert lifecycle["token-resolution-loss"]["terminal_evidence_source"] == "resolution_journal"
     assert lifecycle["token-performance-only"]["data_quality_flags"] == (
         "missing_buy_fill|no_fill_record|no_win_evidence_marked_loss"
     )
@@ -173,3 +198,17 @@ def test_build_temperature_trade_review_outputs_lifecycle_and_city_summary(tmp_p
 
     unmapped = _read_csv(output_dir / "unmapped_tokens.csv")
     assert [row["token_id"] for row in unmapped] == ["token-unmapped"]
+
+    events = _read_csv(output_dir / "lifecycle_events.csv")
+    event_keys = {(row["token_id"], row["event_type"], row["source"]) for row in events}
+    assert ("token-sell", "order_transition", "order_journal") in event_keys
+    assert ("token-sell", "entry_fill", "fill_journal") in event_keys
+    assert ("token-sell", "exit_fill", "fill_journal") in event_keys
+    assert ("token-sell", "final_outcome", "fill_journal") in event_keys
+    assert ("token-redeem", "redeem_succeeded", "redemption_ledger") in event_keys
+    assert ("token-resolution-loss", "resolution:lost", "resolution_journal") in event_keys
+    token_sell_final = next(
+        row for row in events if row["token_id"] == "token-sell" and row["event_type"] == "final_outcome"
+    )
+    assert token_sell_final["final_outcome"] == "won"
+    assert token_sell_final["final_reason"] == "sell_at_or_above_threshold"
