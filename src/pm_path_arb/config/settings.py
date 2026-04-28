@@ -54,7 +54,7 @@ class EnvSettings(BaseSettings):
 
     polymarket_chain_id: int = 137
     polymarket_gamma_host: str = "https://gamma-api.polymarket.com"
-    polymarket_clob_host: str = "https://clob-v2.polymarket.com"
+    polymarket_clob_host: str = "https://clob.polymarket.com"
     polymarket_data_api_host: str = "https://data-api.polymarket.com"
     polymarket_signature_type: SignatureType = SignatureType.PROXY_WALLET
 

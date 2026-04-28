@@ -18,6 +18,7 @@ def test_load_runtime_config_reads_simplified_env_runtime_shape() -> None:
     config = load_runtime_config(env_settings=settings)
 
     assert config.app.polymarket.signature_type == SignatureType.PROXY_WALLET
+    assert config.app.polymarket.clob_host == "https://clob.polymarket.com"
     assert config.app.polymarket.builder_code == "0x" + "56" * 32
     assert config.trading.target_cities == ["San Francisco", "New York", "Tokyo"]
     assert config.trading.local_order_time == time(hour=2)

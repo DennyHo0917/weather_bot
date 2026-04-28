@@ -109,7 +109,7 @@ def _store() -> InMemoryAuthCredentialStore:
 def test_live_adapter_requires_signer_private_key() -> None:
     with pytest.raises(ConfigurationError):
         ClobTradingClientAdapter(
-            host="https://clob-v2.polymarket.com",
+            host="https://clob.polymarket.com",
             chain_id=137,
             wallet_context=WalletContext(
                 signature_type=SignatureType.PROXY_WALLET,
@@ -125,7 +125,7 @@ def test_create_or_derive_api_credentials_persists_and_uses_proxy_wallet_mode() 
     FakeSdkClient.instances.clear()
     store = InMemoryAuthCredentialStore()
     adapter = ClobTradingClientAdapter(
-        host="https://clob-v2.polymarket.com",
+        host="https://clob.polymarket.com",
         chain_id=137,
         wallet_context=_wallet_context(),
         credential_store=store,
@@ -148,7 +148,7 @@ def test_create_or_derive_api_credentials_persists_and_uses_proxy_wallet_mode() 
 def test_submit_signed_order_builds_order_and_posts_with_level_2_credentials() -> None:
     FakeSdkClient.instances.clear()
     adapter = ClobTradingClientAdapter(
-        host="https://clob-v2.polymarket.com",
+        host="https://clob.polymarket.com",
         chain_id=137,
         wallet_context=_wallet_context(),
         credential_store=_store(),
@@ -180,7 +180,7 @@ def test_submit_signed_order_builds_order_and_posts_with_level_2_credentials() -
 
 def test_level_2_methods_require_stored_credentials() -> None:
     adapter = ClobTradingClientAdapter(
-        host="https://clob-v2.polymarket.com",
+        host="https://clob.polymarket.com",
         chain_id=137,
         wallet_context=_wallet_context(),
         credential_store=InMemoryAuthCredentialStore(),
@@ -193,7 +193,7 @@ def test_level_2_methods_require_stored_credentials() -> None:
 
 def test_open_orders_and_cancel_methods_delegate_to_sdk() -> None:
     adapter = ClobTradingClientAdapter(
-        host="https://clob-v2.polymarket.com",
+        host="https://clob.polymarket.com",
         chain_id=137,
         wallet_context=_wallet_context(),
         credential_store=_store(),
