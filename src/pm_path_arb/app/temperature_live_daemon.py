@@ -1530,7 +1530,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 for bucket in cycle_input.event.buckets:
                     updates = {}
                     try:
-                        yes_book = self._get_cached_orderbook(bucket.primary_yes_token_id)
+                        yes_book = self._get_cached_orderbook(
+                            bucket.primary_yes_token_id,
+                            fetch_missing=False,
+                        )
                         updates["best_bid"] = yes_book.best_bid
                         updates["best_ask"] = yes_book.best_ask
                     except Exception:
@@ -1539,7 +1542,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         updates["no_best_bid"] = None
                         updates["no_best_ask"] = None
                         try:
-                            no_book = self._get_cached_orderbook(bucket.no_token_id)
+                            no_book = self._get_cached_orderbook(
+                                bucket.no_token_id,
+                                fetch_missing=False,
+                            )
                             updates["no_best_bid"] = no_book.best_bid
                             updates["no_best_ask"] = no_book.best_ask
                         except Exception:
@@ -1593,6 +1599,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         no_book = self._get_cached_orderbook(
                             bucket.no_token_id,
                             refresh=refresh and not prefetched,
+                            fetch_missing=not prefetched,
                         )
                         updates["no_best_bid"] = no_book.best_bid
                         updates["no_best_ask"] = no_book.best_ask
@@ -1660,17 +1667,37 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 )
         return refreshed_steps
 
-    def _get_cached_orderbook(self, token_id: str, *, refresh: bool = False):
+    def _get_cached_orderbook(
+        self,
+        token_id: str,
+        *,
+        refresh: bool = False,
+        fetch_missing: bool = True,
+    ):
         return self._get_cached_orderbook_from_cache(
             self._orderbook_cache,
             token_id,
             refresh=refresh,
+            fetch_missing=fetch_missing,
         )
 
     @staticmethod
-    def _get_cached_orderbook_from_cache(cache, token_id: str, *, refresh: bool = False):
+    def _get_cached_orderbook_from_cache(
+        cache,
+        token_id: str,
+        *,
+        refresh: bool = False,
+        fetch_missing: bool = True,
+    ):
         if cache is None:
             raise RuntimeError("orderbook cache is not configured")
+        if not refresh and not fetch_missing:
+            cached_getter = getattr(cache, "get_cached", None)
+            if callable(cached_getter):
+                return cached_getter(token_id)
+            books = getattr(cache, "_books", None)
+            if isinstance(books, dict):
+                return books[token_id]
         getter = getattr(cache, "get")
         if refresh:
             try:

@@ -41,6 +41,9 @@ class LocalOrderBookCache:
             self._books[token_id] = self._snapshot_from_payload(token_id, payload)
         return self._books[token_id]
 
+    def get_cached(self, token_id: str) -> TokenOrderBook:
+        return self._books[token_id]
+
     def prefetch(
         self,
         token_ids: list[str],

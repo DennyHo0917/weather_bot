@@ -820,6 +820,24 @@ class _FakeOrderBookCache:
             orderbook=SimpleNamespace(bids=bids, asks=asks),
         )
 
+    def get_cached(self, token_id: str):
+        self.get_calls.append(token_id)
+        best_bid, best_ask = self._books_by_token_id[token_id]
+        levels = self._levels_by_token_id.get(token_id, {})
+        bids = [
+            SimpleNamespace(price=price, quantity=quantity)
+            for price, quantity in levels.get("bids", [])
+        ]
+        asks = [
+            SimpleNamespace(price=price, quantity=quantity)
+            for price, quantity in levels.get("asks", [])
+        ]
+        return SimpleNamespace(
+            best_bid=best_bid,
+            best_ask=best_ask,
+            orderbook=SimpleNamespace(bids=bids, asks=asks),
+        )
+
     def is_stale(self, token_id: str, max_age_ms: int) -> bool:
         self.stale_checks.append({"token_id": token_id, "max_age_ms": max_age_ms})
         return token_id in self._stale_tokens
@@ -5086,6 +5104,66 @@ def test_env_driven_temperature_live_cycle_runner_clears_split_forecast_no_quote
     assert bucket.best_ask == Decimal("0.24")
     assert bucket.no_best_bid is None
     assert bucket.no_best_ask is None
+
+
+def test_env_driven_temperature_live_cycle_runner_does_not_fetch_missing_no_books_after_prefetch() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-orderbook-overlay-missing-no-no-fetch")
+    cycle_input = _maintenance_cycle_input(now).model_copy(update={"event": event})
+
+    class _MissingAfterPrefetchCache:
+        def __init__(self) -> None:
+            self.prefetch_calls = []
+            self.get_called = False
+
+        def prefetch(
+            self,
+            token_ids,
+            *,
+            refresh: bool = False,
+            allow_individual_fallback: bool = True,
+        ) -> None:
+            self.prefetch_calls.append(
+                {
+                    "token_ids": list(token_ids),
+                    "refresh": refresh,
+                    "allow_individual_fallback": allow_individual_fallback,
+                }
+            )
+
+        def get_cached(self, token_id: str):
+            raise KeyError(token_id)
+
+        def get(self, token_id: str, *, refresh: bool = False):
+            del token_id, refresh
+            self.get_called = True
+            raise AssertionError("missing prefetched orderbooks must not use single-token fallback")
+
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    orderbook_cache = _MissingAfterPrefetchCache()
+    runner._orderbook_cache = orderbook_cache
+
+    refreshed_inputs = runner._overlay_live_no_orderbooks([cycle_input])
+
+    bucket = refreshed_inputs[0].event.buckets[0]
+    assert bucket.no_best_bid is None
+    assert bucket.no_best_ask is None
+    assert not orderbook_cache.get_called
+    assert orderbook_cache.prefetch_calls == [
+        {
+            "token_ids": ["token-1-no"],
+            "refresh": True,
+            "allow_individual_fallback": True,
+        }
+    ]
 
 
 def test_env_driven_temperature_live_cycle_runner_applies_settlement_feedback_to_positions() -> None:
