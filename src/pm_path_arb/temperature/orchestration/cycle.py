@@ -285,16 +285,18 @@ def _same_day_no_directional_band_extra(
         is True
         else 0
     )
-    upper_extra_extension = (
-        extra_extension
-        if resolve_city_policy_value(
+    if (
+        resolve_city_policy_value(
             hot_bias_lookup,
             city_key=event.city_key,
             display_name=event.display_name,
         )
         is True
-        else 0
-    )
+    ):
+        lower_extra_extension -= extra_extension
+        upper_extra_extension = extra_extension
+    else:
+        upper_extra_extension = 0
     return lower_extra_extension, upper_extra_extension
 
 

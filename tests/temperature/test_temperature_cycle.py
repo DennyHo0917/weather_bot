@@ -1272,7 +1272,7 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
     }
 
 
-def test_temperature_entry_cycle_widens_same_day_hot_bias_upper_band_by_one_degree() -> None:
+def test_temperature_entry_cycle_shifts_same_day_hot_bias_band_up_by_one_bucket() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
     base_event = _same_day_buy_no_event(
@@ -1368,7 +1368,9 @@ def test_temperature_entry_cycle_widens_same_day_hot_bias_upper_band_by_one_degr
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
 
+    assert "no-token-33" not in baseline_tokens
     assert "no-token-38" in baseline_tokens
+    assert "no-token-33" in hot_bias_tokens
     assert "no-token-38" not in hot_bias_tokens
 
 

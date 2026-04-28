@@ -84,10 +84,11 @@ proposed ordinary entry price. If the city lists are omitted, the runtime falls 
 the current built-in defaults.
 
 The directional same-day protected-band controls are separate from sizing. The runtime
-uses `POLYMARKET_TEMPERATURE_CITY_HOT_BIAS_CITIES` to widen the upper side of the
-ordinary same-day `buy_no` protected band by `1°C`, and
-`POLYMARKET_TEMPERATURE_CITY_COLD_BIAS_CITIES` to widen the lower side by `1°C`.
-If either list is omitted, that directional widening stays disabled for the missing side.
+uses `POLYMARKET_TEMPERATURE_CITY_HOT_BIAS_CITIES` to shift the ordinary same-day
+`buy_no` protected band up by `1°C`, and `POLYMARKET_TEMPERATURE_CITY_COLD_BIAS_CITIES`
+to widen the lower side by `1°C`.
+If either list is omitted, that directional protected-band adjustment stays disabled
+for the missing side.
 
 ## Compatibility Risk Fields
 
