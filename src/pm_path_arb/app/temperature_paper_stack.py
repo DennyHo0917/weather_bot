@@ -171,6 +171,7 @@ def build_temperature_paper_stack(
         cache_path=(
             None if runtime_root is None else runtime_root / "state" / "official_observation_cache.json"
         ),
+        observation_audit_jsonl=strategy_config.runtime.observation_audit_jsonl,
         supplementary_observation_sources=tuple(
             strategy_config.forecast.supplementary_observation_sources
         ),

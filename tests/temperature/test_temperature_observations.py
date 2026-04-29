@@ -521,7 +521,9 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
     assert snapshot.latest_observed_temp_c == Decimal("23.889")
 
 
-def test_official_observation_service_records_supplementary_aviationweather_metar_for_wunderground() -> None:
+def test_official_observation_service_records_supplementary_aviationweather_metar_for_wunderground(
+    tmp_path,
+) -> None:
     daily_url = "https://www.wunderground.com/history/daily/us/tx/dallas/KDAL"
     dated_daily_url = f"{daily_url}/date/2026-04-28"
     api_url = _station_timeseries_url(station_code="KDAL", country_code="US")
@@ -566,9 +568,11 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
             request=request,
         )
 
+    audit_path = tmp_path / "official_observations.jsonl"
     service = TemperatureOfficialObservationService(
         wunderground_provider=provider,
         http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        observation_audit_jsonl=audit_path,
         supplementary_observation_sources=("aviationweather",),
         supplementary_observation_timeout_seconds=2.5,
     )
@@ -615,6 +619,15 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
         {"token": "BKN055", "cover": "BKN", "base_ft": 5500},
         {"token": "OVC220", "cover": "OVC", "base_ft": 22000},
     ]
+    audit_records = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
+    assert len(audit_records) == 1
+    audit_record = audit_records[0]
+    assert audit_record["record_type"] == "temperature_official_observation"
+    assert audit_record["city_key"] == "dallas"
+    assert audit_record["snapshot"]["status"] == "success"
+    assert audit_record["snapshot"]["metadata"]["supplementary_observations"][0][
+        "latest_raw_report"
+    ] == "METAR KDAL 281853Z 17012KT 6SM HZ BKN020 BKN055 OVC220 28/20 A2991"
 
 
 def test_official_observation_service_records_supplementary_aviationweather_timeout() -> None:

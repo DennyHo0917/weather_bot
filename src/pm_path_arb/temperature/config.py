@@ -230,6 +230,7 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
 class TemperatureRuntimeConfig(TemperatureBaseConfig):
     mode: TemperatureRuntimeMode = TemperatureRuntimeMode.PAPER
     decision_log_jsonl: Path | None = None
+    observation_audit_jsonl: Path | None = None
     snapshot_dir: Path | None = None
     replay_dataset_dir: Path | None = None
     kill_switch_file: Path | None = None
@@ -368,6 +369,7 @@ def load_temperature_strategy_config(
         runtime=TemperatureRuntimeConfig(
             mode=TemperatureRuntimeMode(settings.polymarket_temperature_mode),
             decision_log_jsonl=settings.polymarket_temperature_decision_log_path,
+            observation_audit_jsonl=settings.polymarket_temperature_observation_audit_path,
             snapshot_dir=settings.polymarket_temperature_snapshot_path,
             replay_dataset_dir=settings.polymarket_temperature_replay_dataset_path,
             kill_switch_file=settings.polymarket_temperature_kill_switch_path,

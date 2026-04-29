@@ -207,6 +207,7 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_mode: str = "paper"
     polymarket_temperature_session_step_count: int = 3
     polymarket_temperature_decision_log_jsonl: str | None = None
+    polymarket_temperature_observation_audit_jsonl: str | None = None
     polymarket_temperature_snapshot_dir: str | None = None
     polymarket_temperature_replay_dataset_dir: str | None = None
     polymarket_temperature_calibration_table_json: str | None = None
@@ -363,6 +364,12 @@ class EnvSettings(BaseSettings):
         if not self.polymarket_temperature_decision_log_jsonl:
             return None
         return Path(self.polymarket_temperature_decision_log_jsonl)
+
+    @property
+    def polymarket_temperature_observation_audit_path(self) -> Path | None:
+        if not self.polymarket_temperature_observation_audit_jsonl:
+            return None
+        return Path(self.polymarket_temperature_observation_audit_jsonl)
 
     @property
     def polymarket_temperature_observed_bucket_stop_loss_start_local_time_value(self) -> time:

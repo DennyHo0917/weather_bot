@@ -197,6 +197,7 @@ class TemperatureOfficialObservationService:
         wunderground_provider: WundergroundTemperatureProvider | None = None,
         http_client: httpx.Client | None = None,
         cache_path: str | Path | None = None,
+        observation_audit_jsonl: str | Path | None = None,
         supplementary_observation_sources: tuple[str, ...] = (),
         supplementary_observation_timeout_seconds: float = 3.0,
     ) -> None:
@@ -209,6 +210,10 @@ class TemperatureOfficialObservationService:
         )
         self._cache_path = None if cache_path is None else Path(cache_path)
         self._cache_lock = threading.RLock()
+        self._observation_audit_jsonl = (
+            None if observation_audit_jsonl is None else Path(observation_audit_jsonl)
+        )
+        self._observation_audit_lock = threading.RLock()
         self._wunderground_same_day_cache = self._load_wunderground_same_day_cache()
         self._wunderground_same_day_site_refresh_at: dict[
             tuple[str, str, date, str], datetime
@@ -293,14 +298,49 @@ class TemperatureOfficialObservationService:
             return None
         hostname = str(resolution_source.source_name or "").casefold()
         if hostname in _WUNDERGROUND_HOSTS:
-            return self._fetch_wunderground(request=request, built_at=built_at)
-        if hostname in _WEATHER_GOV_HOSTS:
-            return self._fetch_weather_gov(request=request, built_at=built_at)
-        return self._unsupported_snapshot(
-            request=request,
-            built_at=built_at,
-            reason="unsupported_resolution_source",
-        )
+            snapshot = self._fetch_wunderground(request=request, built_at=built_at)
+        elif hostname in _WEATHER_GOV_HOSTS:
+            snapshot = self._fetch_weather_gov(request=request, built_at=built_at)
+        else:
+            snapshot = self._unsupported_snapshot(
+                request=request,
+                built_at=built_at,
+                reason="unsupported_resolution_source",
+            )
+        try:
+            self._append_observation_audit(
+                request=request,
+                built_at=built_at,
+                snapshot=snapshot,
+            )
+        except Exception as exc:
+            snapshot.metadata["observation_audit_write_error"] = str(exc)
+        return snapshot
+
+    def _append_observation_audit(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        snapshot: OfficialObservationSnapshot,
+    ) -> None:
+        if self._observation_audit_jsonl is None:
+            return
+        payload = {
+            "record_type": "temperature_official_observation",
+            "created_at": built_at.isoformat(),
+            "city_key": request.city_key,
+            "display_name": request.display_name,
+            "timezone": request.timezone,
+            "target_date": request.target_date.isoformat(),
+            "resolution_source": request.resolution_source.model_dump(mode="json"),
+            "snapshot": snapshot.model_dump(mode="json"),
+        }
+        line = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        with self._observation_audit_lock:
+            self._observation_audit_jsonl.parent.mkdir(parents=True, exist_ok=True)
+            with self._observation_audit_jsonl.open("a", encoding="utf-8") as handle:
+                handle.write(f"{line}\n")
 
     def _fetch_wunderground(
         self,

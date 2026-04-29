@@ -125,6 +125,10 @@ Today they are mostly compatibility / observability fields. The active entry pat
 
 - `POLYMARKET_TEMPERATURE_MODE`
 - `POLYMARKET_TEMPERATURE_DECISION_LOG_JSONL`
+- `POLYMARKET_TEMPERATURE_OBSERVATION_AUDIT_JSONL`
+  - optional JSONL path for official observation audit records. When set, each
+    official observation fetch appends the Wunderground snapshot and any
+    supplementary AviationWeather METAR/cloud metadata without affecting trading.
 - `POLYMARKET_TEMPERATURE_SNAPSHOT_DIR`
 - `POLYMARKET_TEMPERATURE_REPLAY_DATASET_DIR`
 - `POLYMARKET_TEMPERATURE_KILL_SWITCH_FILE`

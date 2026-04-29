@@ -81,6 +81,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.risk.ordinary_price_band_le_096_multiplier == Decimal("0.55")
     assert config.risk.max_global_notional_usd == Decimal("120")
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER
+    assert config.runtime.observation_audit_jsonl is None
 
 
 def test_load_temperature_strategy_config_allows_global_scan_without_target_cities() -> None:
@@ -163,6 +164,19 @@ def test_load_temperature_strategy_config_uses_alpha_manifest_path() -> None:
     assert config.alpha.enabled is True
     assert config.alpha.manifest_json is not None
     assert config.alpha.manifest_json.name == "model_manifest.json"
+
+
+def test_load_temperature_strategy_config_uses_observation_audit_path() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai",
+        polymarket_temperature_observation_audit_jsonl=".runtime/temperature/observations.jsonl",
+        polymarket_temperature_buy_yes=True,
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.runtime.observation_audit_jsonl is not None
+    assert config.runtime.observation_audit_jsonl.name == "observations.jsonl"
 
 
 def test_load_temperature_strategy_config_reads_buy_no_toggle() -> None:
