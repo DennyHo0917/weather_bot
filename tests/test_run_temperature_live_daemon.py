@@ -41,3 +41,13 @@ def test_run_temperature_live_daemon_returns_error_for_non_stopped_report() -> N
     )
 
     assert exit_code == 2
+
+
+def test_run_temperature_live_daemon_uses_short_output_for_manual_stop() -> None:
+    module = _load_run_script_module()
+
+    output = module._report_output(
+        SimpleNamespace(final_status="STOPPED", stop_reason="signal:2")
+    )
+
+    assert output == "temperature live daemon stopped status=STOPPED reason=signal:2"
