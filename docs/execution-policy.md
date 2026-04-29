@@ -18,6 +18,10 @@ This document describes the current execution behavior implemented by the temper
   - new-high breakout can use `best_ask + tick`.
   - breakout entry cap uses `POLYMARKET_TEMPERATURE_BREAKOUT_BUY_NO_MAX_ENTRY_PRICE` against the actual breakout quote.
 
+Entry EV subtracts the Polymarket temperature taker fee using the venue fee-rate
+lookup for the relevant token. Ordinary and breakout `buy_no` entry scoring use
+the same fee-adjusted EV before risk approval.
+
 ## Scheduler Reality
 
 - The planner can emit both `buy_yes` and `buy_no` entry intents.

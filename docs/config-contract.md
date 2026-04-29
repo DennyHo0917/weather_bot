@@ -55,6 +55,12 @@ This file documents the temperature runtime knobs that matter for current behavi
 - `POLYMARKET_TEMPERATURE_FILL_PENALTY`
 - `POLYMARKET_TEMPERATURE_STALE_DATA_PENALTY`
 
+Temperature live pricing fetches the market fee rate from the CLOB `/fee-rate`
+endpoint for the relevant token and subtracts the Polymarket temperature taker
+fee from entry EV. If the live fee lookup is unavailable for a weather token,
+the runtime falls back to the current weather default of `500` bps. There is no
+active environment override for this fee rate.
+
 ## Execution
 
 - `POLYMARKET_TEMPERATURE_T1_SECONDS`
