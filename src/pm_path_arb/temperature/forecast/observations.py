@@ -202,6 +202,7 @@ class TemperatureOfficialObservationService:
         observation_audit_jsonl: str | Path | None = None,
         supplementary_observation_sources: tuple[str, ...] = (),
         supplementary_observation_timeout_seconds: float = 3.0,
+        supplementary_observation_alert_delta_c: Decimal = Decimal("2.0"),
     ) -> None:
         self._client = http_client or httpx.Client(
             timeout=20.0,
@@ -226,6 +227,9 @@ class TemperatureOfficialObservationService:
             if source.strip()
         }
         self._supplementary_observation_timeout_seconds = supplementary_observation_timeout_seconds
+        self._supplementary_observation_alert_delta_c = Decimal(
+            str(supplementary_observation_alert_delta_c)
+        )
 
     def _load_wunderground_same_day_cache(
         self,
@@ -726,6 +730,24 @@ class TemperatureOfficialObservationService:
 
         latest_point = hourly_points[-1]
         observed_high_c = max(point.temp_c for point in hourly_points)
+        official_high_delta_c = (
+            None
+            if official_observed_high_c is None
+            else observed_high_c - official_observed_high_c
+        )
+        official_latest_delta_c = (
+            None
+            if official_latest_observed_temp_c is None
+            else latest_point.temp_c - official_latest_observed_temp_c
+        )
+        alerts = _supplementary_temperature_delta_alerts(
+            source_name="aviationweather.gov",
+            station_id=station_id,
+            threshold_c=self._supplementary_observation_alert_delta_c,
+            official_high_delta_c=official_high_delta_c,
+            official_latest_delta_c=official_latest_delta_c,
+            latest_observed_at=latest_point.ts_utc,
+        )
         source_record.update(
             {
                 **metadata,
@@ -733,22 +755,23 @@ class TemperatureOfficialObservationService:
                 "latest_observed_temp_c": str(latest_point.temp_c),
                 "observed_high_c": str(observed_high_c),
                 "official_high_delta_c": (
-                    None
-                    if official_observed_high_c is None
-                    else str(observed_high_c - official_observed_high_c)
+                    None if official_high_delta_c is None else str(official_high_delta_c)
                 ),
                 "official_latest_delta_c": (
-                    None
-                    if official_latest_observed_temp_c is None
-                    else str(latest_point.temp_c - official_latest_observed_temp_c)
+                    None if official_latest_delta_c is None else str(official_latest_delta_c)
                 ),
+                "temperature_delta_alert": bool(alerts),
                 "hourly_points": [
                     point.model_dump(mode="json")
                     for point in hourly_points
                 ],
             }
         )
-        return {"supplementary_observations": [source_record]}
+        metadata_payload: dict[str, object] = {"supplementary_observations": [source_record]}
+        if alerts:
+            source_record["alerts"] = alerts
+            metadata_payload["supplementary_observation_alerts"] = alerts
+        return metadata_payload
 
     def _fetch_weather_gov(
         self,
@@ -1039,6 +1062,54 @@ def _strip_or_none(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _fahrenheit_delta(value_c: Decimal) -> Decimal:
+    return (value_c * Decimal("9") / Decimal("5")).quantize(Decimal("0.001"))
+
+
+def _supplementary_temperature_delta_alerts(
+    *,
+    source_name: str,
+    station_id: str,
+    threshold_c: Decimal,
+    official_high_delta_c: Decimal | None,
+    official_latest_delta_c: Decimal | None,
+    latest_observed_at: datetime,
+) -> list[dict[str, object]]:
+    triggered_deltas = []
+    for delta_name, delta_c in (
+        ("observed_high", official_high_delta_c),
+        ("latest_observed", official_latest_delta_c),
+    ):
+        if delta_c is None:
+            continue
+        abs_delta_c = abs(delta_c)
+        if abs_delta_c < threshold_c:
+            continue
+        triggered_deltas.append(
+            {
+                "name": delta_name,
+                "delta_c": str(delta_c),
+                "abs_delta_c": str(abs_delta_c),
+                "delta_f": str(_fahrenheit_delta(delta_c)),
+                "abs_delta_f": str(_fahrenheit_delta(abs_delta_c)),
+            }
+        )
+    if not triggered_deltas:
+        return []
+    return [
+        {
+            "type": "supplementary_observation_temperature_delta",
+            "severity": "warning",
+            "source_name": source_name,
+            "station_id": station_id,
+            "threshold_c": str(threshold_c),
+            "threshold_f": str(_fahrenheit_delta(threshold_c)),
+            "latest_observed_at": latest_observed_at.isoformat(),
+            "triggered_deltas": triggered_deltas,
+        }
+    ]
 
 
 def _metar_cloud_summary(raw_report: str | None) -> tuple[str | None, int | None, list[dict[str, object]]]:

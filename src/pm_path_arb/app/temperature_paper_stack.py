@@ -178,6 +178,9 @@ def build_temperature_paper_stack(
         supplementary_observation_timeout_seconds=(
             strategy_config.forecast.supplementary_observation_timeout_seconds
         ),
+        supplementary_observation_alert_delta_c=(
+            strategy_config.forecast.supplementary_observation_alert_delta_c
+        ),
     )
     forecast_service = TemperatureForecastPipelineService(
         registry=forecast_registry,

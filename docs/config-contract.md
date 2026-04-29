@@ -39,6 +39,10 @@ This file documents the temperature runtime knobs that matter for current behavi
 - `POLYMARKET_TEMPERATURE_SUPPLEMENTARY_OBSERVATION_TIMEOUT_SECONDS`
   - timeout for supplementary observation fetches; timeout/failure is recorded
     as audit metadata and does not fail the primary official observation.
+- `POLYMARKET_TEMPERATURE_SUPPLEMENTARY_OBSERVATION_ALERT_DELTA_C`
+  - absolute Celsius delta threshold for Wunderground vs supplementary
+    observation warnings. Exceeding this writes warning metadata/audit records
+    only; it does not block candidate generation, risk approval, or orders.
 - `POLYMARKET_TEMPERATURE_SAME_DAY_OBSERVATION_GUARD_LOCAL_TIME`
 - `POLYMARKET_TEMPERATURE_SAME_DAY_OBSERVATION_MAX_AGE_MINUTES`
 - `POLYMARKET_TEMPERATURE_SAME_DAY_OBSERVATION_MIN_POINTS_AFTER_GUARD`

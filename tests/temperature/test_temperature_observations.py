@@ -576,6 +576,7 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
         observation_audit_jsonl=audit_path,
         supplementary_observation_sources=("aviationweather",),
         supplementary_observation_timeout_seconds=2.5,
+        supplementary_observation_alert_delta_c=Decimal("0.1"),
     )
 
     snapshot = service.fetch(
@@ -612,6 +613,34 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
     assert supplement["latest_cloud_cover_text"] == "BKN020 BKN055 OVC220"
     assert supplement["latest_cloud_base_ft"] == 2000
     assert supplement["official_high_delta_c"] == "0.222"
+    assert supplement["temperature_delta_alert"] is True
+    assert supplement["alerts"] == [
+        {
+            "type": "supplementary_observation_temperature_delta",
+            "severity": "warning",
+            "source_name": "aviationweather.gov",
+            "station_id": "KDAL",
+            "threshold_c": "0.1",
+            "threshold_f": "0.180",
+            "latest_observed_at": "2026-04-28T18:53:00+00:00",
+            "triggered_deltas": [
+                {
+                    "name": "observed_high",
+                    "delta_c": "0.222",
+                    "abs_delta_c": "0.222",
+                    "delta_f": "0.400",
+                    "abs_delta_f": "0.400",
+                },
+                {
+                    "name": "latest_observed",
+                    "delta_c": "0.222",
+                    "abs_delta_c": "0.222",
+                    "delta_f": "0.400",
+                    "abs_delta_f": "0.400",
+                },
+            ],
+        }
+    ]
     assert supplement["hourly_points"][-1]["raw_report"] == (
         "METAR KDAL 281853Z 17012KT 6SM HZ BKN020 BKN055 OVC220 28/20 A2991"
     )
@@ -629,6 +658,9 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
     assert audit_record["snapshot"]["metadata"]["supplementary_observations"][0][
         "latest_raw_report"
     ] == "METAR KDAL 281853Z 17012KT 6SM HZ BKN020 BKN055 OVC220 28/20 A2991"
+    assert audit_record["snapshot"]["metadata"]["supplementary_observation_alerts"] == supplement[
+        "alerts"
+    ]
 
 
 def test_official_observation_service_records_supplementary_aviationweather_timeout() -> None:

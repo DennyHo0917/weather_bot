@@ -41,6 +41,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_ordinary_price_band_le_095_multiplier=Decimal("0.80"),
         polymarket_temperature_ordinary_price_band_le_096_multiplier=Decimal("0.55"),
         polymarket_temperature_max_global_notional_usd=Decimal("120"),
+        polymarket_temperature_observation_audit_jsonl="",
     )
 
     config = load_temperature_strategy_config(env_settings=settings)
@@ -57,6 +58,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.forecast.min_quorum == 3
     assert config.forecast.supplementary_observation_sources == ["aviationweather"]
     assert config.forecast.supplementary_observation_timeout_seconds == 3.0
+    assert config.forecast.supplementary_observation_alert_delta_c == Decimal("2.0")
     assert config.forecast.same_day_observation_guard_local_time == time(hour=11)
     assert config.forecast.same_day_observation_max_age_minutes == 90
     assert config.forecast.same_day_observation_min_points_after_guard == 2
@@ -298,12 +300,14 @@ def test_load_temperature_strategy_config_reads_supplementary_observation_source
         polymarket_temperature_buy_yes=True,
         polymarket_temperature_supplementary_observation_sources="aviationweather",
         polymarket_temperature_supplementary_observation_timeout_seconds=1.5,
+        polymarket_temperature_supplementary_observation_alert_delta_c=Decimal("1.2"),
     )
 
     config = load_temperature_strategy_config(env_settings=settings)
 
     assert config.forecast.supplementary_observation_sources == ["aviationweather"]
     assert config.forecast.supplementary_observation_timeout_seconds == 1.5
+    assert config.forecast.supplementary_observation_alert_delta_c == Decimal("1.2")
 
 
 def test_load_temperature_strategy_config_rejects_unknown_supplementary_observation_source() -> None:
@@ -323,6 +327,16 @@ def test_load_temperature_strategy_config_rejects_nonpositive_supplementary_time
     )
 
     with pytest.raises(ConfigurationError, match="supplementary_observation_timeout_seconds"):
+        load_temperature_strategy_config(env_settings=settings)
+
+
+def test_load_temperature_strategy_config_rejects_nonpositive_supplementary_alert_delta() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_supplementary_observation_alert_delta_c=Decimal("0"),
+    )
+
+    with pytest.raises(ConfigurationError, match="supplementary_observation_alert_delta_c"):
         load_temperature_strategy_config(env_settings=settings)
 
 

@@ -59,6 +59,7 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
     max_disagreement_c: Decimal = Decimal("2.5")
     supplementary_observation_sources: list[str] = Field(default_factory=list)
     supplementary_observation_timeout_seconds: float = 3.0
+    supplementary_observation_alert_delta_c: Decimal = Decimal("2.0")
     same_day_observation_guard_local_time: time = time(hour=11)
     same_day_observation_max_age_minutes: int = 90
     same_day_observation_min_points_after_guard: int = 2
@@ -94,6 +95,10 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
         if self.supplementary_observation_timeout_seconds <= 0:
             raise ConfigurationError(
                 "supplementary_observation_timeout_seconds must be positive"
+            )
+        if self.supplementary_observation_alert_delta_c <= 0:
+            raise ConfigurationError(
+                "supplementary_observation_alert_delta_c must be positive"
             )
         if self.same_day_observation_max_age_minutes < 1:
             raise ConfigurationError(
@@ -271,6 +276,9 @@ def load_temperature_strategy_config(
             ),
             supplementary_observation_timeout_seconds=(
                 settings.polymarket_temperature_supplementary_observation_timeout_seconds
+            ),
+            supplementary_observation_alert_delta_c=(
+                settings.polymarket_temperature_supplementary_observation_alert_delta_c
             ),
             same_day_observation_guard_local_time=(
                 settings.polymarket_temperature_same_day_observation_guard_local_time_value
