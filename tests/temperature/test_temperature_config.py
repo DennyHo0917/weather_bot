@@ -55,6 +55,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     }
     assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]
     assert config.forecast.min_quorum == 3
+    assert config.forecast.supplementary_observation_sources == ["aviationweather"]
     assert config.forecast.same_day_observation_guard_local_time == time(hour=11)
     assert config.forecast.same_day_observation_max_age_minutes == 90
     assert config.forecast.same_day_observation_min_points_after_guard == 2
@@ -275,6 +276,27 @@ def test_load_temperature_strategy_config_reads_same_day_observation_guard_setti
     assert config.forecast.same_day_observation_guard_local_time == time(hour=10, minute=30)
     assert config.forecast.same_day_observation_max_age_minutes == 50
     assert config.forecast.same_day_observation_min_points_after_guard == 3
+
+
+def test_load_temperature_strategy_config_reads_supplementary_observation_sources() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_supplementary_observation_sources="aviationweather",
+    )
+
+    config = load_temperature_strategy_config(env_settings=settings)
+
+    assert config.forecast.supplementary_observation_sources == ["aviationweather"]
+
+
+def test_load_temperature_strategy_config_rejects_unknown_supplementary_observation_source() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_supplementary_observation_sources="unknown",
+    )
+
+    with pytest.raises(ConfigurationError, match="unsupported supplementary observation sources"):
+        load_temperature_strategy_config(env_settings=settings)
 
 
 def test_load_temperature_strategy_config_reads_observed_bucket_stop_loss_start_local_time() -> None:

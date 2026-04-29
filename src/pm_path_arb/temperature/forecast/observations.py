@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import math
+import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time
@@ -15,6 +16,7 @@ import httpx
 
 from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.forecast.base import ForecastRequest
+from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
 from pm_path_arb.temperature.models.forecasts import OfficialObservationSnapshot
 from pm_path_arb.weather.models import ResolvedCity
 from pm_path_arb.weather.wunderground import WundergroundTemperatureProvider
@@ -82,6 +84,7 @@ _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY = {
 _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY = {
     city_key: "historical_json" for city_key in _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY
 }
+_METAR_CLOUD_TOKEN_PATTERN = re.compile(r"\b(?:FEW|SCT|BKN|OVC|VV)\d{3}\b|\b(?:CLR|SKC|NSC|NCD|CAVOK)\b")
 
 
 def _celsius_to_fahrenheit(value_c: Decimal) -> Decimal:
@@ -194,6 +197,7 @@ class TemperatureOfficialObservationService:
         wunderground_provider: WundergroundTemperatureProvider | None = None,
         http_client: httpx.Client | None = None,
         cache_path: str | Path | None = None,
+        supplementary_observation_sources: tuple[str, ...] = (),
     ) -> None:
         self._client = http_client or httpx.Client(
             timeout=20.0,
@@ -208,6 +212,11 @@ class TemperatureOfficialObservationService:
         self._wunderground_same_day_site_refresh_at: dict[
             tuple[str, str, date, str], datetime
         ] = {}
+        self._supplementary_observation_sources = {
+            source.strip().casefold()
+            for source in supplementary_observation_sources
+            if source.strip()
+        }
 
     def _load_wunderground_same_day_cache(
         self,
@@ -423,6 +432,20 @@ class TemperatureOfficialObservationService:
                 int((built_at - latest_observed_at).total_seconds() // 60),
             )
 
+        metadata = {
+            "adapter": "wunderground",
+            "observation_mode": observation_mode,
+            **source_metadata,
+        }
+        metadata.update(
+            self._supplementary_observation_metadata(
+                request=request,
+                built_at=built_at,
+                official_observed_high_c=observed_high_c,
+                official_latest_observed_temp_c=latest_observed_temp_c,
+            )
+        )
+
         return OfficialObservationSnapshot(
             observation_id=(
                 f"obs:wunderground:{request.city_key}:{request.target_date.isoformat()}:"
@@ -461,11 +484,7 @@ class TemperatureOfficialObservationService:
                 first_pullback_seen=pullback_point is not None,
             ),
             hourly_points=hourly_points,
-            metadata={
-                "adapter": "wunderground",
-                "observation_mode": observation_mode,
-                **source_metadata,
-            },
+            metadata=metadata,
         )
 
     def _fetch_wunderground_same_day_points(
@@ -609,6 +628,74 @@ class TemperatureOfficialObservationService:
             None,
         )
 
+    def _supplementary_observation_metadata(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        official_observed_high_c: Decimal | None,
+        official_latest_observed_temp_c: Decimal | None,
+    ) -> dict[str, object]:
+        if "aviationweather" not in self._supplementary_observation_sources:
+            return {}
+        station_id = str(request.resolution_source.station_id or "").strip().upper()
+        if not station_id:
+            return {}
+
+        timezone = ZoneInfo(request.timezone)
+        local_today = built_at.astimezone(timezone).date()
+        if request.target_date < local_today:
+            local_end = datetime.combine(request.target_date, datetime.max.time(), tzinfo=timezone)
+        else:
+            local_end = built_at.astimezone(timezone)
+        local_start = datetime.combine(request.target_date, datetime.min.time(), tzinfo=timezone)
+
+        source_record: dict[str, object] = {
+            "source_name": "aviationweather.gov",
+            "station_id": station_id,
+            "status": "success",
+        }
+        try:
+            hourly_points, metadata = self._fetch_aviationweather_metars(
+                station_id=station_id,
+                start_utc=local_start.astimezone(UTC),
+                end_utc=local_end.astimezone(UTC),
+            )
+        except Exception as exc:
+            source_record.update(
+                {
+                    "status": "failed",
+                    "reason": str(exc),
+                }
+            )
+            return {"supplementary_observations": [source_record]}
+
+        latest_point = hourly_points[-1]
+        observed_high_c = max(point.temp_c for point in hourly_points)
+        source_record.update(
+            {
+                **metadata,
+                "latest_observed_at": latest_point.ts_utc.isoformat(),
+                "latest_observed_temp_c": str(latest_point.temp_c),
+                "observed_high_c": str(observed_high_c),
+                "official_high_delta_c": (
+                    None
+                    if official_observed_high_c is None
+                    else str(observed_high_c - official_observed_high_c)
+                ),
+                "official_latest_delta_c": (
+                    None
+                    if official_latest_observed_temp_c is None
+                    else str(latest_point.temp_c - official_latest_observed_temp_c)
+                ),
+                "hourly_points": [
+                    point.model_dump(mode="json")
+                    for point in hourly_points
+                ],
+            }
+        )
+        return {"supplementary_observations": [source_record]}
+
     def _fetch_weather_gov(
         self,
         *,
@@ -746,8 +833,21 @@ class TemperatureOfficialObservationService:
                 temp_c = Decimal(str(raw_temp))
             except Exception:
                 continue
+            raw_report = _strip_or_none(row.get("raw_text"))
+            cloud_cover_text, cloud_base_ft, cloud_layers = _metar_cloud_summary(raw_report)
             hourly_points.append(
-                _convert_point(ts_utc=point_dt, temp_c=temp_c)
+                _convert_point(
+                    ts_utc=point_dt,
+                    temp_c=temp_c,
+                    raw_report=raw_report,
+                    weather_source="aviationweather.gov",
+                    cloud_cover_text=cloud_cover_text,
+                    cloud_base_ft=cloud_base_ft,
+                    metadata={
+                        "station_id": _strip_or_none(row.get("station_id")),
+                        "cloud_layers": cloud_layers,
+                    },
+                )
             )
             station_name = station_name or _strip_or_none(row.get("station_id")) or _strip_or_none(row.get("raw_text"))
             latitude = latitude or _strip_or_none(row.get("latitude"))
@@ -757,11 +857,15 @@ class TemperatureOfficialObservationService:
             raise ExternalApiUnavailableError(
                 f"aviationweather dataserver returned no METAR observations for {station_id}"
             )
+        latest_point = hourly_points[-1]
         return hourly_points, {
             "observation_count": len(hourly_points),
             "station_name": station_name,
             "latitude": latitude,
             "longitude": longitude,
+            "latest_raw_report": latest_point.raw_report,
+            "latest_cloud_cover_text": latest_point.cloud_cover_text,
+            "latest_cloud_base_ft": latest_point.cloud_base_ft,
         }
 
     def _unsupported_snapshot(
@@ -808,11 +912,14 @@ class TemperatureOfficialObservationService:
 def _convert_legacy_hourly_point(raw_point) -> object:
     from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
 
+    condition = getattr(raw_point, "condition", None)
     return HourlyTemperaturePoint(
         ts_utc=raw_point.local_time.astimezone(UTC),
         temp_c=raw_point.temperature_c,
         temp_ref=raw_point.temperature_f,
         reference_unit="F",
+        condition=condition,
+        weather_source="wunderground.com",
     )
 
 
@@ -842,7 +949,16 @@ def _merge_same_day_hourly_points(*point_groups: list[HourlyTemperaturePoint]) -
     return [points_by_timestamp[ts_utc] for ts_utc in sorted(points_by_timestamp)]
 
 
-def _convert_point(*, ts_utc: datetime, temp_c: Decimal):
+def _convert_point(
+    *,
+    ts_utc: datetime,
+    temp_c: Decimal,
+    raw_report: str | None = None,
+    weather_source: str | None = None,
+    cloud_cover_text: str | None = None,
+    cloud_base_ft: int | None = None,
+    metadata: dict[str, object] | None = None,
+):
     from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
 
     return HourlyTemperaturePoint(
@@ -850,6 +966,11 @@ def _convert_point(*, ts_utc: datetime, temp_c: Decimal):
         temp_c=temp_c,
         temp_ref=temp_c,
         reference_unit="C",
+        cloud_cover_text=cloud_cover_text,
+        cloud_base_ft=cloud_base_ft,
+        raw_report=raw_report,
+        weather_source=weather_source,
+        metadata=metadata or {},
     )
 
 
@@ -858,6 +979,23 @@ def _strip_or_none(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _metar_cloud_summary(raw_report: str | None) -> tuple[str | None, int | None, list[dict[str, object]]]:
+    if not raw_report:
+        return None, None, []
+    cloud_layers: list[dict[str, object]] = []
+    cloud_bases: list[int] = []
+    for token in _METAR_CLOUD_TOKEN_PATTERN.findall(raw_report):
+        cover = token[:3] if len(token) >= 6 and token[3:6].isdigit() else token
+        base_ft = None
+        if len(token) >= 6 and token[3:6].isdigit():
+            base_ft = int(token[3:6]) * 100
+            cloud_bases.append(base_ft)
+        cloud_layers.append({"token": token, "cover": cover, "base_ft": base_ft})
+    if not cloud_layers:
+        return None, None, []
+    return " ".join(layer["token"] for layer in cloud_layers), min(cloud_bases, default=None), cloud_layers
 
 
 def _wunderground_same_day_cache_key(

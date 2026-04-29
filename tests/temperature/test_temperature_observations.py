@@ -515,8 +515,98 @@ def test_official_observation_service_builds_wunderground_snapshot_and_detects_p
     assert snapshot.status == "success"
     assert snapshot.observed_high_bucket_c == 25
     assert snapshot.first_pullback_seen is True
+    assert [point.condition for point in snapshot.hourly_points] == ["Sunny", "Sunny", "Sunny"]
+    assert {point.weather_source for point in snapshot.hourly_points} == {"wunderground.com"}
     assert snapshot.observation_finalized is True
     assert snapshot.latest_observed_temp_c == Decimal("23.889")
+
+
+def test_official_observation_service_records_supplementary_aviationweather_metar_for_wunderground() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/tx/dallas/KDAL"
+    dated_daily_url = f"{daily_url}/date/2026-04-28"
+    api_url = _station_timeseries_url(station_code="KDAL", country_code="US")
+    daily_html = '"SUN_API_KEY":"test-key"'
+    history_payload = _timeseries_payload(
+        _timeseries_observation("2026-04-28T12:53:00-05:00", temp=81, phrase="Haze", obs_id="KDAL"),
+        _timeseries_observation(
+            "2026-04-28T13:53:00-05:00",
+            temp=82,
+            phrase="Mostly Cloudy",
+            obs_id="KDAL",
+        ),
+    )
+    provider = WundergroundTemperatureProvider(
+        http_client=_MappedHttpClient(
+            {
+                dated_daily_url: daily_html,
+                daily_url: daily_html,
+                api_url: history_payload,
+            }
+        )
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "aviationweather.gov"
+        assert request.url.params["stationString"] == "KDAL"
+        return httpx.Response(
+            200,
+            text=(
+                "raw_text,station_id,observation_time,latitude,longitude,temp_c\n"
+                "METAR KDAL 281753Z 18011KT 6SM HZ SCT020 BKN055 OVC220 27/20 A2992, "
+                "KDAL, 2026-04-28T17:53:00.000Z, 32.8471, -96.8518, 27\n"
+                "METAR KDAL 281853Z 17012KT 6SM HZ BKN020 BKN055 OVC220 28/20 A2991, "
+                "KDAL, 2026-04-28T18:53:00.000Z, 32.8471, -96.8518, 28\n"
+            ),
+            request=request,
+        )
+
+    service = TemperatureOfficialObservationService(
+        wunderground_provider=provider,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        supplementary_observation_sources=("aviationweather",),
+    )
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="dallas",
+            display_name="Dallas",
+            timezone="America/Chicago",
+            target_date=date(2026, 4, 28),
+            latitude=32.8471,
+            longitude=-96.8518,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Chicago",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KDAL",
+                url=daily_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 28, 19, 3, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert [point.condition for point in snapshot.hourly_points] == ["Haze", "Mostly Cloudy"]
+
+    supplement = snapshot.metadata["supplementary_observations"][0]
+    assert supplement["source_name"] == "aviationweather.gov"
+    assert supplement["station_id"] == "KDAL"
+    assert supplement["status"] == "success"
+    assert supplement["latest_raw_report"] == (
+        "METAR KDAL 281853Z 17012KT 6SM HZ BKN020 BKN055 OVC220 28/20 A2991"
+    )
+    assert supplement["latest_cloud_cover_text"] == "BKN020 BKN055 OVC220"
+    assert supplement["latest_cloud_base_ft"] == 2000
+    assert supplement["official_high_delta_c"] == "0.222"
+    assert supplement["hourly_points"][-1]["raw_report"] == (
+        "METAR KDAL 281853Z 17012KT 6SM HZ BKN020 BKN055 OVC220 28/20 A2991"
+    )
+    assert supplement["hourly_points"][-1]["metadata"]["cloud_layers"] == [
+        {"token": "BKN020", "cover": "BKN", "base_ft": 2000},
+        {"token": "BKN055", "cover": "BKN", "base_ft": 5500},
+        {"token": "OVC220", "cover": "OVC", "base_ft": 22000},
+    ]
 
 
 def test_official_observation_service_ignores_wunderground_pullbacks_before_local_1500() -> None:
@@ -3209,8 +3299,10 @@ def test_official_observation_service_fetches_weather_gov_via_aviationweather_da
             200,
             text=(
                 "raw_text,station_id,observation_time,latitude,longitude,temp_c\n"
-                "METAR RCTP 020700Z, RCTP, 2026-04-02T07:00:00.000Z, 25.0780, 121.2330, 25\n"
-                "METAR RCTP 020730Z, RCTP, 2026-04-02T07:30:00.000Z, 25.0780, 121.2330, 24\n"
+                "METAR RCTP 020700Z 05008KT 9999 BKN020 OVC250 25/21 Q1012, "
+                "RCTP, 2026-04-02T07:00:00.000Z, 25.0780, 121.2330, 25\n"
+                "METAR RCTP 020730Z 06009KT 9999 SCT018 BKN030 24/21 Q1012, "
+                "RCTP, 2026-04-02T07:30:00.000Z, 25.0780, 121.2330, 24\n"
             ),
             request=request,
         )
@@ -3243,6 +3335,21 @@ def test_official_observation_service_fetches_weather_gov_via_aviationweather_da
     assert snapshot.status == "success"
     assert snapshot.observed_high_bucket_c == 25
     assert snapshot.first_pullback_seen is True
+    assert snapshot.metadata["latest_raw_report"] == (
+        "METAR RCTP 020730Z 06009KT 9999 SCT018 BKN030 24/21 Q1012"
+    )
+    assert snapshot.metadata["latest_cloud_cover_text"] == "SCT018 BKN030"
+    assert snapshot.metadata["latest_cloud_base_ft"] == 1800
+    assert snapshot.hourly_points[0].raw_report == (
+        "METAR RCTP 020700Z 05008KT 9999 BKN020 OVC250 25/21 Q1012"
+    )
+    assert snapshot.hourly_points[0].cloud_cover_text == "BKN020 OVC250"
+    assert snapshot.hourly_points[0].cloud_base_ft == 2000
+    assert snapshot.hourly_points[0].weather_source == "aviationweather.gov"
+    assert snapshot.hourly_points[0].metadata["cloud_layers"] == [
+        {"token": "BKN020", "cover": "BKN", "base_ft": 2000},
+        {"token": "OVC250", "cover": "OVC", "base_ft": 25000},
+    ]
     assert snapshot.observation_finalized is True
     assert snapshot.metadata["adapter"] == "aviationweather_dataserver"
 

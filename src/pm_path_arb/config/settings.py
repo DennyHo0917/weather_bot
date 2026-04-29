@@ -177,6 +177,7 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_forecast_soft_staleness_minutes: int = 90
     polymarket_temperature_forecast_max_staleness_minutes: int = 180
     polymarket_temperature_forecast_max_disagreement_c: Decimal = Decimal("2.5")
+    polymarket_temperature_supplementary_observation_sources: str | None = "aviationweather"
     polymarket_temperature_same_day_observation_guard_local_time: str = "11:00"
     polymarket_temperature_same_day_observation_max_age_minutes: int = 90
     polymarket_temperature_same_day_observation_min_points_after_guard: int = 2
@@ -332,6 +333,10 @@ class EnvSettings(BaseSettings):
     @property
     def polymarket_temperature_forecast_provider_ids(self) -> list[str]:
         return _parse_csv_values(self.polymarket_temperature_forecast_providers)
+
+    @property
+    def polymarket_temperature_supplementary_observation_source_ids(self) -> list[str]:
+        return _parse_csv_values(self.polymarket_temperature_supplementary_observation_sources)
 
     @property
     def polymarket_temperature_same_day_observation_guard_local_time_value(self) -> time:

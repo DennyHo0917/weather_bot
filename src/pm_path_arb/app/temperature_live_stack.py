@@ -173,6 +173,9 @@ def build_temperature_live_stack(
         cache_path=(
             None if runtime_root is None else runtime_root / "state" / "official_observation_cache.json"
         ),
+        supplementary_observation_sources=tuple(
+            strategy_config.forecast.supplementary_observation_sources
+        ),
     )
     forecast_service = TemperatureForecastPipelineService(
         registry=forecast_registry,

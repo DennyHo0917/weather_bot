@@ -30,3 +30,9 @@ class HourlyTemperaturePoint(TemperatureBaseModel):
     temp_c: Decimal
     temp_ref: Decimal | None = None
     reference_unit: str = "C"
+    condition: str | None = None
+    cloud_cover_text: str | None = None
+    cloud_base_ft: int | None = None
+    raw_report: str | None = None
+    weather_source: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)

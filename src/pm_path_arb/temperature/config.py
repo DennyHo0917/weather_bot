@@ -57,6 +57,7 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
     soft_staleness_minutes: int = 90
     max_staleness_minutes: int = 180
     max_disagreement_c: Decimal = Decimal("2.5")
+    supplementary_observation_sources: list[str] = Field(default_factory=list)
     same_day_observation_guard_local_time: time = time(hour=11)
     same_day_observation_max_age_minutes: int = 90
     same_day_observation_min_points_after_guard: int = 2
@@ -79,6 +80,16 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
             )
         if self.soft_staleness_minutes >= self.max_staleness_minutes:
             raise ConfigurationError("soft staleness must be lower than hard staleness")
+        unsupported_supplementary_sources = [
+            source
+            for source in self.supplementary_observation_sources
+            if source != "aviationweather"
+        ]
+        if unsupported_supplementary_sources:
+            raise ConfigurationError(
+                "unsupported supplementary observation sources: "
+                f"{unsupported_supplementary_sources}"
+            )
         if self.same_day_observation_max_age_minutes < 1:
             raise ConfigurationError(
                 "same_day_observation_max_age_minutes must be >= 1"
@@ -249,6 +260,9 @@ def load_temperature_strategy_config(
             soft_staleness_minutes=settings.polymarket_temperature_forecast_soft_staleness_minutes,
             max_staleness_minutes=settings.polymarket_temperature_forecast_max_staleness_minutes,
             max_disagreement_c=settings.polymarket_temperature_forecast_max_disagreement_c,
+            supplementary_observation_sources=(
+                settings.polymarket_temperature_supplementary_observation_source_ids
+            ),
             same_day_observation_guard_local_time=(
                 settings.polymarket_temperature_same_day_observation_guard_local_time_value
             ),
