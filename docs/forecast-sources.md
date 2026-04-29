@@ -138,6 +138,8 @@ Role:
 - supplementary NOAA/AviationWeather METAR observation source,
 - records raw METAR text, cloud-layer tokens, lowest cloud base, and station
   temperature alongside Wunderground official observation snapshots,
+- records audit-only warming/cooling trend evidence derived from official
+  observations, supplementary observations, source deltas, and cloud layers,
 - used for audit and later replay analysis only; it does not change candidate
   generation, risk approval, or settlement alignment.
 

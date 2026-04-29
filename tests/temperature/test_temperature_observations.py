@@ -15,6 +15,7 @@ from pm_path_arb.temperature.forecast.observations import (
     _official_pullback_effective_local_time,
     _metar_cloud_summary,
     _round_temperature_bucket,
+    _temperature_trend_signal,
     _uses_delayed_wunderground_pullback_trigger,
     _wunderground_same_day_observation_mode,
 )
@@ -614,6 +615,23 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
     assert supplement["latest_cloud_base_ft"] == 2000
     assert supplement["official_high_delta_c"] == "0.222"
     assert supplement["temperature_delta_alert"] is True
+    trend_signal = supplement["temperature_trend_signal"]
+    assert trend_signal["basis"] == "audit_only"
+    assert trend_signal["direction"] == "warming"
+    assert trend_signal["warming_evidence_count"] == 5
+    assert trend_signal["cooling_evidence_count"] == 1
+    assert [
+        (item["name"], item["direction"], item["source_name"])
+        for item in trend_signal["evidence"]
+    ] == [
+        ("latest_observation_change", "warming", "wunderground.com"),
+        ("latest_observation_at_observed_high", "warming", "wunderground.com"),
+        ("latest_observation_change", "warming", "aviationweather.gov"),
+        ("latest_observation_at_observed_high", "warming", "aviationweather.gov"),
+        ("supplementary_latest_vs_official", "warming", "aviationweather.gov"),
+        ("latest_cloud_signal", "cooling", "aviationweather.gov"),
+    ]
+    assert snapshot.metadata["temperature_trend_signal"] == trend_signal
     assert supplement["alerts"] == [
         {
             "type": "supplementary_observation_temperature_delta",
@@ -661,6 +679,7 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
     assert audit_record["snapshot"]["metadata"]["supplementary_observation_alerts"] == supplement[
         "alerts"
     ]
+    assert audit_record["snapshot"]["metadata"]["temperature_trend_signal"] == trend_signal
 
 
 def test_official_observation_service_records_supplementary_aviationweather_timeout() -> None:
@@ -731,6 +750,64 @@ def test_metar_cloud_summary_preserves_convective_cloud_modifiers() -> None:
         {"token": "SCT030TCU", "cover": "SCT", "base_ft": 3000, "modifier": "TCU"},
         {"token": "BKN050CB", "cover": "BKN", "base_ft": 5000, "modifier": "CB"},
         {"token": "OVC220", "cover": "OVC", "base_ft": 22000},
+    ]
+
+
+def test_temperature_trend_signal_records_cooling_evidence_chain() -> None:
+    official_points = [
+        HourlyTemperaturePoint(
+            ts_utc=datetime(2026, 4, 28, 17, 53, tzinfo=UTC),
+            temp_c=Decimal("29.0"),
+        ),
+        HourlyTemperaturePoint(
+            ts_utc=datetime(2026, 4, 28, 18, 53, tzinfo=UTC),
+            temp_c=Decimal("28.5"),
+        ),
+    ]
+    supplementary_points = [
+        HourlyTemperaturePoint(
+            ts_utc=datetime(2026, 4, 28, 17, 53, tzinfo=UTC),
+            temp_c=Decimal("29.0"),
+            weather_source="aviationweather.gov",
+        ),
+        HourlyTemperaturePoint(
+            ts_utc=datetime(2026, 4, 28, 18, 53, tzinfo=UTC),
+            temp_c=Decimal("28.0"),
+            cloud_cover_text="BKN020",
+            cloud_base_ft=2000,
+            weather_source="aviationweather.gov",
+            metadata={
+                "cloud_layers": [
+                    {"token": "BKN020", "cover": "BKN", "base_ft": 2000},
+                ]
+            },
+        ),
+    ]
+
+    signal = _temperature_trend_signal(
+        built_at=datetime(2026, 4, 28, 19, 3, tzinfo=UTC),
+        timezone_name="America/Chicago",
+        official_points=official_points,
+        supplementary_points=supplementary_points,
+        official_observed_high_c=Decimal("29.0"),
+        supplementary_observed_high_c=Decimal("29.0"),
+        supplementary_latest_vs_official_delta_c=Decimal("-0.5"),
+    )
+
+    assert signal["basis"] == "audit_only"
+    assert signal["direction"] == "cooling"
+    assert signal["warming_evidence_count"] == 0
+    assert signal["cooling_evidence_count"] == 6
+    assert [
+        (item["name"], item["direction"], item["source_name"])
+        for item in signal["evidence"]
+    ] == [
+        ("latest_observation_change", "cooling", "wunderground.com"),
+        ("latest_observation_below_observed_high", "cooling", "wunderground.com"),
+        ("latest_observation_change", "cooling", "aviationweather.gov"),
+        ("latest_observation_below_observed_high", "cooling", "aviationweather.gov"),
+        ("supplementary_latest_vs_official", "cooling", "aviationweather.gov"),
+        ("latest_cloud_signal", "cooling", "aviationweather.gov"),
     ]
 
 

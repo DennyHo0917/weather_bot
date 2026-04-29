@@ -32,6 +32,8 @@ _NEW_HIGH_SIGNAL_MAX_AGE_MINUTES = 15
 _WUNDERGROUND_SITE_OBSERVATION_REFRESH_SECONDS = 10
 _WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON = "wunderground_observation_not_yet_available"
 _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT = "historical_json"
+_TREND_SIGNAL_DELTA_THRESHOLD_C = Decimal("0.2")
+_SUPPRESSIVE_LOW_CLOUD_BASE_FT = 6000
 _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY = {
     # Derived from local Wunderground runtime snapshots on 2026-04-08.
     # Observed pullback medians are preferred. Cities without observed pullback
@@ -489,6 +491,7 @@ class TemperatureOfficialObservationService:
             self._supplementary_observation_metadata(
                 request=request,
                 built_at=built_at,
+                official_hourly_points=hourly_points,
                 official_observed_high_c=observed_high_c,
                 official_latest_observed_temp_c=latest_observed_temp_c,
             )
@@ -681,6 +684,7 @@ class TemperatureOfficialObservationService:
         *,
         request: ForecastRequest,
         built_at: datetime,
+        official_hourly_points: list[HourlyTemperaturePoint],
         official_observed_high_c: Decimal | None,
         official_latest_observed_temp_c: Decimal | None,
     ) -> dict[str, object]:
@@ -748,6 +752,15 @@ class TemperatureOfficialObservationService:
             official_latest_delta_c=official_latest_delta_c,
             latest_observed_at=latest_point.ts_utc,
         )
+        trend_signal = _temperature_trend_signal(
+            built_at=built_at,
+            timezone_name=request.timezone,
+            official_points=official_hourly_points,
+            supplementary_points=hourly_points,
+            official_observed_high_c=official_observed_high_c,
+            supplementary_observed_high_c=observed_high_c,
+            supplementary_latest_vs_official_delta_c=official_latest_delta_c,
+        )
         source_record.update(
             {
                 **metadata,
@@ -761,13 +774,17 @@ class TemperatureOfficialObservationService:
                     None if official_latest_delta_c is None else str(official_latest_delta_c)
                 ),
                 "temperature_delta_alert": bool(alerts),
+                "temperature_trend_signal": trend_signal,
                 "hourly_points": [
                     point.model_dump(mode="json")
                     for point in hourly_points
                 ],
             }
         )
-        metadata_payload: dict[str, object] = {"supplementary_observations": [source_record]}
+        metadata_payload: dict[str, object] = {
+            "supplementary_observations": [source_record],
+            "temperature_trend_signal": trend_signal,
+        }
         if alerts:
             source_record["alerts"] = alerts
             metadata_payload["supplementary_observation_alerts"] = alerts
@@ -1110,6 +1127,206 @@ def _supplementary_temperature_delta_alerts(
             "triggered_deltas": triggered_deltas,
         }
     ]
+
+
+def _temperature_trend_signal(
+    *,
+    built_at: datetime,
+    timezone_name: str,
+    official_points: list[HourlyTemperaturePoint],
+    supplementary_points: list[HourlyTemperaturePoint],
+    official_observed_high_c: Decimal | None,
+    supplementary_observed_high_c: Decimal | None,
+    supplementary_latest_vs_official_delta_c: Decimal | None,
+    threshold_c: Decimal = _TREND_SIGNAL_DELTA_THRESHOLD_C,
+) -> dict[str, object]:
+    evidence: list[dict[str, object]] = []
+    warming_count = 0
+    cooling_count = 0
+
+    def add_evidence(name: str, direction: str, **details: object) -> None:
+        nonlocal warming_count, cooling_count
+        evidence.append({"name": name, "direction": direction, **details})
+        if direction == "warming":
+            warming_count += 1
+        elif direction == "cooling":
+            cooling_count += 1
+
+    _add_latest_change_evidence(
+        evidence_fn=add_evidence,
+        source_name="wunderground.com",
+        points=official_points,
+        threshold_c=threshold_c,
+    )
+    _add_latest_high_evidence(
+        evidence_fn=add_evidence,
+        source_name="wunderground.com",
+        points=official_points,
+        observed_high_c=official_observed_high_c,
+        threshold_c=threshold_c,
+    )
+    _add_latest_change_evidence(
+        evidence_fn=add_evidence,
+        source_name="aviationweather.gov",
+        points=supplementary_points,
+        threshold_c=threshold_c,
+    )
+    _add_latest_high_evidence(
+        evidence_fn=add_evidence,
+        source_name="aviationweather.gov",
+        points=supplementary_points,
+        observed_high_c=supplementary_observed_high_c,
+        threshold_c=threshold_c,
+    )
+    if supplementary_latest_vs_official_delta_c is not None:
+        abs_delta_c = abs(supplementary_latest_vs_official_delta_c)
+        if abs_delta_c >= threshold_c:
+            direction = "warming" if supplementary_latest_vs_official_delta_c > 0 else "cooling"
+            add_evidence(
+                "supplementary_latest_vs_official",
+                direction,
+                source_name="aviationweather.gov",
+                reference_source_name="wunderground.com",
+                delta_c=str(supplementary_latest_vs_official_delta_c),
+                abs_delta_c=str(abs_delta_c),
+                delta_f=str(_fahrenheit_delta(supplementary_latest_vs_official_delta_c)),
+                abs_delta_f=str(_fahrenheit_delta(abs_delta_c)),
+            )
+    if supplementary_points:
+        _add_cloud_trend_evidence(
+            evidence_fn=add_evidence,
+            point=supplementary_points[-1],
+        )
+
+    if warming_count > cooling_count:
+        direction = "warming"
+    elif cooling_count > warming_count:
+        direction = "cooling"
+    elif warming_count or cooling_count:
+        direction = "mixed"
+    else:
+        direction = "flat"
+
+    return {
+        "basis": "audit_only",
+        "direction": direction,
+        "threshold_c": str(threshold_c),
+        "threshold_f": str(_fahrenheit_delta(threshold_c)),
+        "built_at_local": built_at.astimezone(ZoneInfo(timezone_name)).isoformat(),
+        "warming_evidence_count": warming_count,
+        "cooling_evidence_count": cooling_count,
+        "evidence": evidence,
+    }
+
+
+def _add_latest_change_evidence(
+    *,
+    evidence_fn: Callable[..., None],
+    source_name: str,
+    points: list[HourlyTemperaturePoint],
+    threshold_c: Decimal,
+) -> None:
+    if len(points) < 2:
+        return
+    previous_point = points[-2]
+    latest_point = points[-1]
+    delta_c = latest_point.temp_c - previous_point.temp_c
+    abs_delta_c = abs(delta_c)
+    if abs_delta_c < threshold_c:
+        return
+    evidence_fn(
+        "latest_observation_change",
+        "warming" if delta_c > 0 else "cooling",
+        source_name=source_name,
+        previous_observed_at=previous_point.ts_utc.isoformat(),
+        latest_observed_at=latest_point.ts_utc.isoformat(),
+        previous_temp_c=str(previous_point.temp_c),
+        latest_temp_c=str(latest_point.temp_c),
+        delta_c=str(delta_c),
+        abs_delta_c=str(abs_delta_c),
+        delta_f=str(_fahrenheit_delta(delta_c)),
+        abs_delta_f=str(_fahrenheit_delta(abs_delta_c)),
+    )
+
+
+def _add_latest_high_evidence(
+    *,
+    evidence_fn: Callable[..., None],
+    source_name: str,
+    points: list[HourlyTemperaturePoint],
+    observed_high_c: Decimal | None,
+    threshold_c: Decimal,
+) -> None:
+    if not points or observed_high_c is None:
+        return
+    latest_point = points[-1]
+    delta_from_high_c = latest_point.temp_c - observed_high_c
+    if delta_from_high_c == 0:
+        evidence_fn(
+            "latest_observation_at_observed_high",
+            "warming",
+            source_name=source_name,
+            latest_observed_at=latest_point.ts_utc.isoformat(),
+            latest_temp_c=str(latest_point.temp_c),
+            observed_high_c=str(observed_high_c),
+        )
+        return
+    abs_delta_from_high_c = abs(delta_from_high_c)
+    if delta_from_high_c < 0 and abs_delta_from_high_c >= threshold_c:
+        evidence_fn(
+            "latest_observation_below_observed_high",
+            "cooling",
+            source_name=source_name,
+            latest_observed_at=latest_point.ts_utc.isoformat(),
+            latest_temp_c=str(latest_point.temp_c),
+            observed_high_c=str(observed_high_c),
+            delta_c=str(delta_from_high_c),
+            abs_delta_c=str(abs_delta_from_high_c),
+            delta_f=str(_fahrenheit_delta(delta_from_high_c)),
+            abs_delta_f=str(_fahrenheit_delta(abs_delta_from_high_c)),
+        )
+
+
+def _add_cloud_trend_evidence(
+    *,
+    evidence_fn: Callable[..., None],
+    point: HourlyTemperaturePoint,
+) -> None:
+    cloud_layers = point.metadata.get("cloud_layers")
+    if not isinstance(cloud_layers, list):
+        cloud_layers = []
+    suppressive_layers = []
+    for raw_layer in cloud_layers:
+        if not isinstance(raw_layer, dict):
+            continue
+        cover = str(raw_layer.get("cover") or "")
+        base_ft = raw_layer.get("base_ft")
+        if cover not in {"BKN", "OVC", "VV"}:
+            continue
+        if cover == "VV" or (isinstance(base_ft, int) and base_ft <= _SUPPRESSIVE_LOW_CLOUD_BASE_FT):
+            suppressive_layers.append(raw_layer)
+    if suppressive_layers:
+        evidence_fn(
+            "latest_cloud_signal",
+            "cooling",
+            source_name=point.weather_source or "unknown",
+            latest_observed_at=point.ts_utc.isoformat(),
+            cloud_cover_text=point.cloud_cover_text,
+            cloud_base_ft=point.cloud_base_ft,
+            interpretation="suppressive_low_cloud",
+            cloud_layers=suppressive_layers,
+        )
+        return
+    if point.cloud_cover_text:
+        evidence_fn(
+            "latest_cloud_signal",
+            "warming",
+            source_name=point.weather_source or "unknown",
+            latest_observed_at=point.ts_utc.isoformat(),
+            cloud_cover_text=point.cloud_cover_text,
+            cloud_base_ft=point.cloud_base_ft,
+            interpretation="not_suppressive",
+        )
 
 
 def _metar_cloud_summary(raw_report: str | None) -> tuple[str | None, int | None, list[dict[str, object]]]:
