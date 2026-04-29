@@ -773,14 +773,17 @@ class _FakeOrderBookCache:
         books_by_token_id: dict[str, tuple[Decimal | None, Decimal | None]],
         *,
         levels_by_token_id: dict[str, dict[str, list[tuple[Decimal, Decimal]]]] | None = None,
+        fee_rates_by_token_id: dict[str, Decimal] | None = None,
         stale_tokens: set[str] | None = None,
         prefetch_error: Exception | None = None,
     ) -> None:
         self.prefetch_calls: list[dict[str, object]] = []
         self.get_calls: list[str] = []
+        self.fee_rate_calls: list[str] = []
         self.stale_checks: list[dict[str, object]] = []
         self._books_by_token_id = books_by_token_id
         self._levels_by_token_id = levels_by_token_id or {}
+        self._fee_rates_by_token_id = fee_rates_by_token_id or {}
         self._stale_tokens = stale_tokens or set()
         self._prefetch_error = prefetch_error
 
@@ -841,6 +844,10 @@ class _FakeOrderBookCache:
     def is_stale(self, token_id: str, max_age_ms: int) -> bool:
         self.stale_checks.append({"token_id": token_id, "max_age_ms": max_age_ms})
         return token_id in self._stale_tokens
+
+    def ensure_fee_rate_bps(self, token_id: str) -> Decimal:
+        self.fee_rate_calls.append(token_id)
+        return self._fee_rates_by_token_id.get(token_id, Decimal("0"))
 
     def export_payloads(self, token_ids) -> list[dict[str, object]]:
         payloads: list[dict[str, object]] = []
@@ -5017,6 +5024,33 @@ def test_env_driven_temperature_live_cycle_runner_overlays_live_no_quotes_for_sp
         }
     ]
     assert orderbook_cache.get_calls == ["token-1-no"]
+
+
+def test_env_driven_temperature_live_cycle_runner_overlays_live_fee_rate_for_no_books() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    event = _maintenance_watch_event(now, "london:evt-orderbook-fee-rate")
+    cycle_input = _maintenance_cycle_input(now).model_copy(update={"event": event})
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    orderbook_cache = _FakeOrderBookCache(
+        {
+            "token-1-no": (Decimal("0.62"), Decimal("0.66")),
+        },
+        fee_rates_by_token_id={"token-1-no": Decimal("500")},
+    )
+    runner._orderbook_cache = orderbook_cache
+
+    refreshed_inputs = runner._overlay_live_no_orderbooks([cycle_input])
+
+    assert refreshed_inputs[0].fee_rate_bps == Decimal("500")
+    assert orderbook_cache.fee_rate_calls == ["token-1-no"]
 
 
 def test_env_driven_temperature_live_cycle_runner_clears_split_forecast_no_quotes_when_live_book_missing() -> None:

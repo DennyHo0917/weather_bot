@@ -76,6 +76,7 @@ _BREAKOUT_ORDERBOOK_MAX_AGE_MS = 1500
 _BREAKOUT_ORDERBOOK_WS_POLL_MAX_MESSAGES = 500
 _BREAKOUT_ORDERBOOK_WS_POLL_TIMEOUT_SECONDS = 0.01
 _BREAKOUT_TELEMETRY_SLOW_MS = 2000.0
+_TEMPERATURE_WEATHER_FEE_RATE_BPS = Decimal("500")
 _LIVE_FORECAST_BUILD_MAX_WORKERS = 8
 _LIVE_CYCLE_TELEMETRY_SLOW_MS = 1000.0
 
@@ -199,6 +200,18 @@ def _is_local_forecast_cycle_boundary(timestamp: datetime) -> bool:
 
 def _normalize_city_name(city_name: str) -> str:
     return " ".join(str(city_name).split()).casefold()
+
+
+def _unique_token_ids(token_ids) -> list[str]:
+    unique: list[str] = []
+    seen: set[str] = set()
+    for token_id in token_ids:
+        token = str(token_id or "")
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        unique.append(token)
+    return unique
 
 
 def _blacklisted_city_names(strategy_config) -> set[str]:
@@ -620,6 +633,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._global_scan_inflight = False
         self._breakout_universe_refresh_inflight = False
         self._main_loop_breakout_poll_enabled = True
+        self._fee_rate_fallback_logged_token_ids: set[str] = set()
         self._orderbook_cache = (
             None
             if getattr(self._stack, "public_client", None) is None
@@ -1505,6 +1519,58 @@ class EnvDrivenTemperatureLiveCycleRunner:
         with self._state_lock:
             self._main_loop_breakout_poll_enabled = bool(enabled)
 
+    def _log_fee_rate_fallback(self, token_ids: list[str]) -> None:
+        logger = getattr(self._context, "logger", None)
+        warning = getattr(logger, "warning", None)
+        if not callable(warning):
+            return
+        unlogged = [
+            token_id
+            for token_id in token_ids
+            if token_id not in self._fee_rate_fallback_logged_token_ids
+        ]
+        if not unlogged:
+            return
+        self._fee_rate_fallback_logged_token_ids.update(unlogged)
+        warning(
+            "temperature fee rate unavailable, using weather fallback %s bps for tokens=%s",
+            _TEMPERATURE_WEATHER_FEE_RATE_BPS,
+            ",".join(unlogged),
+        )
+
+    def _resolve_live_fee_rate_bps(self, token_ids, *, cache=None) -> Decimal:
+        unique_token_ids = _unique_token_ids(token_ids)
+        if not unique_token_ids:
+            return Decimal("0")
+        fee_cache = cache or self._orderbook_cache
+        ensure_fee_rate_bps = getattr(fee_cache, "ensure_fee_rate_bps", None)
+        if not callable(ensure_fee_rate_bps):
+            return Decimal("0")
+        fee_rates: list[Decimal] = []
+        for token_id in unique_token_ids:
+            try:
+                fee_rate = Decimal(str(ensure_fee_rate_bps(token_id)))
+            except Exception:
+                continue
+            if fee_rate > 0:
+                fee_rates.append(fee_rate)
+        if fee_rates:
+            return max(fee_rates)
+        self._log_fee_rate_fallback(unique_token_ids)
+        return _TEMPERATURE_WEATHER_FEE_RATE_BPS
+
+    def _with_live_fee_rate_bps(
+        self,
+        cycle_input: TemperaturePaperCycleInput,
+        *,
+        token_ids,
+        cache=None,
+    ) -> TemperaturePaperCycleInput:
+        fee_rate_bps = self._resolve_live_fee_rate_bps(token_ids, cache=cache)
+        if fee_rate_bps <= 0 or fee_rate_bps == cycle_input.fee_rate_bps:
+            return cycle_input
+        return cycle_input.model_copy(update={"fee_rate_bps": fee_rate_bps})
+
     def _overlay_live_orderbooks(
         self,
         cycle_inputs: list[TemperaturePaperCycleInput],
@@ -1527,7 +1593,11 @@ class EnvDrivenTemperatureLiveCycleRunner:
             refreshed_inputs: list[TemperaturePaperCycleInput] = []
             for cycle_input in cycle_inputs:
                 refreshed_buckets = []
+                cycle_token_ids: list[str] = []
                 for bucket in cycle_input.event.buckets:
+                    cycle_token_ids.append(bucket.primary_yes_token_id)
+                    if bucket.no_token_id is not None:
+                        cycle_token_ids.append(bucket.no_token_id)
                     updates = {}
                     try:
                         yes_book = self._get_cached_orderbook(
@@ -1553,11 +1623,15 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     refreshed_buckets.append(
                         bucket if not updates else bucket.model_copy(update=updates)
                     )
+                refreshed_input = cycle_input.model_copy(
+                    update={
+                        "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
+                    }
+                )
                 refreshed_inputs.append(
-                    cycle_input.model_copy(
-                        update={
-                            "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
-                        }
+                    self._with_live_fee_rate_bps(
+                        refreshed_input,
+                        token_ids=cycle_token_ids,
                     )
                 )
             return refreshed_inputs
@@ -1587,10 +1661,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
             refreshed_inputs: list[TemperaturePaperCycleInput] = []
             for cycle_input in cycle_inputs:
                 refreshed_buckets = []
+                cycle_token_ids: list[str] = []
                 for bucket in cycle_input.event.buckets:
                     if bucket.no_token_id is None:
                         refreshed_buckets.append(bucket)
                         continue
+                    cycle_token_ids.append(bucket.no_token_id)
                     updates = {
                         "no_best_bid": None,
                         "no_best_ask": None,
@@ -1606,11 +1682,15 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     except Exception:
                         pass
                     refreshed_buckets.append(bucket.model_copy(update=updates))
+                refreshed_input = cycle_input.model_copy(
+                    update={
+                        "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
+                    }
+                )
                 refreshed_inputs.append(
-                    cycle_input.model_copy(
-                        update={
-                            "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
-                        }
+                    self._with_live_fee_rate_bps(
+                        refreshed_input,
+                        token_ids=cycle_token_ids,
                     )
                 )
             return refreshed_inputs
@@ -2055,10 +2135,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         bucket if not updates else bucket.model_copy(update=updates)
                     )
                 refreshed_inputs.append(
-                    cycle_input.model_copy(
-                        update={
-                            "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
-                        }
+                    self._with_live_fee_rate_bps(
+                        cycle_input.model_copy(
+                            update={
+                                "event": cycle_input.event.model_copy(update={"buckets": refreshed_buckets})
+                            }
+                        ),
+                        token_ids=target_no_tokens,
+                        cache=prefetch_cache,
                     )
                 )
             return refreshed_inputs
