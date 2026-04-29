@@ -148,6 +148,13 @@ def _should_log_official_forecast_telemetry(*, status: str | None, fetch_elapsed
     return status == "failed" or fetch_elapsed_ms >= _OFFICIAL_TELEMETRY_SLOW_FETCH_MS
 
 
+def _official_forecast_timeout(official_forecast) -> bool:
+    if official_forecast is None or official_forecast.status != "failed":
+        return False
+    reason = str(official_forecast.metadata.get("reason") or "").casefold()
+    return "timed out" in reason or "timeout" in reason
+
+
 class TemperatureForecastPipelineService:
     def __init__(
         self,
@@ -528,6 +535,13 @@ class TemperatureForecastPipelineService:
                     request.target_date.isoformat(),
                     *warning_extra_args,
                 )
+        if _official_forecast_timeout(official_forecast):
+            return self._build_official_forecast_timeout_result(
+                request=request,
+                built_at=fetched_at,
+                official_observation=official_observation,
+                official_forecast=official_forecast,
+            )
         if official_observation_only:
             return self._apply_official_observation_trading_guard(
                 request=request,
@@ -698,6 +712,97 @@ class TemperatureForecastPipelineService:
             distribution=distribution,
             included_provider_ids=["official_only"],
             provider_weights={"official_only": Decimal("1")},
+            disagreement_score_c=Decimal("0"),
+        )
+
+    def _build_official_forecast_timeout_result(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        official_observation,
+        official_forecast,
+    ) -> EnsembleBuildResult:
+        primary_providers = self._registry.primary_providers()
+        reason = (
+            None
+            if official_forecast is None
+            else official_forecast.metadata.get("reason")
+        )
+        blocked_provider = ProviderForecast(
+            provider_forecast_id=(
+                f"official_blocked:{request.city_key}:{request.target_date.isoformat()}:"
+                f"{built_at.isoformat()}"
+            ),
+            provider_id="official_only",
+            provider_kind=(
+                primary_providers[0].provider_kind if primary_providers else ProviderKind.PRIMARY
+            ),
+            provider_name="OfficialOnlyBlocked",
+            status=ProviderStatus.FAILED,
+            lifecycle_state=ForecastLifecycleState.INVALID,
+            provider_timestamp=None,
+            fetched_at=built_at,
+            high_c=None,
+            metadata={
+                "family": "official_only",
+                "counts_toward_quorum": False,
+                "blocked_by_official_forecast_failure": True,
+                "official_forecast_status": (
+                    None if official_forecast is None else official_forecast.status
+                ),
+                "official_forecast_reason": reason,
+                "contract_alignment_mode": request.contract_alignment_mode,
+                "alignment_metadata": request.alignment_metadata,
+                "resolution_contract_present": request.resolution_source is not None,
+                "resolution_source_name": (
+                    None
+                    if request.resolution_source is None
+                    else request.resolution_source.source_name
+                ),
+                "resolution_source_url": (
+                    None if request.resolution_source is None else request.resolution_source.url
+                ),
+            },
+        )
+        distribution = TemperatureDistribution(
+            distribution_id=(
+                f"official_blocked:{request.city_key}:{request.target_date.isoformat()}:"
+                f"{built_at.isoformat()}"
+            ),
+            city_key=request.city_key,
+            target_date=request.target_date,
+            probabilities_by_temp_c={0: Decimal("1")},
+            support_min_c=0,
+            support_max_c=0,
+            generated_at=built_at,
+        )
+        forecast_snapshot = ForecastSnapshot(
+            forecast_snapshot_id=(
+                f"forecast:{request.city_key}:{request.target_date.isoformat()}:"
+                f"{built_at.isoformat()}:official_blocked"
+            ),
+            city_key=request.city_key,
+            target_date=request.target_date,
+            providers=[blocked_provider],
+            official_observation=official_observation,
+            official_forecast=official_forecast,
+            built_at=built_at,
+            freshness_ok=False,
+            official_observation_trading_ok=False,
+            official_observation_trading_reason="official_forecast_unavailable",
+            official_observation_trading_details=(
+                "official forecast failed"
+                if reason in {None, ""}
+                else f"official forecast failed: {reason}"
+            ),
+            provider_disagreement_score=Decimal("0"),
+            lifecycle_state=ForecastLifecycleState.INVALID,
+        )
+        return EnsembleBuildResult(
+            forecast_snapshot=forecast_snapshot,
+            distribution=distribution,
+            excluded_provider_ids=["official_only"],
             disagreement_score_c=Decimal("0"),
         )
 

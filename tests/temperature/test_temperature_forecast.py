@@ -551,6 +551,29 @@ class _WarningOnlyOfficialForecastService:
         )
 
 
+class _FailingOfficialForecastService:
+    def __init__(self, reason: str = "The read operation timed out") -> None:
+        self._reason = reason
+
+    def fetch(
+        self,
+        *,
+        request: ForecastRequest,
+        built_at: datetime,
+        official_observation: OfficialObservationSnapshot | None = None,
+    ) -> OfficialForecastSnapshot:
+        del official_observation
+        return OfficialForecastSnapshot(
+            forecast_id="forecast-failed",
+            source_name="wunderground.com",
+            source_url=request.resolution_source.url if request.resolution_source is not None else None,
+            status="failed",
+            target_date=request.target_date,
+            fetched_at=built_at,
+            metadata={"reason": self._reason},
+        )
+
+
 class _SuccessfulObservationService:
     def fetch(self, *, request: ForecastRequest, built_at: datetime) -> OfficialObservationSnapshot:
         return OfficialObservationSnapshot(
@@ -1023,6 +1046,39 @@ def test_forecast_pipeline_passes_official_observation_to_official_forecast_serv
     assert official_forecast_service.received_observation is not None
     assert official_forecast_service.received_observation.status == "success"
     assert official_forecast_service.received_observation.observed_high_c == Decimal("18")
+
+
+def test_forecast_pipeline_blocks_market_when_official_forecast_times_out() -> None:
+    service = TemperatureForecastPipelineService(
+        registry=ForecastProviderRegistry([]),
+        observation_service=_SuccessfulObservationService(),
+        official_forecast_service=_FailingOfficialForecastService(),
+    )
+
+    result = service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        require_primary_ensemble=False,
+    )
+
+    forecast_snapshot = result.forecast_snapshot
+    blocked_provider = forecast_snapshot.providers[0]
+
+    assert forecast_snapshot.freshness_ok is False
+    assert forecast_snapshot.lifecycle_state is ForecastLifecycleState.INVALID
+    assert forecast_snapshot.official_observation_trading_ok is False
+    assert forecast_snapshot.official_observation_trading_reason == "official_forecast_unavailable"
+    assert forecast_snapshot.official_observation is not None
+    assert forecast_snapshot.official_observation.observed_high_c == Decimal("18")
+    assert forecast_snapshot.official_forecast is not None
+    assert forecast_snapshot.official_forecast.status == "failed"
+    assert blocked_provider.status is ProviderStatus.FAILED
+    assert blocked_provider.high_c is None
+    assert blocked_provider.metadata["blocked_by_official_forecast_failure"] is True
+    assert blocked_provider.metadata["official_forecast_reason"] == "The read operation timed out"
+    assert result.distribution.probabilities_by_temp_c == {0: Decimal("1")}
+    assert result.included_provider_ids == []
+    assert result.excluded_provider_ids == ["official_only"]
 
 
 def test_forecast_pipeline_official_only_uses_six_seven_bucket_rounding() -> None:

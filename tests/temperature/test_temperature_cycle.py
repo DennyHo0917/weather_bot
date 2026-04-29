@@ -1272,6 +1272,90 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
     }
 
 
+def test_temperature_entry_cycle_skips_market_when_official_forecast_times_out() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+    distribution = _same_day_buy_no_distribution(
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        generated_at=now,
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        built_at=now,
+        include_breakout_signal=True,
+    )
+    assert forecast_snapshot.official_forecast is not None
+    blocked_snapshot = forecast_snapshot.model_copy(
+        update={
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={
+                    "status": "failed",
+                    "predicted_high_c": None,
+                    "predicted_high_ref": None,
+                    "metadata": {"reason": "The read operation timed out"},
+                }
+            ),
+            "freshness_ok": True,
+        }
+    )
+    prior_anchor = TemperatureSameDayNoAnchorState(
+        market_event_id=event.market_event_id,
+        city_key=event.city_key,
+        timezone=event.timezone,
+        target_date=event.target_date,
+        reference_unit="C",
+        protected_predicted_buckets=(35,),
+        anchored_at=now,
+        source_name="wunderground.com",
+        source_url="https://www.wunderground.com/history/daily/gb/london/EGLC",
+        forecast_id="official-forecast-before-timeout",
+        last_seen_predicted_bucket=35,
+        last_seen_at=now,
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=blocked_snapshot,
+        same_day_no_anchor_state=prior_anchor,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=10,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert result.alpha_result is None
+    assert result.fair_values == []
+    assert result.scored_opportunities == []
+    assert result.candidate_envelopes == []
+    assert result.risk_batch.approved == []
+    assert result.risk_batch.rejected == []
+    assert result.execution_intents == []
+    assert result.planned_candidates == []
+    assert result.expired_candidates == []
+    assert result.same_day_no_anchor_state == prior_anchor
+
+
 def test_temperature_entry_cycle_shifts_same_day_hot_bias_band_up_by_one_bucket() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)

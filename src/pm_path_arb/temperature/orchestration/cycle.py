@@ -426,6 +426,19 @@ def _official_predicted_high_bucket(
     )
 
 
+def _official_forecast_timeout_blocks_market(forecast_snapshot: ForecastSnapshot) -> bool:
+    official_forecast = forecast_snapshot.official_forecast
+    if official_forecast is not None and official_forecast.status == "failed":
+        reason = str(official_forecast.metadata.get("reason") or "").casefold()
+        if "timed out" in reason or "timeout" in reason:
+            return True
+        return False
+    return any(
+        provider.metadata.get("blocked_by_official_forecast_failure") is True
+        for provider in forecast_snapshot.providers
+    )
+
+
 def _effective_same_day_no_anchor_bucket(
     *,
     event: TemperatureMarketEvent,
@@ -1034,6 +1047,12 @@ class TemperatureEntryCycleService:
         breakout_only: bool = False,
         breakout_signal_types: tuple[str, ...] | None = None,
     ) -> TemperatureEntryCycleResult:
+        if _official_forecast_timeout_blocks_market(forecast_snapshot):
+            return TemperatureEntryCycleResult(
+                risk_batch=RiskEvaluationBatch(),
+                same_day_no_anchor_state=same_day_no_anchor_state,
+            )
+
         included_provider_ids = [
             provider.provider_id
             for provider in forecast_snapshot.providers
