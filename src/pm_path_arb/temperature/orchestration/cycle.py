@@ -62,6 +62,7 @@ _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 2
 _DIRECTIONAL_PROTECTED_BAND_EXTRA_C = 1
 _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
+_SAME_DAY_WARMING_SHIFT_CUTOFF_LOCAL_TIME = time(hour=15, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
 _DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME = time(hour=3)
@@ -263,11 +264,209 @@ def _protected_band_bounds(
     )
 
 
+def _metadata_decimal(
+    metadata: Mapping[str, object],
+    key: str,
+) -> Decimal | None:
+    value = metadata.get(key)
+    if value is None:
+        return None
+    try:
+        return Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return None
+
+
+def _temperature_bucket_for_unit(
+    value: Decimal,
+    *,
+    source_unit: str,
+    target_unit: str,
+) -> int:
+    source = source_unit.upper()
+    target = target_unit.upper()
+    if source == target:
+        converted = value
+    elif source == "C" and target == "F":
+        converted = _to_fahrenheit(value)
+    elif source == "F" and target == "C":
+        converted = _to_celsius(value)
+    else:
+        raise ValueError(f"unsupported temperature unit conversion: {source_unit} -> {target_unit}")
+    return round_temperature_bucket_for_unit(converted, unit=target)
+
+
+def _official_hourly_high_bucket(
+    forecast_snapshot: ForecastSnapshot,
+    *,
+    unit: str,
+) -> int | None:
+    official_forecast = forecast_snapshot.official_forecast
+    if official_forecast is None or official_forecast.status != "success":
+        return None
+    requested_unit = unit.upper()
+    if requested_unit == "F":
+        hourly_high = _metadata_decimal(official_forecast.metadata, "hourly_high_f")
+        if hourly_high is not None:
+            return round_temperature_bucket_for_unit(hourly_high, unit=requested_unit)
+        hourly_high_c = _metadata_decimal(official_forecast.metadata, "hourly_high_c")
+        if hourly_high_c is not None:
+            return _temperature_bucket_for_unit(
+                hourly_high_c,
+                source_unit="C",
+                target_unit=requested_unit,
+            )
+        return None
+
+    hourly_high = _metadata_decimal(official_forecast.metadata, "hourly_high_c")
+    if hourly_high is not None:
+        return round_temperature_bucket_for_unit(hourly_high, unit=requested_unit)
+    hourly_high_f = _metadata_decimal(official_forecast.metadata, "hourly_high_f")
+    if hourly_high_f is not None:
+        return _temperature_bucket_for_unit(
+            hourly_high_f,
+            source_unit="F",
+            target_unit=requested_unit,
+        )
+    return None
+
+
+def _latest_observed_bucket_for_unit(
+    forecast_snapshot: ForecastSnapshot,
+    *,
+    unit: str,
+) -> int | None:
+    observation = forecast_snapshot.official_observation
+    if observation is None or observation.status != "success":
+        return None
+    requested_unit = unit.upper()
+    source_unit = observation.reference_unit.upper()
+    if (
+        observation.latest_observed_temp_ref is not None
+        and source_unit == requested_unit
+    ):
+        return round_temperature_bucket_for_unit(
+            observation.latest_observed_temp_ref,
+            unit=requested_unit,
+        )
+    if observation.latest_observed_temp_c is None:
+        return None
+    if requested_unit == "F":
+        return round_temperature_bucket_for_unit(
+            _to_fahrenheit(observation.latest_observed_temp_c),
+            unit=requested_unit,
+        )
+    return round_temperature_bucket_for_unit(
+        observation.latest_observed_temp_c,
+        unit=requested_unit,
+    )
+
+
+def _trend_signal_evidence(
+    forecast_snapshot: ForecastSnapshot,
+) -> list[Mapping[str, object]]:
+    observation = forecast_snapshot.official_observation
+    if observation is None:
+        return []
+    signal = observation.metadata.get("temperature_trend_signal")
+    if not isinstance(signal, Mapping):
+        return []
+    evidence = signal.get("evidence")
+    if not isinstance(evidence, list):
+        return []
+    return [item for item in evidence if isinstance(item, Mapping)]
+
+
+def _trend_signal_direction(forecast_snapshot: ForecastSnapshot) -> str | None:
+    observation = forecast_snapshot.official_observation
+    if observation is None:
+        return None
+    signal = observation.metadata.get("temperature_trend_signal")
+    if not isinstance(signal, Mapping):
+        return None
+    direction = signal.get("direction")
+    if not isinstance(direction, str):
+        return None
+    return direction.casefold()
+
+
+def _same_day_warming_shift_expected(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    unit: str,
+) -> bool:
+    local_built_at = forecast_snapshot.built_at.astimezone(ZoneInfo(event.timezone))
+    if local_built_at.date() != event.target_date:
+        return False
+
+    observation = forecast_snapshot.official_observation
+    if (
+        observation is None
+        or observation.status != "success"
+        or observation.observation_finalized
+    ):
+        return False
+
+    predicted_bucket = _official_predicted_high_bucket(
+        forecast_snapshot,
+        unit=unit,
+    )
+    if predicted_bucket is None:
+        return False
+
+    trend_direction = _trend_signal_direction(forecast_snapshot)
+    if trend_direction == "warming":
+        return True
+
+    evidence = _trend_signal_evidence(forecast_snapshot)
+    recent_warming = any(
+        item.get("name") == "latest_observation_change"
+        and item.get("direction") == "warming"
+        for item in evidence
+    )
+    latest_at_high = any(
+        item.get("name") == "latest_observation_at_observed_high"
+        and item.get("direction") == "warming"
+        for item in evidence
+    )
+    not_suppressive_cloud = any(
+        item.get("name") == "latest_cloud_signal"
+        and item.get("direction") == "warming"
+        and item.get("interpretation") == "not_suppressive"
+        for item in evidence
+    )
+    if not (recent_warming or latest_at_high or not_suppressive_cloud):
+        return False
+
+    hourly_high_bucket = _official_hourly_high_bucket(
+        forecast_snapshot,
+        unit=unit,
+    )
+    if hourly_high_bucket is not None and hourly_high_bucket > predicted_bucket:
+        return True
+
+    latest_observed_bucket = _latest_observed_bucket_for_unit(
+        forecast_snapshot,
+        unit=unit,
+    )
+    local_before_cutoff = (local_built_at.hour, local_built_at.minute) < (
+        _SAME_DAY_WARMING_SHIFT_CUTOFF_LOCAL_TIME.hour,
+        _SAME_DAY_WARMING_SHIFT_CUTOFF_LOCAL_TIME.minute,
+    )
+    return (
+        local_before_cutoff
+        and latest_observed_bucket is not None
+        and latest_observed_bucket >= predicted_bucket - 1
+    )
+
+
 def _same_day_no_directional_band_extra(
     *,
     event: TemperatureMarketEvent,
     unit: str,
     risk: TemperatureRiskConfig,
+    forecast_snapshot: ForecastSnapshot | None = None,
 ) -> tuple[int, int]:
     extra_extension = abs(
         _convert_predicted_bucket(
@@ -292,14 +491,21 @@ def _same_day_no_directional_band_extra(
         is True
         else 0
     )
-    if (
+    hot_bias = (
         resolve_city_policy_value(
             hot_bias_lookup,
             city_key=event.city_key,
             display_name=event.display_name,
         )
         is True
-    ):
+    )
+    if not hot_bias and forecast_snapshot is not None:
+        hot_bias = _same_day_warming_shift_expected(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            unit=unit,
+        )
+    if hot_bias:
         lower_extra_extension -= extra_extension
         upper_extra_extension = extra_extension
     else:
@@ -776,6 +982,7 @@ def _build_predicted_no_band_candidates(
             event=event,
             unit=band_unit,
             risk=risk,
+            forecast_snapshot=forecast_snapshot,
         )
         bucket_protected_buckets = _unique_predicted_buckets(
             *(
