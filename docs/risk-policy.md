@@ -32,6 +32,10 @@ Additional `buy_no` rules:
 - `buy_no` is currently exempt from that station-alignment rejection path.
 - Same-day breakout and pullback `buy_no` require a successful official observation snapshot.
 - Ordinary same-day `buy_no` does not require that official observation snapshot.
+- When ordinary same-day `buy_no` generation does have a successful official
+  observation, it skips current/near-observed buckets after the local nowcast
+  guard time if the official forecast high remains materially above the
+  observed high.
 - Once the first same-day official observation point appears, the runtime pauses the market if that feed goes more than `POLYMARKET_TEMPERATURE_SAME_DAY_OBSERVATION_MAX_AGE_MINUTES` without an update.
 - Once the local same-day observation guard time passes, the runtime pauses the whole market if the official observation feed is unavailable or still too sparse.
 

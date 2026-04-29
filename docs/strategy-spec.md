@@ -23,6 +23,9 @@ Price each temperature bucket from the internal forecast distribution and trade 
 
 - Ordinary same-day `buy_no`
   - driven by forecast band exclusion against the event bucket set.
+  - when a same-day official observation is available after the local nowcast
+    guard time, near-observed buckets are excluded if the official forecast high
+    is still far above the observed high.
 - Breakout `buy_no`
   - triggered from official observation invalidation of lower buckets.
 - Pullback `buy_no`

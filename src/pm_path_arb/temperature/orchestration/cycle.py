@@ -57,6 +57,9 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 2
 _DIRECTIONAL_PROTECTED_BAND_EXTRA_C = 1
+_SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
+_SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
+_SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
 _DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME = time(hour=3)
 _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY = {
     "seoul": time(hour=4),
@@ -321,6 +324,58 @@ def _same_day_buy_no_forecast_window_open(
         start_local_time.hour,
         start_local_time.minute,
     )
+
+
+def _reference_unit_delta_from_fahrenheit(value_f: Decimal, *, unit: str) -> Decimal:
+    if unit.upper() == "F":
+        return value_f
+    return value_f * Decimal("5") / Decimal("9")
+
+
+def _same_day_forecast_bust_risk_blocks_bucket(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    bucket: TemperatureBucketMarket,
+    unit: str,
+) -> bool:
+    local_built_at = forecast_snapshot.built_at.astimezone(ZoneInfo(event.timezone))
+    if local_built_at.date() != event.target_date or (
+        local_built_at.hour,
+        local_built_at.minute,
+    ) < (
+        _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME.hour,
+        _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME.minute,
+    ):
+        return False
+
+    observation = forecast_snapshot.official_observation
+    official_forecast = forecast_snapshot.official_forecast
+    if (
+        observation is None
+        or observation.status != "success"
+        or observation.observed_high_c is None
+        or official_forecast is None
+        or official_forecast.status != "success"
+        or official_forecast.predicted_high_c is None
+    ):
+        return False
+
+    if official_forecast.predicted_high_c - observation.observed_high_c < _SAME_DAY_FORECAST_BUST_GAP_C:
+        return False
+
+    observed_bucket = observed_high_bucket_for_unit(observation, unit=unit)
+    bucket_lower, _bucket_upper = bucket.integer_bounds(unit=unit)
+    if observed_bucket is None or bucket_lower is None:
+        return False
+    if bucket.strictly_below_integer_value(observed_bucket, unit=unit):
+        return False
+
+    near_observed_delta = _reference_unit_delta_from_fahrenheit(
+        _SAME_DAY_NEAR_OBSERVED_BUCKET_F,
+        unit=unit,
+    )
+    return Decimal(bucket_lower) - Decimal(observed_bucket) <= near_observed_delta
 
 
 def _predicted_high_bucket(
@@ -691,6 +746,13 @@ def _build_predicted_no_band_candidates(
 
     for bucket_index, bucket in enumerate(event.buckets):
         band_unit = bucket.reference_unit.upper()
+        if _same_day_forecast_bust_risk_blocks_bucket(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            bucket=bucket,
+            unit=band_unit,
+        ):
+            continue
         lower_extra_extension, upper_extra_extension = _same_day_no_directional_band_extra(
             event=event,
             unit=band_unit,

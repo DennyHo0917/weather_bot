@@ -2325,6 +2325,167 @@ def test_temperature_entry_cycle_same_day_buy_no_uses_raw_fahrenheit_points_for_
     } & same_day_no_tokens
 
 
+def test_temperature_entry_cycle_same_day_buy_no_blocks_near_observed_bucket_when_forecast_bust_risk() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 28, 18, 3, tzinfo=UTC)
+    target_date = date(2026, 4, 28)
+
+    def f_bucket(lower_f: str, upper_f: str) -> TemperatureBucketMarket:
+        lower = Decimal(lower_f)
+        upper = Decimal(upper_f)
+        lower_c = (lower - Decimal("32")) * Decimal("5") / Decimal("9")
+        upper_c = (upper - Decimal("32")) * Decimal("5") / Decimal("9")
+        return TemperatureBucketMarket(
+            bucket_market_id=f"bucket-{lower_f}-{upper_f}",
+            token_id=f"yes-token-{lower_f}-{upper_f}",
+            yes_token_id=f"yes-token-{lower_f}-{upper_f}",
+            no_token_id=f"no-token-{lower_f}-{upper_f}",
+            condition_id=f"condition-{lower_f}-{upper_f}",
+            raw_label=f"{lower_f}-{upper_f}F",
+            bucket_label=f"{lower_f}-{upper_f}F",
+            bucket_shape=TemperatureBucketShape.BOUNDED,
+            reference_unit="F",
+            lower_bound_ref=lower,
+            upper_bound_ref=upper,
+            lower_bound_c=lower_c,
+            upper_bound_c=upper_c,
+            best_bid=Decimal("0.02"),
+            best_ask=Decimal("0.03"),
+            no_best_bid=Decimal("0.95"),
+            no_best_ask=Decimal("0.96"),
+            tick_size=Decimal("0.01"),
+            min_order_size=Decimal("1"),
+        )
+
+    event = TemperatureMarketEvent(
+        market_event_id="event-dallas-same-day-no-bust-risk",
+        city_key="dallas",
+        display_name="Dallas",
+        timezone="America/Chicago",
+        target_date=target_date,
+        event_id="evt-dallas-same-day-no-bust-risk",
+        event_slug="evt-dallas-same-day-no-bust-risk",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KDAL",
+            station_name="Dallas Love Field",
+            url="https://www.wunderground.com/history/daily/us/tx/dallas/KDAL",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            f_bucket("82", "83"),
+            f_bucket("84", "85"),
+            f_bucket("86", "87"),
+            f_bucket("88", "89"),
+            f_bucket("90", "91"),
+        ],
+    )
+    distribution = TemperatureDistribution(
+        distribution_id="dist-dallas-same-day-no-bust-risk",
+        city_key="dallas",
+        target_date=target_date,
+        probabilities_by_temp_c={31: Decimal("1")},
+        support_min_c=31,
+        support_max_c=31,
+        generated_at=now,
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-dallas-same-day-no-bust-risk",
+        city_key="dallas",
+        target_date=target_date,
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-dallas-same-day-no-bust-risk",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("31.111"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_observation=OfficialObservationSnapshot(
+            observation_id="obs-dallas-same-day-no-bust-risk",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/us/tx/dallas/KDAL",
+            status="success",
+            target_date=target_date,
+            fetched_at=now,
+            reference_unit="F",
+            observed_high_c=Decimal("27.222"),
+            observed_high_ref=Decimal("81"),
+            observed_high_bucket_c=27,
+            latest_observed_temp_c=Decimal("27.222"),
+            latest_observed_temp_ref=Decimal("81"),
+            latest_observed_bucket_c=27,
+            latest_observed_at=datetime(2026, 4, 28, 17, 53, tzinfo=UTC),
+            hourly_points=[
+                HourlyTemperaturePoint(
+                    ts_utc=datetime(2026, 4, 28, 16, 53, tzinfo=UTC),
+                    temp_c=Decimal("26.667"),
+                    temp_ref=Decimal("80"),
+                    reference_unit="F",
+                ),
+                HourlyTemperaturePoint(
+                    ts_utc=datetime(2026, 4, 28, 17, 53, tzinfo=UTC),
+                    temp_c=Decimal("27.222"),
+                    temp_ref=Decimal("81"),
+                    reference_unit="F",
+                ),
+            ],
+        ),
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-dallas-same-day-no-bust-risk",
+            source_name="wunderground.com",
+            source_url="https://www.wunderground.com/history/daily/us/tx/dallas/KDAL",
+            target_date=target_date,
+            fetched_at=now,
+            predicted_high_c=Decimal("31.111"),
+            predicted_high_ref=Decimal("88"),
+            reference_unit="F",
+            metadata={
+                "derivation_mode": "daily_high",
+                "hourly_high_f": "87",
+                "hourly_high_c": "30.556",
+            },
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=distribution,
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            buy_no_max_entry_price=Decimal("0.96"),
+        ),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+
+    assert "no-token-82-83" not in same_day_no_tokens
+
+
 def test_temperature_entry_cycle_breakout_only_skips_same_day_band_buy_no_candidates() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 1, 30, tzinfo=UTC)
