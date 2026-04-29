@@ -13,7 +13,12 @@ from pm_path_arb.temperature.forecast import TemperatureEnsembleService
 from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
 from pm_path_arb.temperature.models.forecasts import ProviderForecast
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket
-from pm_path_arb.temperature.pricing import BucketPricingContext, TemperatureFairValueService, bucket_probability
+from pm_path_arb.temperature.pricing import (
+    BucketPricingContext,
+    TemperatureFairValueService,
+    bucket_probability,
+    estimate_fee_cost,
+)
 from pm_path_arb.temperature.types import ProviderKind, ProviderStatus, TemperatureBucketShape
 
 
@@ -124,6 +129,17 @@ def test_temperature_ensemble_service_requires_quorum_after_stale_exclusion() ->
             config=config,
             built_at=datetime.now(UTC),
         )
+
+
+def test_estimate_fee_cost_uses_polymarket_weather_formula() -> None:
+    assert estimate_fee_cost(
+        Decimal("0.50"),
+        fee_rate_bps=Decimal("500"),
+    ) == Decimal("0.012500")
+    assert estimate_fee_cost(
+        Decimal("0.80"),
+        fee_rate_bps=Decimal("500"),
+    ) == Decimal("0.008000")
 
 
 def test_bucket_probability_maps_across_supported_bucket_shapes() -> None:

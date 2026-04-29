@@ -15,7 +15,8 @@ def _spread_component(best_bid: Decimal | None, best_ask: Decimal | None, tick_s
 def estimate_fee_cost(price: Decimal, *, fee_rate_bps: Decimal = Decimal("0")) -> Decimal:
     if fee_rate_bps <= 0:
         return Decimal("0")
-    return price * fee_rate_bps / Decimal("10000")
+    fee_rate = fee_rate_bps / Decimal("10000")
+    return fee_rate * price * (Decimal("1") - price)
 
 
 def entry_fill_penalty(
