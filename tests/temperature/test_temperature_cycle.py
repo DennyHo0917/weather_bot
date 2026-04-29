@@ -1272,6 +1272,114 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
     }
 
 
+def test_temperature_entry_cycle_same_day_buy_no_subtracts_taker_fee() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=_same_day_buy_no_forecast_snapshot(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            built_at=now,
+        ),
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        fee_rate_bps=Decimal("500"),
+    )
+
+    envelope = next(
+        envelope
+        for envelope in result.candidate_envelopes
+        if envelope.candidate.token_id == "no-token-32"
+        and envelope.candidate.decision_reason == "same_day_prediction_outside_range_no"
+    )
+    assert envelope.fair_value.explanation.fee_cost == Decimal("0.004500")
+    assert envelope.candidate.edge == Decimal("0.095500")
+    assert envelope.candidate.ev_net == Decimal("0.085500")
+    assert envelope.fair_value.ev_net_entry == Decimal("0.085500")
+
+
+def test_temperature_entry_cycle_breakout_buy_no_subtracts_taker_fee() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=_same_day_buy_no_forecast_snapshot(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            built_at=now,
+            include_breakout_signal=True,
+        ),
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            breakout_order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        fee_rate_bps=Decimal("500"),
+        breakout_only=True,
+        breakout_signal_types=("new_high",),
+    )
+
+    envelope = next(
+        envelope
+        for envelope in result.candidate_envelopes
+        if envelope.candidate.token_id == "no-token-30"
+        and envelope.candidate.decision_reason
+        == "official_new_high_invalidated_lower_exact_bucket"
+    )
+    assert envelope.fair_value.explanation.fee_cost == Decimal("0.004095")
+    assert envelope.candidate.edge == Decimal("0.085905")
+    assert envelope.candidate.ev_net == Decimal("0.075905")
+    assert envelope.fair_value.ev_net_entry == Decimal("0.075905")
+
+
 def test_temperature_entry_cycle_skips_market_when_official_forecast_times_out() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)

@@ -38,7 +38,11 @@ from pm_path_arb.temperature.models.decisions import ExecutionIntent, TradeCandi
 from pm_path_arb.temperature.models.forecasts import ForecastSnapshot, TemperatureDistribution
 from pm_path_arb.temperature.models.markets import TemperatureBucketMarket, TemperatureMarketEvent
 from pm_path_arb.temperature.models.pricing import BucketFairValue
-from pm_path_arb.temperature.pricing import BucketPricingContext, TemperatureFairValueService
+from pm_path_arb.temperature.pricing import (
+    BucketPricingContext,
+    TemperatureFairValueService,
+    estimate_fee_cost,
+)
 from pm_path_arb.temperature.risk import (
     CandidateEnvelope,
     RiskEvaluationBatch,
@@ -685,6 +689,7 @@ def _build_breakout_no_candidates(
             no_fair_value.explanation.entry_price_assumption
             or no_fair_value.entry_price_target
         )
+        fee_cost = no_fair_value.explanation.fee_cost
         candidate = TradeCandidate(
             candidate_id=f"{event.market_event_id}:{no_bucket.token_id}:buy_no",
             city_key=event.city_key,
@@ -693,7 +698,7 @@ def _build_breakout_no_candidates(
             side="buy_no",
             fair_value=Decimal("1"),
             market_price=entry_price,
-            edge=Decimal("1") - entry_price,
+            edge=Decimal("1") - entry_price - fee_cost,
             ev_net=no_fair_value.ev_net_entry,
             forecast_snapshot_id=forecast_snapshot_id,
             state=CandidateState.PRICED,
@@ -746,6 +751,7 @@ def _build_predicted_no_band_candidates(
     formula_version: str,
     execution: TemperatureExecutionConfig,
     risk: TemperatureRiskConfig,
+    fee_rate_bps: Decimal = Decimal("0"),
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
         return [], [], []
@@ -805,7 +811,8 @@ def _build_predicted_no_band_candidates(
         ):
             continue
 
-        profit_room = _BUY_NO_EXIT_PRICE - no_bucket.best_ask
+        fee_cost = estimate_fee_cost(no_bucket.best_ask, fee_rate_bps=fee_rate_bps)
+        profit_room = _BUY_NO_EXIT_PRICE - no_bucket.best_ask - fee_cost
         if profit_room <= 0:
             continue
 
@@ -823,7 +830,7 @@ def _build_predicted_no_band_candidates(
             ev_net_exit=Decimal("1"),
             explanation={
                 "provider_ids": [],
-                "fee_cost": Decimal("0"),
+                "fee_cost": fee_cost,
                 "fill_penalty": Decimal("0"),
                 "stale_penalty": Decimal("0"),
                 "formula_version": formula_version,
@@ -841,7 +848,7 @@ def _build_predicted_no_band_candidates(
             side="buy_no",
             fair_value=Decimal("1"),
             market_price=no_bucket.best_ask,
-            edge=Decimal("1") - no_bucket.best_ask,
+            edge=Decimal("1") - no_bucket.best_ask - fee_cost,
             ev_net=profit_room,
             forecast_snapshot_id=forecast_snapshot_id,
             state=CandidateState.PRICED,
@@ -892,6 +899,7 @@ def _build_same_day_no_band_candidates(
     now: datetime,
     same_day_buy_no_start_local_time: time,
     same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None = None,
+    fee_rate_bps: Decimal = Decimal("0"),
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
         return [], [], []
@@ -922,6 +930,7 @@ def _build_same_day_no_band_candidates(
         formula_version="buy_no_same_day_band_v1",
         execution=execution,
         risk=risk,
+        fee_rate_bps=fee_rate_bps,
     )
 
 
@@ -931,6 +940,7 @@ def _build_invalidated_no_fair_values(
     forecast_snapshot: ForecastSnapshot,
     execution: TemperatureExecutionConfig,
     forecast_snapshot_id: str,
+    fee_rate_bps: Decimal = Decimal("0"),
 ) -> list[BucketFairValue]:
     observation = forecast_snapshot.official_observation
     if observation is None or observation.status != "success":
@@ -948,7 +958,8 @@ def _build_invalidated_no_fair_values(
             continue
         if breakout_entry_price > execution.breakout_buy_no_max_entry_price:
             continue
-        profit_room = _BUY_NO_EXIT_PRICE - breakout_entry_price
+        fee_cost = estimate_fee_cost(breakout_entry_price, fee_rate_bps=fee_rate_bps)
+        profit_room = _BUY_NO_EXIT_PRICE - breakout_entry_price - fee_cost
         if profit_room <= 0:
             continue
         target_exit = _BUY_NO_EXIT_PRICE - (
@@ -966,7 +977,7 @@ def _build_invalidated_no_fair_values(
                 ev_net_exit=Decimal("1"),
                 explanation={
                     "provider_ids": [],
-                    "fee_cost": Decimal("0"),
+                    "fee_cost": fee_cost,
                     "fill_penalty": Decimal("0"),
                     "stale_penalty": Decimal("0"),
                     "formula_version": "buy_no_breakout_v1",
@@ -1120,6 +1131,7 @@ class TemperatureEntryCycleService:
                 forecast_snapshot=forecast_snapshot,
                 execution=execution,
                 forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                fee_rate_bps=fee_rate_bps,
             )
             if include_lower_breakout
             else []
@@ -1139,6 +1151,7 @@ class TemperatureEntryCycleService:
                 now=now,
                 same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
                 same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
+                fee_rate_bps=fee_rate_bps,
             )
             if allow_buy_no and not breakout_only
             else ([], [], [])
