@@ -13,6 +13,7 @@ from pm_path_arb.temperature.forecast.observations import (
     _official_observed_bucket_stop_loss_start_local_time,
     _official_pullback_breakout_start_local_time,
     _official_pullback_effective_local_time,
+    _metar_cloud_summary,
     _round_temperature_bucket,
     _uses_delayed_wunderground_pullback_trigger,
     _wunderground_same_day_observation_mode,
@@ -685,6 +686,20 @@ def test_official_observation_service_records_supplementary_aviationweather_time
     assert supplement["status"] == "timeout"
     assert supplement["timeout_seconds"] == 1.0
     assert supplement["reason"] == "slow aviationweather"
+
+
+def test_metar_cloud_summary_preserves_convective_cloud_modifiers() -> None:
+    cloud_cover_text, cloud_base_ft, cloud_layers = _metar_cloud_summary(
+        "METAR KDAL 281853Z 17012KT 6SM SCT030TCU BKN050CB OVC220 28/20 A2991"
+    )
+
+    assert cloud_cover_text == "SCT030TCU BKN050CB OVC220"
+    assert cloud_base_ft == 3000
+    assert cloud_layers == [
+        {"token": "SCT030TCU", "cover": "SCT", "base_ft": 3000, "modifier": "TCU"},
+        {"token": "BKN050CB", "cover": "BKN", "base_ft": 5000, "modifier": "CB"},
+        {"token": "OVC220", "cover": "OVC", "base_ft": 22000},
+    ]
 
 
 def test_official_observation_service_ignores_wunderground_pullbacks_before_local_1500() -> None:

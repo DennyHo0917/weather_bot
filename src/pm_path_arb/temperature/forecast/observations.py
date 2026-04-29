@@ -84,7 +84,9 @@ _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY = {
 _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY = {
     city_key: "historical_json" for city_key in _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY
 }
-_METAR_CLOUD_TOKEN_PATTERN = re.compile(r"\b(?:FEW|SCT|BKN|OVC|VV)\d{3}\b|\b(?:CLR|SKC|NSC|NCD|CAVOK)\b")
+_METAR_CLOUD_TOKEN_PATTERN = re.compile(
+    r"\b(?:FEW|SCT|BKN|OVC|VV)\d{3}(?:CB|TCU)?\b|\b(?:CLR|SKC|NSC|NCD|CAVOK)\b"
+)
 
 
 def _celsius_to_fahrenheit(value_c: Decimal) -> Decimal:
@@ -1045,12 +1047,18 @@ def _metar_cloud_summary(raw_report: str | None) -> tuple[str | None, int | None
     cloud_layers: list[dict[str, object]] = []
     cloud_bases: list[int] = []
     for token in _METAR_CLOUD_TOKEN_PATTERN.findall(raw_report):
-        cover = token[:3] if len(token) >= 6 and token[3:6].isdigit() else token
+        has_base = len(token) >= 6 and token[3:6].isdigit()
+        cover = token[:3] if has_base else token
         base_ft = None
-        if len(token) >= 6 and token[3:6].isdigit():
+        modifier = None
+        if has_base:
             base_ft = int(token[3:6]) * 100
             cloud_bases.append(base_ft)
-        cloud_layers.append({"token": token, "cover": cover, "base_ft": base_ft})
+            modifier = token[6:] or None
+        layer = {"token": token, "cover": cover, "base_ft": base_ft}
+        if modifier is not None:
+            layer["modifier"] = modifier
+        cloud_layers.append(layer)
     if not cloud_layers:
         return None, None, []
     return " ".join(layer["token"] for layer in cloud_layers), min(cloud_bases, default=None), cloud_layers
