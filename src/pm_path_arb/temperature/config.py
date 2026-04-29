@@ -58,6 +58,7 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
     max_staleness_minutes: int = 180
     max_disagreement_c: Decimal = Decimal("2.5")
     supplementary_observation_sources: list[str] = Field(default_factory=list)
+    supplementary_observation_timeout_seconds: float = 3.0
     same_day_observation_guard_local_time: time = time(hour=11)
     same_day_observation_max_age_minutes: int = 90
     same_day_observation_min_points_after_guard: int = 2
@@ -89,6 +90,10 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
             raise ConfigurationError(
                 "unsupported supplementary observation sources: "
                 f"{unsupported_supplementary_sources}"
+            )
+        if self.supplementary_observation_timeout_seconds <= 0:
+            raise ConfigurationError(
+                "supplementary_observation_timeout_seconds must be positive"
             )
         if self.same_day_observation_max_age_minutes < 1:
             raise ConfigurationError(
@@ -262,6 +267,9 @@ def load_temperature_strategy_config(
             max_disagreement_c=settings.polymarket_temperature_forecast_max_disagreement_c,
             supplementary_observation_sources=(
                 settings.polymarket_temperature_supplementary_observation_source_ids
+            ),
+            supplementary_observation_timeout_seconds=(
+                settings.polymarket_temperature_supplementary_observation_timeout_seconds
             ),
             same_day_observation_guard_local_time=(
                 settings.polymarket_temperature_same_day_observation_guard_local_time_value

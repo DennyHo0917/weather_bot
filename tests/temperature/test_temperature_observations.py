@@ -548,6 +548,12 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "aviationweather.gov"
         assert request.url.params["stationString"] == "KDAL"
+        assert request.extensions["timeout"] == {
+            "connect": 2.5,
+            "read": 2.5,
+            "write": 2.5,
+            "pool": 2.5,
+        }
         return httpx.Response(
             200,
             text=(
@@ -564,6 +570,7 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
         wunderground_provider=provider,
         http_client=httpx.Client(transport=httpx.MockTransport(handler)),
         supplementary_observation_sources=("aviationweather",),
+        supplementary_observation_timeout_seconds=2.5,
     )
 
     snapshot = service.fetch(
@@ -593,6 +600,7 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
     assert supplement["source_name"] == "aviationweather.gov"
     assert supplement["station_id"] == "KDAL"
     assert supplement["status"] == "success"
+    assert supplement["timeout_seconds"] == 2.5
     assert supplement["latest_raw_report"] == (
         "METAR KDAL 281853Z 17012KT 6SM HZ BKN020 BKN055 OVC220 28/20 A2991"
     )
@@ -607,6 +615,63 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
         {"token": "BKN055", "cover": "BKN", "base_ft": 5500},
         {"token": "OVC220", "cover": "OVC", "base_ft": 22000},
     ]
+
+
+def test_official_observation_service_records_supplementary_aviationweather_timeout() -> None:
+    daily_url = "https://www.wunderground.com/history/daily/us/tx/dallas/KDAL"
+    dated_daily_url = f"{daily_url}/date/2026-04-28"
+    api_url = _station_timeseries_url(station_code="KDAL", country_code="US")
+    daily_html = '"SUN_API_KEY":"test-key"'
+    history_payload = _timeseries_payload(
+        _timeseries_observation("2026-04-28T12:53:00-05:00", temp=81, obs_id="KDAL"),
+        _timeseries_observation("2026-04-28T13:53:00-05:00", temp=82, obs_id="KDAL"),
+    )
+    provider = WundergroundTemperatureProvider(
+        http_client=_MappedHttpClient(
+            {
+                dated_daily_url: daily_html,
+                daily_url: daily_html,
+                api_url: history_payload,
+            }
+        )
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow aviationweather", request=request)
+
+    service = TemperatureOfficialObservationService(
+        wunderground_provider=provider,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        supplementary_observation_sources=("aviationweather",),
+        supplementary_observation_timeout_seconds=1.0,
+    )
+
+    snapshot = service.fetch(
+        request=ForecastRequest(
+            city_key="dallas",
+            display_name="Dallas",
+            timezone="America/Chicago",
+            target_date=date(2026, 4, 28),
+            latitude=32.8471,
+            longitude=-96.8518,
+            resolution_source=ResolutionSource(
+                source_name="wunderground.com",
+                timezone="America/Chicago",
+                metric=TemperatureMetric.DAILY_HIGH,
+                station_id="KDAL",
+                url=daily_url,
+            ),
+        ),
+        built_at=datetime(2026, 4, 28, 19, 3, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.observed_high_bucket_c == 28
+    supplement = snapshot.metadata["supplementary_observations"][0]
+    assert supplement["status"] == "timeout"
+    assert supplement["timeout_seconds"] == 1.0
+    assert supplement["reason"] == "slow aviationweather"
 
 
 def test_official_observation_service_ignores_wunderground_pullbacks_before_local_1500() -> None:

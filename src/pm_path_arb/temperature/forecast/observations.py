@@ -198,6 +198,7 @@ class TemperatureOfficialObservationService:
         http_client: httpx.Client | None = None,
         cache_path: str | Path | None = None,
         supplementary_observation_sources: tuple[str, ...] = (),
+        supplementary_observation_timeout_seconds: float = 3.0,
     ) -> None:
         self._client = http_client or httpx.Client(
             timeout=20.0,
@@ -217,6 +218,7 @@ class TemperatureOfficialObservationService:
             for source in supplementary_observation_sources
             if source.strip()
         }
+        self._supplementary_observation_timeout_seconds = supplementary_observation_timeout_seconds
 
     def _load_wunderground_same_day_cache(
         self,
@@ -654,13 +656,23 @@ class TemperatureOfficialObservationService:
             "source_name": "aviationweather.gov",
             "station_id": station_id,
             "status": "success",
+            "timeout_seconds": self._supplementary_observation_timeout_seconds,
         }
         try:
             hourly_points, metadata = self._fetch_aviationweather_metars(
                 station_id=station_id,
                 start_utc=local_start.astimezone(UTC),
                 end_utc=local_end.astimezone(UTC),
+                timeout_seconds=self._supplementary_observation_timeout_seconds,
             )
+        except httpx.TimeoutException as exc:
+            source_record.update(
+                {
+                    "status": "timeout",
+                    "reason": str(exc),
+                }
+            )
+            return {"supplementary_observations": [source_record]}
         except Exception as exc:
             source_record.update(
                 {
@@ -805,17 +817,23 @@ class TemperatureOfficialObservationService:
         station_id: str,
         start_utc: datetime,
         end_utc: datetime,
+        timeout_seconds: float | None = None,
     ) -> tuple[list[object], dict[str, object]]:
-        response = self._client.get(
-            "https://aviationweather.gov/api/data/dataserver",
-            params={
+        request_kwargs = {
+            "params": {
                 "requestType": "retrieve",
                 "dataSource": "metars",
                 "format": "csv",
                 "stationString": station_id,
                 "startTime": start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "endTime": end_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            },
+            }
+        }
+        if timeout_seconds is not None:
+            request_kwargs["timeout"] = timeout_seconds
+        response = self._client.get(
+            "https://aviationweather.gov/api/data/dataserver",
+            **request_kwargs,
         )
         response.raise_for_status()
         rows = list(csv.DictReader(io.StringIO(response.text)))

@@ -36,6 +36,9 @@ This file documents the temperature runtime knobs that matter for current behavi
   - when enabled, Wunderground official observation snapshots include
     supplementary AviationWeather METAR observations with raw reports and cloud
     layers for audit/replay only.
+- `POLYMARKET_TEMPERATURE_SUPPLEMENTARY_OBSERVATION_TIMEOUT_SECONDS`
+  - timeout for supplementary observation fetches; timeout/failure is recorded
+    as audit metadata and does not fail the primary official observation.
 - `POLYMARKET_TEMPERATURE_SAME_DAY_OBSERVATION_GUARD_LOCAL_TIME`
 - `POLYMARKET_TEMPERATURE_SAME_DAY_OBSERVATION_MAX_AGE_MINUTES`
 - `POLYMARKET_TEMPERATURE_SAME_DAY_OBSERVATION_MIN_POINTS_AFTER_GUARD`
