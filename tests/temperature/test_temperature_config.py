@@ -14,8 +14,6 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_target_cities="Shanghai, London, Shanghai",
         polymarket_temperature_global_top_k_buckets=20,
         polymarket_temperature_max_days_ahead=0,
-        polymarket_temperature_local_start_time="07:00",
-        polymarket_temperature_city_entry_hour_map_json='{"Toronto":"01:00","NYC":"02:00"}',
         polymarket_temperature_forecast_providers="open_meteo,noaa_gfs,icon",
         polymarket_temperature_forecast_min_quorum=3,
         polymarket_temperature_same_day_observation_max_age_minutes=90,
@@ -51,11 +49,6 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.universe.target_cities == ["Shanghai", "London"]
     assert config.universe.global_top_k_buckets == 20
     assert config.universe.max_days_ahead == 0
-    assert config.universe.local_start_time == time(hour=7)
-    assert config.universe.city_entry_hour_map == {
-        "toronto": time(hour=1),
-        "new york": time(hour=2),
-    }
     assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]
     assert config.forecast.min_quorum == 3
     assert config.forecast.supplementary_observation_sources == ["aviationweather"]

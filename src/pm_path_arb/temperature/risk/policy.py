@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime
 from decimal import Decimal
-from collections.abc import Mapping
 from zoneinfo import ZoneInfo
 
-from pm_path_arb.common.city_policy import city_size_multiplier, resolve_city_policy_value
+from pm_path_arb.common.city_policy import city_size_multiplier
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
@@ -46,7 +45,6 @@ _PULLBACK_BREAKOUT_NO_REASON = "official_first_pullback_invalidated_higher_bucke
 _SAME_DAY_BREAKOUT_NO_REASONS = {
     _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON,
 }
-_HARD_VETO_ENTRY_GATE_LOCAL_TIME = time(hour=5)
 
 
 def _bucket_width(bucket: TemperatureBucketMarket) -> int:
@@ -216,66 +214,6 @@ def _ordinary_price_band_multiplier(
     return Decimal("0")
 
 
-def _same_day_hard_veto_enabled_for_event(
-    *,
-    event: TemperatureMarketEvent,
-    same_day_buy_no_start_local_time: time,
-    same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None,
-) -> bool:
-    effective_start_time = resolve_city_policy_value(
-        same_day_buy_no_start_local_time_by_city or {},
-        city_key=event.city_key,
-        display_name=event.display_name,
-    ) or same_day_buy_no_start_local_time
-    return effective_start_time == _HARD_VETO_ENTRY_GATE_LOCAL_TIME
-
-
-def _same_day_ordinary_buy_no_hard_veto(
-    *,
-    candidate: TradeCandidate,
-    event: TemperatureMarketEvent,
-    forecast_snapshot: ForecastSnapshot,
-    now: datetime,
-    same_day_buy_no_start_local_time: time,
-    same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None,
-) -> tuple[str, str] | None:
-    if (
-        candidate.side != "buy_no"
-        or entry_source_from_candidate(candidate) is not TemperatureEntrySource.ORDINARY
-        or not _is_same_local_day(event=event, now=now)
-        or not _same_day_hard_veto_enabled_for_event(
-            event=event,
-            same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
-            same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
-        )
-    ):
-        return None
-    observation = forecast_snapshot.official_observation
-    official_forecast = forecast_snapshot.official_forecast
-    if (
-        observation is None
-        or observation.status != "success"
-        or observation.latest_observed_temp_c is None
-        or official_forecast is None
-        or official_forecast.status != "success"
-        or official_forecast.predicted_high_c is None
-    ):
-        return None
-
-    observed_temp_c = observation.latest_observed_temp_c
-    forecast_high_c = official_forecast.predicted_high_c
-    if observed_temp_c >= forecast_high_c:
-        return (
-            "same_day_no_veto_observed_at_or_above_forecast_high",
-            (
-                f"latest observed temp {observed_temp_c}C is already at/above "
-                f"forecast high {forecast_high_c}C"
-            ),
-        )
-
-    return None
-
-
 class TemperatureCandidateSelector:
     def build_candidates(
         self,
@@ -368,8 +306,6 @@ class TemperatureRiskPolicyService:
         forecast_snapshot: ForecastSnapshot,
         kill_switch: TemperatureKillSwitchState,
         now: datetime,
-        same_day_buy_no_start_local_time: time = _HARD_VETO_ENTRY_GATE_LOCAL_TIME,
-        same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None = None,
     ) -> RiskEvaluationBatch:
         batch = RiskEvaluationBatch()
         if kill_switch.active:
@@ -505,8 +441,6 @@ class TemperatureRiskPolicyService:
                 execution=execution,
                 forecast_snapshot=forecast_snapshot,
                 now=now,
-                same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
-                same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
             )
             if decision.approved:
                 approved_candidate = envelope.candidate.model_copy(
@@ -535,8 +469,6 @@ class TemperatureRiskPolicyService:
         execution: TemperatureExecutionConfig,
         forecast_snapshot: ForecastSnapshot,
         now: datetime,
-        same_day_buy_no_start_local_time: time,
-        same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None,
     ) -> RiskDecision:
         candidate = envelope.candidate
         bucket = envelope.bucket
@@ -558,24 +490,6 @@ class TemperatureRiskPolicyService:
                 approved=False,
                 reason="event_locked",
                 details="new entries are blocked once an event is locked",
-                decided_at=now,
-            )
-        hard_veto = _same_day_ordinary_buy_no_hard_veto(
-            candidate=candidate,
-            event=event,
-            forecast_snapshot=forecast_snapshot,
-            now=now,
-            same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
-            same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
-        )
-        if hard_veto is not None:
-            reason, details = hard_veto
-            return RiskDecision(
-                candidate_id=candidate.candidate_id,
-                token_id=candidate.token_id,
-                approved=False,
-                reason=reason,
-                details=details,
                 decided_at=now,
             )
         if _buy_no_top_of_book_below_floor(

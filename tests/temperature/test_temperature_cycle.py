@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from pm_path_arb.domain.value_objects.price_level import PriceLevel
@@ -247,6 +247,7 @@ def _same_day_buy_no_forecast_snapshot(
             predicted_high_c=Decimal("35"),
             predicted_high_ref=Decimal("35"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=built_at,
         freshness_ok=True,
@@ -1216,6 +1217,7 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
             predicted_high_c=Decimal("35"),
             predicted_high_ref=Decimal("35"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -1690,6 +1692,7 @@ def test_temperature_entry_cycle_shifts_same_day_band_up_when_warming_expected()
             predicted_high_ref=Decimal("18.333"),
             reference_unit="C",
             metadata={
+                "predicted_peak_local_time": "14:00",
                 "hourly_high_c": "18.889",
                 "hourly_high_f": "66",
             },
@@ -2058,6 +2061,7 @@ def test_temperature_entry_cycle_same_day_buy_no_anchors_to_higher_observed_high
             predicted_high_c=Decimal("31"),
             predicted_high_ref=Decimal("31"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -2202,6 +2206,7 @@ def test_temperature_entry_cycle_same_day_buy_no_keeps_predicted_band_after_obse
             predicted_high_c=Decimal("31"),
             predicted_high_ref=Decimal("31"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -2345,6 +2350,7 @@ def test_temperature_entry_cycle_same_day_buy_no_preserves_prior_predicted_band(
             predicted_high_c=Decimal("18.333"),
             predicted_high_ref=Decimal("18.333"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -2638,6 +2644,7 @@ def test_temperature_entry_cycle_same_day_buy_no_uses_raw_fahrenheit_points_for_
             predicted_high_c=Decimal("14"),
             predicted_high_ref=Decimal("56"),
             reference_unit="F",
+            metadata={"predicted_peak_local_time": "15:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -2808,6 +2815,7 @@ def test_temperature_entry_cycle_same_day_buy_no_blocks_near_observed_bucket_whe
             predicted_high_ref=Decimal("88"),
             reference_unit="F",
             metadata={
+                "predicted_peak_local_time": "15:00",
                 "derivation_mode": "daily_high",
                 "hourly_high_f": "87",
                 "hourly_high_c": "30.556",
@@ -2941,6 +2949,7 @@ def test_temperature_entry_cycle_breakout_only_skips_same_day_band_buy_no_candid
             predicted_high_c=Decimal("35"),
             predicted_high_ref=Decimal("35"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -3081,6 +3090,7 @@ def test_temperature_entry_cycle_breakout_only_respects_breakout_enabled_flag() 
             predicted_high_c=Decimal("35"),
             predicted_high_ref=Decimal("35"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -3530,6 +3540,7 @@ def test_temperature_entry_cycle_allows_same_day_band_buy_no_after_local_three_a
             predicted_high_c=Decimal("35"),
             predicted_high_ref=Decimal("35"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -3640,6 +3651,7 @@ def test_temperature_entry_cycle_respects_configured_buy_no_max_entry_price() ->
             predicted_high_c=Decimal("16"),
             predicted_high_ref=Decimal("16"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -4028,6 +4040,7 @@ def test_temperature_entry_cycle_respects_configured_buy_no_min_entry_price() ->
             predicted_high_c=Decimal("16"),
             predicted_high_ref=Decimal("16"),
             reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -4273,6 +4286,7 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_by_bucke
             predicted_high_c=Decimal("10"),
             predicted_high_ref=Decimal("50"),
             reference_unit="F",
+            metadata={"predicted_peak_local_time": "15:00"},
         ),
         built_at=now,
         freshness_ok=True,
@@ -4843,7 +4857,7 @@ def test_temperature_entry_cycle_ignores_pullback_signal_for_fahrenheit_markets_
     assert result.execution_intents == []
 
 
-def test_same_day_buy_no_forecast_window_open_uses_city_override_map() -> None:
+def test_same_day_buy_no_forecast_window_opens_two_hours_before_predicted_peak() -> None:
     event = _event().model_copy(
         update={
             "city_key": "nyc",
@@ -4851,18 +4865,35 @@ def test_same_day_buy_no_forecast_window_open_uses_city_override_map() -> None:
             "timezone": "America/New_York",
         }
     )
+    forecast_snapshot = _forecast_snapshot().model_copy(
+        update={
+            "official_forecast": OfficialForecastSnapshot(
+                forecast_id="official-forecast-peak",
+                source_name="wunderground.com",
+                target_date=event.target_date,
+                fetched_at=datetime(2026, 4, 1, 5, 0, tzinfo=UTC),
+                predicted_high_c=Decimal("21"),
+                metadata={"predicted_peak_local_time": "05:00"},
+            )
+        }
+    )
 
     assert (
         _same_day_buy_no_forecast_window_open(
             event=event,
+            forecast_snapshot=forecast_snapshot,
             now=datetime(2026, 4, 1, 6, 30, tzinfo=UTC),
-            default_start_local_time=time(hour=5),
         )
         is False
     )
     assert _same_day_buy_no_forecast_window_open(
         event=event,
+        forecast_snapshot=forecast_snapshot.model_copy(
+            update={
+                "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                    update={"metadata": {"predicted_peak_local_time": "04:00"}}
+                )
+            }
+        ),
         now=datetime(2026, 4, 1, 6, 30, tzinfo=UTC),
-        default_start_local_time=time(hour=5),
-        city_start_local_time_overrides={"new york": time(hour=2)},
     )

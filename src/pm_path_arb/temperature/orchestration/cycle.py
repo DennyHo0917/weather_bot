@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -65,10 +65,7 @@ _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
 _SAME_DAY_WARMING_SHIFT_CUTOFF_LOCAL_TIME = time(hour=15, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
-_DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME = time(hour=3)
-_SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY = {
-    "seoul": time(hour=4),
-}
+_SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME = timedelta(hours=2)
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 
@@ -516,24 +513,52 @@ def _same_day_no_directional_band_extra(
 def _same_day_buy_no_forecast_window_open(
     *,
     event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
     now: datetime,
-    default_start_local_time: time,
-    city_start_local_time_overrides: Mapping[str, time] | None = None,
 ) -> bool:
-    local_now = now.astimezone(ZoneInfo(event.timezone))
-    start_local_time = resolve_city_policy_value(
-        city_start_local_time_overrides or {},
-        city_key=event.city_key,
-        display_name=event.display_name,
-    ) or resolve_city_policy_value(
-        _SAME_DAY_NO_FORECAST_START_LOCAL_TIME_BY_CITY_KEY,
-        city_key=event.city_key,
-        display_name=event.display_name,
-    ) or default_start_local_time
-    return (local_now.hour, local_now.minute) >= (
-        start_local_time.hour,
-        start_local_time.minute,
+    predicted_peak_local_time = _official_predicted_peak_local_time(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
     )
+    if predicted_peak_local_time is None:
+        return False
+    timezone = ZoneInfo(event.timezone)
+    local_now = now.astimezone(timezone)
+    entry_start_at = (
+        datetime.combine(event.target_date, predicted_peak_local_time, tzinfo=timezone)
+        - _SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME
+    )
+    return local_now >= entry_start_at
+
+
+def _official_predicted_peak_local_time(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+) -> time | None:
+    official_forecast = forecast_snapshot.official_forecast
+    if official_forecast is None or official_forecast.status != "success":
+        return None
+    for key in ("predicted_peak_local_time", "hourly_peak_local_time"):
+        raw_peak_time = official_forecast.metadata.get(key)
+        if raw_peak_time is None:
+            continue
+        try:
+            return time.fromisoformat(str(raw_peak_time))
+        except ValueError:
+            continue
+    for key in ("predicted_peak_at", "hourly_peak_at"):
+        raw_peak_at = official_forecast.metadata.get(key)
+        if raw_peak_at is None:
+            continue
+        try:
+            peak_at = datetime.fromisoformat(str(raw_peak_at).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if peak_at.tzinfo is not None:
+            peak_at = peak_at.astimezone(ZoneInfo(event.timezone))
+        return peak_at.time()
+    return None
 
 
 def _reference_unit_delta_from_fahrenheit(value_f: Decimal, *, unit: str) -> Decimal:
@@ -738,17 +763,14 @@ def _evaluate_same_day_no_anchor(
     prior_state: TemperatureSameDayNoAnchorState | None,
     execution: TemperatureExecutionConfig,
     now: datetime,
-    same_day_buy_no_start_local_time: time,
-    same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None = None,
 ) -> _SameDayNoAnchorEvaluation:
     if (
         not execution.buy_no
         or not _is_same_local_day(event=event, now=now)
         or not _same_day_buy_no_forecast_window_open(
             event=event,
+            forecast_snapshot=forecast_snapshot,
             now=now,
-            default_start_local_time=same_day_buy_no_start_local_time,
-            city_start_local_time_overrides=same_day_buy_no_start_local_time_by_city,
         )
     ):
         return _SameDayNoAnchorEvaluation(state=prior_state)
@@ -1104,8 +1126,6 @@ def _build_same_day_no_band_candidates(
     execution: TemperatureExecutionConfig,
     risk: TemperatureRiskConfig,
     now: datetime,
-    same_day_buy_no_start_local_time: time,
-    same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None = None,
     fee_rate_bps: Decimal = Decimal("0"),
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
@@ -1114,9 +1134,8 @@ def _build_same_day_no_band_candidates(
         return [], [], []
     if not _same_day_buy_no_forecast_window_open(
         event=event,
+        forecast_snapshot=forecast_snapshot,
         now=now,
-        default_start_local_time=same_day_buy_no_start_local_time,
-        city_start_local_time_overrides=same_day_buy_no_start_local_time_by_city,
     ):
         return [], [], []
     return _build_predicted_no_band_candidates(
@@ -1258,8 +1277,6 @@ class TemperatureEntryCycleService:
         risk: TemperatureRiskConfig,
         forecast: TemperatureForecastConfig,
         now: datetime,
-        same_day_buy_no_start_local_time: time = _DEFAULT_SAME_DAY_NO_FORECAST_START_LOCAL_TIME,
-        same_day_buy_no_start_local_time_by_city: Mapping[str, time] | None = None,
         fee_rate_bps: Decimal = Decimal("0"),
         remaining_t1_cycles: int | None = None,
         breakout_only: bool = False,
@@ -1321,8 +1338,6 @@ class TemperatureEntryCycleService:
             prior_state=same_day_no_anchor_state,
             execution=execution,
             now=now,
-            same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
-            same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
         )
         enabled_breakout_signals = set(
             ("new_high",)
@@ -1356,8 +1371,6 @@ class TemperatureEntryCycleService:
                 execution=execution,
                 risk=risk,
                 now=now,
-                same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
-                same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
                 fee_rate_bps=fee_rate_bps,
             )
             if allow_buy_no and not breakout_only
@@ -1427,8 +1440,6 @@ class TemperatureEntryCycleService:
             forecast_snapshot=forecast_snapshot,
             kill_switch=kill_switch,
             now=now,
-            same_day_buy_no_start_local_time=same_day_buy_no_start_local_time,
-            same_day_buy_no_start_local_time_by_city=same_day_buy_no_start_local_time_by_city,
         )
 
         execution_intents: list[ExecutionIntent] = []

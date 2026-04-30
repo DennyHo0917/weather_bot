@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 from datetime import time
 from decimal import Decimal
@@ -10,7 +9,6 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from pm_path_arb.common.city_policy import (
-    canonical_city_policy_key,
     canonical_city_policy_keys,
     default_conservative_city_keys,
     default_high_accuracy_city_keys,
@@ -146,8 +144,6 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_blacklist_cities: str | None = None
     polymarket_temperature_global_top_k_buckets: int = 20
     polymarket_temperature_max_days_ahead: int = 0
-    polymarket_temperature_local_start_time: str = "07:00"
-    polymarket_temperature_city_entry_hour_map_json: str | None = None
     polymarket_temperature_breakout_poll_seconds: int = 300
     polymarket_temperature_breakout_universe_refresh_seconds: int = 60
     polymarket_temperature_t1_seconds: int = 180
@@ -254,56 +250,6 @@ class EnvSettings(BaseSettings):
     @property
     def polymarket_temperature_blacklist_city_names(self) -> list[str]:
         return _parse_csv_values(self.polymarket_temperature_blacklist_cities)
-
-    @property
-    def polymarket_temperature_local_start_time_value(self) -> time:
-        match = _ORDER_TIME_PATTERN.match(self.polymarket_temperature_local_start_time)
-        if match is None:
-            raise ConfigurationError(
-                "POLYMARKET_TEMPERATURE_LOCAL_START_TIME must use HH or HH:MM format"
-            )
-        hour = int(match.group(1))
-        minute = int(match.group(2) or 0)
-        if hour > 23 or minute > 59:
-            raise ConfigurationError(
-                "POLYMARKET_TEMPERATURE_LOCAL_START_TIME must be a valid local time"
-            )
-        return time(hour=hour, minute=minute)
-
-    @property
-    def polymarket_temperature_city_entry_hour_map(self) -> dict[str, time]:
-        if not self.polymarket_temperature_city_entry_hour_map_json:
-            return {}
-        try:
-            payload = json.loads(self.polymarket_temperature_city_entry_hour_map_json)
-        except json.JSONDecodeError as exc:
-            raise ConfigurationError(
-                "POLYMARKET_TEMPERATURE_CITY_ENTRY_HOUR_MAP_JSON must be valid JSON"
-            ) from exc
-        if not isinstance(payload, dict):
-            raise ConfigurationError(
-                "POLYMARKET_TEMPERATURE_CITY_ENTRY_HOUR_MAP_JSON must decode to an object"
-            )
-        parsed: dict[str, time] = {}
-        for raw_key, raw_value in payload.items():
-            key = canonical_city_policy_key(str(raw_key))
-            if not key:
-                raise ConfigurationError(
-                    "POLYMARKET_TEMPERATURE_CITY_ENTRY_HOUR_MAP_JSON contains an empty city key"
-                )
-            match = _ORDER_TIME_PATTERN.match(str(raw_value))
-            if match is None:
-                raise ConfigurationError(
-                    "POLYMARKET_TEMPERATURE_CITY_ENTRY_HOUR_MAP_JSON values must use HH or HH:MM format"
-                )
-            hour = int(match.group(1))
-            minute = int(match.group(2) or 0)
-            if hour > 23 or minute > 59:
-                raise ConfigurationError(
-                    "POLYMARKET_TEMPERATURE_CITY_ENTRY_HOUR_MAP_JSON values must be valid local times"
-                )
-            parsed[key] = time(hour=hour, minute=minute)
-        return parsed
 
     @property
     def polymarket_temperature_observed_bucket_stop_loss_fallback_local_time_value(

@@ -35,8 +35,7 @@ Additional `buy_no` rules:
 - Same-day breakout and pullback `buy_no` require a successful official observation snapshot.
 - Ordinary same-day `buy_no` does not require that official observation snapshot.
 - Ordinary same-day `buy_no` risk checks no longer read primary provider hourly
-  forecasts; the remaining hard veto uses only official observation versus
-  official forecast high.
+  forecasts or the removed configured local entry gate.
 - When ordinary same-day `buy_no` generation does have a successful official
   observation, it skips current/near-observed buckets after the local nowcast
   guard time if the official forecast high remains materially above the

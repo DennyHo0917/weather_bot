@@ -365,13 +365,13 @@ def test_temperature_risk_policy_applies_env_configured_high_accuracy_city_multi
     assert result.approved[0].decision.proposed_size == Decimal("11.000000")
 
 
-def test_temperature_risk_policy_rejects_ordinary_buy_no_when_observed_at_or_above_forecast_high() -> None:
+def test_temperature_risk_policy_allows_ordinary_buy_no_when_observed_at_or_above_forecast_high() -> None:
     event = _event()
     bucket = event.buckets[1]
     fair_value = _fair_value(bucket.token_id, "1", "0.06", "0.92")
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
-            candidate_id="cand-ordinary-hard-veto-high",
+            candidate_id="cand-ordinary-observed-at-forecast-high",
             city_key=event.city_key,
             target_date=event.target_date,
             token_id=bucket.token_id,
@@ -408,8 +408,9 @@ def test_temperature_risk_policy_rejects_ordinary_buy_no_when_observed_at_or_abo
         now=datetime(2026, 4, 1, 4, 10, tzinfo=UTC),
     )
 
-    assert result.approved == []
-    assert result.rejected[0].reason == "same_day_no_veto_observed_at_or_above_forecast_high"
+    assert len(result.approved) == 1
+    assert result.approved[0].decision.reason == "risk_approved"
+    assert result.rejected == []
 
 
 def test_temperature_risk_policy_ignores_provider_hourly_running_hot_for_ordinary_buy_no() -> None:
@@ -460,13 +461,13 @@ def test_temperature_risk_policy_ignores_provider_hourly_running_hot_for_ordinar
     assert result.rejected == []
 
 
-def test_temperature_risk_policy_hard_veto_does_not_block_breakout_buy_no() -> None:
+def test_temperature_risk_policy_approves_breakout_buy_no_when_observed_at_forecast_high() -> None:
     event = _event()
     bucket = event.buckets[0]
     fair_value = _fair_value(bucket.token_id, "1", "0.09", "0.90")
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
-            candidate_id="cand-breakout-hard-veto-exempt",
+            candidate_id="cand-breakout-observed-at-forecast-high",
             city_key=event.city_key,
             target_date=event.target_date,
             token_id=bucket.token_id,

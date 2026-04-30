@@ -19,10 +19,10 @@ This file documents the temperature runtime knobs that matter for current behavi
   - global ranking cutoff before new-entry evaluation.
 - `POLYMARKET_TEMPERATURE_MAX_DAYS_AHEAD`
   - retained compatibility field; current runtime still only participates in same-day local events.
-- `POLYMARKET_TEMPERATURE_LOCAL_START_TIME`
-  - local activation time used by the runtime.
-- `POLYMARKET_TEMPERATURE_CITY_ENTRY_HOUR_MAP_JSON`
-  - optional JSON object keyed by city name / city_key; overrides the global same-day local entry gate for matching cities.
+
+Ordinary same-day `buy_no` entries no longer use a configured local activation
+time. The entry window opens automatically at two hours before the official
+forecast's predicted local peak temperature time for each event.
 
 ## Forecast
 

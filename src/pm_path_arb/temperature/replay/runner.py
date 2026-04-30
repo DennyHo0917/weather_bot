@@ -82,10 +82,6 @@ class TemperatureReplayRunner:
                 risk=strategy_config.risk,
                 forecast=strategy_config.forecast,
                 now=summary.created_at,
-                same_day_buy_no_start_local_time=strategy_config.universe.local_start_time,
-                same_day_buy_no_start_local_time_by_city=(
-                    strategy_config.universe.city_entry_hour_map
-                ),
             )
 
             actual_actions = {

@@ -421,6 +421,9 @@ class TemperatureOfficialForecastService:
         temperatures_c: list[Decimal] = []
         temperatures_ref: list[Decimal] = []
         reference_unit = "F"
+        peak_local_time: datetime | None = None
+        peak_temperature_c: Decimal | None = None
+        peak_temperature_ref: Decimal | None = None
         for period in periods:
             raw_start = period.get("startTime")
             raw_temp = period.get("temperature")
@@ -431,7 +434,8 @@ class TemperatureOfficialForecastService:
                 start_time = datetime.fromisoformat(str(raw_start).replace("Z", "+00:00"))
             except ValueError:
                 continue
-            if start_time.astimezone(local_timezone).date() != request.target_date:
+            local_start_time = start_time.astimezone(local_timezone)
+            if local_start_time.date() != request.target_date:
                 continue
             temperature_ref = Decimal(str(raw_temp))
             temperature_c = (
@@ -442,6 +446,18 @@ class TemperatureOfficialForecastService:
             temperatures_c.append(temperature_c)
             temperatures_ref.append(temperature_ref)
             reference_unit = temp_unit
+            if (
+                peak_temperature_c is None
+                or temperature_c > peak_temperature_c
+                or (
+                    temperature_c == peak_temperature_c
+                    and peak_local_time is not None
+                    and local_start_time < peak_local_time
+                )
+            ):
+                peak_local_time = local_start_time
+                peak_temperature_c = temperature_c
+                peak_temperature_ref = temperature_ref
         if not temperatures_c:
             return self._failed_snapshot(
                 request=request,
@@ -450,6 +466,21 @@ class TemperatureOfficialForecastService:
             )
         predicted_high_c = max(temperatures_c)
         predicted_high_ref = max(temperatures_ref)
+        metadata: dict[str, str | int | None] = {
+            "adapter": "weather_gov_points_hourly",
+            "period_count": len(temperatures_c),
+        }
+        if peak_local_time is not None and peak_temperature_c is not None:
+            metadata.update(
+                {
+                    "predicted_peak_at": peak_local_time.isoformat(),
+                    "predicted_peak_local_time": peak_local_time.strftime("%H:%M"),
+                    "predicted_peak_c": str(peak_temperature_c),
+                    "predicted_peak_ref": None
+                    if peak_temperature_ref is None
+                    else str(peak_temperature_ref),
+                }
+            )
         return OfficialForecastSnapshot(
             forecast_id=(
                 f"official-forecast:weather-gov:{request.city_key}:"
@@ -463,10 +494,7 @@ class TemperatureOfficialForecastService:
             predicted_high_c=predicted_high_c,
             predicted_high_ref=predicted_high_ref,
             reference_unit=reference_unit,
-            metadata={
-                "adapter": "weather_gov_points_hourly",
-                "period_count": len(temperatures_c),
-            },
+            metadata=metadata,
         )
 
     def _fetch_weather_gov_hk(

@@ -1,6 +1,8 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+import httpx
+
 from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.forecast import ForecastRequest, TemperatureOfficialForecastService
 from pm_path_arb.temperature.models.common import ResolutionSource
@@ -83,6 +85,25 @@ def _request(*, target_date: date = date(2026, 4, 6)) -> ForecastRequest:
     )
 
 
+def _weather_gov_request(*, target_date: date = date(2026, 4, 6)) -> ForecastRequest:
+    return ForecastRequest(
+        city_key="new-york",
+        display_name="New York",
+        timezone="America/New_York",
+        target_date=target_date,
+        latitude=40.7128,
+        longitude=-74.0060,
+        resolution_source=ResolutionSource(
+            source_name="weather.gov",
+            timezone="America/New_York",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KNYC",
+            station_name="New York City Central Park",
+            url="https://www.weather.gov/wrh/timeseries?site=KNYC",
+        ),
+    )
+
+
 def _official_observation(*, observed_high_c: str) -> OfficialObservationSnapshot:
     return OfficialObservationSnapshot(
         observation_id="obs-success",
@@ -122,6 +143,59 @@ def test_official_forecast_service_allows_same_day_after_local_one_am() -> None:
     assert snapshot.predicted_high_c == Decimal("28")
     assert snapshot.metadata["derivation_mode"] == "daily_high"
     assert provider.calls == [("daily", "shanghai", date(2026, 4, 6))]
+
+
+def test_official_forecast_service_adds_weather_gov_predicted_peak_metadata() -> None:
+    forecast_url = "https://api.weather.gov/gridpoints/OKX/33,35/forecast/hourly"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.weather.gov" and request.url.path.startswith("/points/"):
+            return httpx.Response(
+                200,
+                json={"properties": {"forecastHourly": forecast_url}},
+            )
+        if str(request.url) == forecast_url:
+            return httpx.Response(
+                200,
+                json={
+                    "properties": {
+                        "periods": [
+                            {
+                                "startTime": "2026-04-06T09:00:00-04:00",
+                                "temperature": 72,
+                                "temperatureUnit": "F",
+                            },
+                            {
+                                "startTime": "2026-04-06T14:00:00-04:00",
+                                "temperature": 81,
+                                "temperatureUnit": "F",
+                            },
+                            {
+                                "startTime": "2026-04-06T16:00:00-04:00",
+                                "temperature": 81,
+                                "temperatureUnit": "F",
+                            },
+                        ]
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    service = TemperatureOfficialForecastService(
+        http_client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+
+    snapshot = service.fetch(
+        request=_weather_gov_request(),
+        built_at=datetime(2026, 4, 5, 12, 0, tzinfo=UTC),
+    )
+
+    assert snapshot is not None
+    assert snapshot.status == "success"
+    assert snapshot.predicted_high_ref == Decimal("81")
+    assert snapshot.metadata["adapter"] == "weather_gov_points_hourly"
+    assert snapshot.metadata["predicted_peak_local_time"] == "14:00"
+    assert snapshot.metadata["predicted_peak_at"] == "2026-04-06T14:00:00-04:00"
 
 
 def test_official_forecast_service_keeps_daily_high_on_wunderground_daily_hourly_mismatch() -> None:
