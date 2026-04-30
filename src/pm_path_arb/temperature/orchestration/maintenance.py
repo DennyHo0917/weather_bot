@@ -22,8 +22,6 @@ from pm_path_arb.temperature.models.positions import PositionThesis
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
 from pm_path_arb.temperature.types import (
     ExecutionIntentAction,
-    ProviderKind,
-    ProviderStatus,
     TemperatureBucketShape,
     TemperatureEntrySource,
     TemperatureMetric,
@@ -177,28 +175,6 @@ def _risk_predicted_high_bucket_for_market(
     return round_temperature_bucket_for_unit(predicted_high, unit=target_unit)
 
 
-def _provider_peak_local_minutes(
-    provider,
-    *,
-    timezone_name: str,
-    target_date,
-) -> int | None:
-    timezone = ZoneInfo(timezone_name)
-    peak_point = None
-    for point in provider.hourly_points:
-        local_point_time = point.ts_utc.astimezone(timezone)
-        if local_point_time.date() != target_date:
-            continue
-        if peak_point is None or point.temp_c > peak_point.temp_c or (
-            point.temp_c == peak_point.temp_c and point.ts_utc < peak_point.ts_utc
-        ):
-            peak_point = point
-    if peak_point is None:
-        return None
-    local_peak_time = peak_point.ts_utc.astimezone(timezone)
-    return (local_peak_time.hour * 60) + local_peak_time.minute
-
-
 def _predicted_peak_local_time(
     *,
     event: TemperatureMarketEvent,
@@ -206,33 +182,18 @@ def _predicted_peak_local_time(
 ) -> time | None:
     if forecast_snapshot is None:
         return None
-
-    peak_minutes_by_provider: list[int] = []
-    for provider in forecast_snapshot.providers:
-        if provider.provider_kind is not ProviderKind.PRIMARY:
-            continue
-        # Only trust fresh-success providers for a hard exit gate.
-        if provider.status is not ProviderStatus.SUCCESS:
-            continue
-        peak_minutes = _provider_peak_local_minutes(
-            provider,
-            timezone_name=event.timezone,
-            target_date=event.target_date,
-        )
-        if peak_minutes is not None:
-            peak_minutes_by_provider.append(peak_minutes)
-
-    if not peak_minutes_by_provider:
+    official_forecast = forecast_snapshot.official_forecast
+    if official_forecast is None or official_forecast.status != "success":
         return None
-
-    peak_minutes_by_provider.sort()
-    midpoint = len(peak_minutes_by_provider) // 2
-    median_peak_minutes = peak_minutes_by_provider[midpoint]
-    if len(peak_minutes_by_provider) % 2 == 0:
-        median_peak_minutes = (
-            peak_minutes_by_provider[midpoint - 1] + peak_minutes_by_provider[midpoint]
-        ) // 2
-    return _local_time_from_minutes(median_peak_minutes)
+    raw_peak_time = official_forecast.metadata.get("predicted_peak_local_time")
+    if raw_peak_time is None:
+        raw_peak_time = official_forecast.metadata.get("hourly_peak_local_time")
+    if raw_peak_time is None:
+        return None
+    try:
+        return time.fromisoformat(str(raw_peak_time))
+    except ValueError:
+        return None
 
 
 def _observed_bucket_stop_loss_confirmation_start_local_time(

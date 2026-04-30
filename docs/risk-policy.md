@@ -7,7 +7,9 @@ New entries are rejected for the whole batch when:
 - the manual kill switch is active,
 - the forecast snapshot is not fresh,
 - the same-day official observation trading guard paused the market,
-- provider disagreement exceeds `POLYMARKET_TEMPERATURE_FORECAST_MAX_DISAGREEMENT_C`.
+- provider disagreement exceeds `POLYMARKET_TEMPERATURE_FORECAST_MAX_DISAGREEMENT_C`
+  for non-`buy_no` candidates. `buy_no` candidates are exempt because their
+  active forecast inputs are official Wunderground forecast / observation data.
 
 ## Candidate-Level Gates
 
@@ -32,6 +34,9 @@ Additional `buy_no` rules:
 - `buy_no` is currently exempt from that station-alignment rejection path.
 - Same-day breakout and pullback `buy_no` require a successful official observation snapshot.
 - Ordinary same-day `buy_no` does not require that official observation snapshot.
+- Ordinary same-day `buy_no` risk checks no longer read primary provider hourly
+  forecasts; the remaining hard veto uses only official observation versus
+  official forecast high.
 - When ordinary same-day `buy_no` generation does have a successful official
   observation, it skips current/near-observed buckets after the local nowcast
   guard time if the official forecast high remains materially above the

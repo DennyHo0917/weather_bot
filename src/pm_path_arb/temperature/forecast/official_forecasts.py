@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
@@ -44,6 +44,43 @@ def _wunderground_daily_hourly_mismatch_reason(
 
 def _is_wunderground_daily_high_missing(exc: ExternalApiUnavailableError, *, target_date: date) -> bool:
     return str(exc) == f"{_WUNDERGROUND_DAILY_HIGH_MISSING_PREFIX}{target_date.isoformat()}"
+
+
+def _wunderground_hourly_peak_metadata(
+    reference,
+    *,
+    timezone_name: str,
+    target_date: date,
+) -> dict[str, str]:
+    timezone = ZoneInfo(timezone_name)
+    peak_point = None
+    peak_local_time = None
+    for point in getattr(reference, "hourly_points", ()) or ():
+        local_time = getattr(point, "local_time", None)
+        temperature_c = getattr(point, "temperature_c", None)
+        if local_time is None or temperature_c is None:
+            continue
+        if local_time.tzinfo is None:
+            local_time = local_time.replace(tzinfo=timezone)
+        else:
+            local_time = local_time.astimezone(timezone)
+        if local_time.date() != target_date:
+            continue
+        if peak_point is None or temperature_c > peak_point.temperature_c or (
+            temperature_c == peak_point.temperature_c
+            and peak_local_time is not None
+            and local_time < peak_local_time
+        ):
+            peak_point = point
+            peak_local_time = local_time
+    if peak_point is None or peak_local_time is None:
+        return {}
+    return {
+        "predicted_peak_at": peak_local_time.isoformat(),
+        "predicted_peak_local_time": peak_local_time.strftime("%H:%M"),
+        "predicted_peak_c": str(peak_point.temperature_c),
+        "predicted_peak_f": str(peak_point.temperature_f),
+    }
 
 
 class TemperatureOfficialForecastService:
@@ -156,7 +193,11 @@ class TemperatureOfficialForecastService:
         predicted_high_c = reference.high_c
         predicted_high_f = reference.high_f
         derivation_mode = "daily_high"
-        extra_metadata: dict[str, str | None] | None = None
+        extra_metadata: dict[str, str | None] | None = _wunderground_hourly_peak_metadata(
+            reference,
+            timezone_name=request.timezone,
+            target_date=request.target_date,
+        ) or None
         observed_high_c = self._observed_high_c(official_observation)
         observed_high_f = self._observed_high_f(official_observation)
         if same_local_day and observed_high_c is not None and observed_high_f is not None:
@@ -165,6 +206,7 @@ class TemperatureOfficialForecastService:
                 predicted_high_f = max(predicted_high_f, observed_high_f)
                 derivation_mode = "daily_high_plus_observed"
                 extra_metadata = {
+                    **(extra_metadata or {}),
                     "observed_high_c": str(observed_high_c),
                     "observed_high_f": str(observed_high_f),
                 }
@@ -248,6 +290,14 @@ class TemperatureOfficialForecastService:
         metadata: dict[str, str | None] = {
             "daily_high_reason": daily_high_reason,
         }
+        if hourly_reference is not None:
+            metadata.update(
+                _wunderground_hourly_peak_metadata(
+                    hourly_reference,
+                    timezone_name=request.timezone,
+                    target_date=request.target_date,
+                )
+            )
         if hourly_error is not None:
             metadata["hourly_fallback_error"] = hourly_error
         if observed_high_c is not None:

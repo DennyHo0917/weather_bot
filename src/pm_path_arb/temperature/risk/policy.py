@@ -27,7 +27,6 @@ from pm_path_arb.temperature.risk.limits import (
 from pm_path_arb.temperature.types import (
     CandidateRiskStatus,
     CandidateState,
-    ProviderKind,
     ProviderStatus,
     TemperatureEntrySource,
     TemperatureBucketShape,
@@ -47,8 +46,6 @@ _PULLBACK_BREAKOUT_NO_REASON = "official_first_pullback_invalidated_higher_bucke
 _SAME_DAY_BREAKOUT_NO_REASONS = {
     _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON,
 }
-_HARD_VETO_FORECAST_HIGH_GAP_C = Decimal("3")
-_HARD_VETO_HOURLY_FORECAST_BIAS_C = Decimal("2")
 _HARD_VETO_ENTRY_GATE_LOCAL_TIME = time(hour=5)
 
 
@@ -219,45 +216,6 @@ def _ordinary_price_band_multiplier(
     return Decimal("0")
 
 
-def _eligible_hourly_forecast_providers(
-    forecast_snapshot: ForecastSnapshot,
-):
-    primary = [
-        provider
-        for provider in forecast_snapshot.providers
-        if provider.status in {ProviderStatus.SUCCESS, ProviderStatus.STALE}
-        and provider.hourly_points
-        and provider.provider_kind is ProviderKind.PRIMARY
-    ]
-    if primary:
-        return primary
-    return [
-        provider
-        for provider in forecast_snapshot.providers
-        if provider.status in {ProviderStatus.SUCCESS, ProviderStatus.STALE}
-        and provider.hourly_points
-    ]
-
-
-def _hourly_forecast_temp_at_observation(
-    *,
-    forecast_snapshot: ForecastSnapshot,
-    observed_at: datetime,
-) -> Decimal | None:
-    provider_values: list[Decimal] = []
-    for provider in _eligible_hourly_forecast_providers(forecast_snapshot):
-        nearest_point = min(
-            provider.hourly_points,
-            key=lambda point: abs((point.ts_utc - observed_at).total_seconds()),
-        )
-        if abs((nearest_point.ts_utc - observed_at).total_seconds()) > 90 * 60:
-            continue
-        provider_values.append(nearest_point.temp_c)
-    if not provider_values:
-        return None
-    return sum(provider_values, start=Decimal("0")) / Decimal(len(provider_values))
-
-
 def _same_day_hard_veto_enabled_for_event(
     *,
     event: TemperatureMarketEvent,
@@ -315,28 +273,6 @@ def _same_day_ordinary_buy_no_hard_veto(
             ),
         )
 
-    observed_at = observation.latest_observed_at or now
-    hourly_forecast_temp_c = _hourly_forecast_temp_at_observation(
-        forecast_snapshot=forecast_snapshot,
-        observed_at=observed_at,
-    )
-    if hourly_forecast_temp_c is None:
-        return None
-
-    gap_to_forecast_high_c = forecast_high_c - observed_temp_c
-    observed_vs_hourly_forecast_c = observed_temp_c - hourly_forecast_temp_c
-    if (
-        gap_to_forecast_high_c <= _HARD_VETO_FORECAST_HIGH_GAP_C
-        and observed_vs_hourly_forecast_c >= _HARD_VETO_HOURLY_FORECAST_BIAS_C
-    ):
-        return (
-            "same_day_no_veto_near_forecast_high_and_running_hot",
-            (
-                f"latest observed temp {observed_temp_c}C is within "
-                f"{gap_to_forecast_high_c}C of forecast high {forecast_high_c}C and "
-                f"{observed_vs_hourly_forecast_c}C above hourly forecast {hourly_forecast_temp_c}C"
-            ),
-        )
     return None
 
 
@@ -488,7 +424,11 @@ class TemperatureRiskPolicyService:
             return batch
 
         if forecast_snapshot.provider_disagreement_score > forecast.max_disagreement_c:
+            disagreement_exempt: list[CandidateEnvelope] = []
             for envelope in candidates:
+                if envelope.candidate.side == "buy_no":
+                    disagreement_exempt.append(envelope)
+                    continue
                 batch.rejected.append(
                     RiskDecision(
                         candidate_id=envelope.candidate.candidate_id,
@@ -502,7 +442,9 @@ class TemperatureRiskPolicyService:
                         decided_at=now,
                     )
                 )
-            return batch
+            if not disagreement_exempt:
+                return batch
+            candidates = disagreement_exempt
 
         remaining_candidates = list(candidates)
         if _requires_station_alignment(candidates) and not _has_station_aligned_provider(

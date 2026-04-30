@@ -412,13 +412,13 @@ def test_temperature_risk_policy_rejects_ordinary_buy_no_when_observed_at_or_abo
     assert result.rejected[0].reason == "same_day_no_veto_observed_at_or_above_forecast_high"
 
 
-def test_temperature_risk_policy_rejects_ordinary_buy_no_when_near_forecast_high_and_running_hot() -> None:
+def test_temperature_risk_policy_ignores_provider_hourly_running_hot_for_ordinary_buy_no() -> None:
     event = _event()
     bucket = event.buckets[1]
     fair_value = _fair_value(bucket.token_id, "1", "0.06", "0.92")
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
-            candidate_id="cand-ordinary-hard-veto-running-hot",
+            candidate_id="cand-ordinary-provider-hourly-ignored",
             city_key=event.city_key,
             target_date=event.target_date,
             token_id=bucket.token_id,
@@ -455,8 +455,9 @@ def test_temperature_risk_policy_rejects_ordinary_buy_no_when_near_forecast_high
         now=datetime(2026, 4, 1, 4, 10, tzinfo=UTC),
     )
 
-    assert result.approved == []
-    assert result.rejected[0].reason == "same_day_no_veto_near_forecast_high_and_running_hot"
+    assert len(result.approved) == 1
+    assert result.approved[0].decision.reason == "risk_approved"
+    assert result.rejected == []
 
 
 def test_temperature_risk_policy_hard_veto_does_not_block_breakout_buy_no() -> None:
@@ -948,6 +949,40 @@ def test_temperature_risk_policy_rejects_on_disagreement_and_kill_switch() -> No
         kill_switch=TemperatureKillSwitchState(),
         now=datetime.now(UTC),
     )
+    buy_no_envelope = CandidateEnvelope(
+        candidate=TradeCandidate(
+            candidate_id="cand-buy-no-disagreement-exempt",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=bucket.token_id,
+            side="buy_no",
+            fair_value=Decimal("1"),
+            market_price=Decimal("0.22"),
+            edge=Decimal("0.78"),
+            ev_net=Decimal("0.08"),
+            forecast_snapshot_id="forecast-1",
+            decision_reason="same_day_prediction_outside_range_no",
+        ),
+        event=event,
+        bucket=bucket,
+        fair_value=_fair_value("token-1", "1", "0.08", "0.22"),
+        bucket_index=0,
+        bucket_width_c=1,
+        expected_entry_price=Decimal("0.22"),
+    )
+    buy_no_disagreement_approved = TemperatureRiskPolicyService().evaluate_candidates(
+        candidates=[buy_no_envelope],
+        exposure=TemperatureExposureSnapshot(),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        forecast=TemperatureForecastConfig(
+            providers=["open_meteo", "noaa_gfs", "icon"],
+            max_disagreement_c=Decimal("2.5"),
+        ),
+        forecast_snapshot=_snapshot(disagreement="3.1"),
+        kill_switch=TemperatureKillSwitchState(),
+        now=datetime(2026, 4, 1, 12, 0, tzinfo=UTC),
+    )
     kill_switch_reject = TemperatureRiskPolicyService().evaluate_candidates(
         candidates=[envelope],
         exposure=TemperatureExposureSnapshot(),
@@ -961,6 +996,8 @@ def test_temperature_risk_policy_rejects_on_disagreement_and_kill_switch() -> No
 
     assert disagreement_reject.approved == []
     assert disagreement_reject.rejected[0].reason == "forecast_disagreement"
+    assert len(buy_no_disagreement_approved.approved) == 1
+    assert buy_no_disagreement_approved.rejected == []
     assert kill_switch_reject.rejected[0].reason == "kill_switch_active"
 
 

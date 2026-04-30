@@ -35,7 +35,10 @@ Price each temperature bucket from the internal forecast distribution and trade 
 
 ## Forecast And Pricing
 
-- Multi-provider forecast ensemble is required.
+- `buy_yes` analysis uses the configured multi-provider forecast ensemble.
+- `buy_no` execution paths use Wunderground official forecast / observation data;
+  they do not depend on the configured primary provider ensemble when `buy_yes`
+  is disabled.
 - All temperatures are normalized to Celsius internally.
 - Fair values and EV are computed before ranking.
 - Risk approval uses the already-computed candidate EV; execution does not recompute fair value.

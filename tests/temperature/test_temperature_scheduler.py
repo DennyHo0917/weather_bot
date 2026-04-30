@@ -1754,7 +1754,7 @@ def test_temperature_inventory_maintenance_uses_clouds_to_adjust_stalled_warming
     assert blocked_ledger.positions[token_id].exit_required is True
 
 
-def test_temperature_inventory_maintenance_waits_for_predicted_peak_window_before_observed_stop_loss() -> None:
+def test_temperature_inventory_maintenance_uses_official_peak_window_before_observed_stop_loss() -> None:
     event = TemperatureMarketEvent(
         market_event_id="event-observed-stop-loss-peak-window",
         city_key="beijing",
@@ -1836,6 +1836,7 @@ def test_temperature_inventory_maintenance_waits_for_predicted_peak_window_befor
         predicted_high_c=Decimal("13"),
         predicted_high_ref=Decimal("13"),
         reference_unit="C",
+        metadata={"predicted_peak_local_time": "15:00"},
     )
     provider_peak = ProviderForecast(
         provider_forecast_id="pf-peak-window",
@@ -1850,7 +1851,7 @@ def test_temperature_inventory_maintenance_waits_for_predicted_peak_window_befor
         hourly_points=[
             _hourly_point("2026-04-04T12:00:00+08:00", temp_c="11"),
             _hourly_point("2026-04-04T14:00:00+08:00", temp_c="12"),
-            _hourly_point("2026-04-04T15:00:00+08:00", temp_c="13"),
+            _hourly_point("2026-04-04T18:00:00+08:00", temp_c="13"),
         ],
     )
     fair_values = [
@@ -2061,6 +2062,7 @@ def test_temperature_inventory_maintenance_keeps_observed_stop_loss_gated_until_
         predicted_high_c=Decimal("13"),
         predicted_high_ref=Decimal("13"),
         reference_unit="C",
+        metadata={"predicted_peak_local_time": "15:00"},
     )
     provider_peak = ProviderForecast(
         provider_forecast_id="pf-reached-predicted-high",
@@ -2122,7 +2124,7 @@ def test_temperature_inventory_maintenance_keeps_observed_stop_loss_gated_until_
     assert ledger.positions["no-token-13-reached-predicted-high"].exit_required is False
 
 
-def test_temperature_inventory_maintenance_ignores_stale_provider_peak_window_for_observed_stop_loss() -> None:
+def test_temperature_inventory_maintenance_ignores_provider_peak_window_for_observed_stop_loss() -> None:
     now = datetime(2026, 4, 4, 7, 5, tzinfo=UTC)  # 15:05 Asia/Shanghai
     event = TemperatureMarketEvent(
         market_event_id="event-observed-stop-loss-stale-peak-window",
@@ -2222,12 +2224,12 @@ def test_temperature_inventory_maintenance_ignores_stale_provider_peak_window_fo
         predicted_high_ref=Decimal("13"),
         reference_unit="C",
     )
-    stale_provider_peak = ProviderForecast(
-        provider_forecast_id="pf-stale-peak-window",
+    provider_peak = ProviderForecast(
+        provider_forecast_id="pf-ignored-peak-window",
         provider_id="open_meteo",
         provider_kind=ProviderKind.PRIMARY,
         provider_name="Open-Meteo",
-        status=ProviderStatus.STALE,
+        status=ProviderStatus.SUCCESS,
         lifecycle_state=ForecastLifecycleState.NORMALIZED,
         provider_timestamp=datetime(2026, 4, 4, 0, 0, tzinfo=UTC),
         fetched_at=datetime(2026, 4, 4, 0, 0, tzinfo=UTC),
@@ -2235,7 +2237,7 @@ def test_temperature_inventory_maintenance_ignores_stale_provider_peak_window_fo
         hourly_points=[
             _hourly_point("2026-04-04T12:00:00+08:00", temp_c="11"),
             _hourly_point("2026-04-04T14:00:00+08:00", temp_c="12"),
-            _hourly_point("2026-04-04T15:00:00+08:00", temp_c="13"),
+            _hourly_point("2026-04-04T18:00:00+08:00", temp_c="13"),
         ],
     )
     result = TemperatureInventoryMaintenanceService().review_event(
@@ -2266,7 +2268,7 @@ def test_temperature_inventory_maintenance_ignores_stale_provider_peak_window_fo
             "13",
             official_observation=forecast_observation,
             official_forecast=near_forecast,
-            providers=[stale_provider_peak],
+            providers=[provider_peak],
         ),
         ledger=ledger,
         execution=TemperatureExecutionConfig(

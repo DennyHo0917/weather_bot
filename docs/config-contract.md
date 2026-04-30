@@ -27,6 +27,9 @@ This file documents the temperature runtime knobs that matter for current behavi
 ## Forecast
 
 - `POLYMARKET_TEMPERATURE_FORECAST_PROVIDERS`
+  - active for `buy_yes` ensemble analysis and alpha features; a buy-no-only
+    runtime with `POLYMARKET_TEMPERATURE_BUY_YES=false` builds official-only
+    snapshots instead of requiring these primary providers.
 - `POLYMARKET_TEMPERATURE_FORECAST_MIN_QUORUM`
 - `POLYMARKET_TEMPERATURE_FORECAST_SOFT_STALENESS_MINUTES`
 - `POLYMARKET_TEMPERATURE_FORECAST_MAX_STALENESS_MINUTES`
@@ -85,13 +88,14 @@ active environment override for this fee rate.
 - `POLYMARKET_TEMPERATURE_MAX_UNFILLED_CHURN_PER_EVENT`
 
 Observed-bucket stop loss is only for ordinary `buy_no` inventory. The runtime
-opens it no earlier than the configured start time and, when fresh provider
-hourly forecasts are available, no earlier than predicted peak time plus the
-confirmation minutes. Without a usable provider peak, it falls back to the
-fallback local time. If the official forecast still points above the observed
-bucket, the runtime treats an exact observed hit as possible warming-through
-until the observed high has stalled for the confirmation window; clear cloud
-signals extend that wait and blocked cloud / rain / fog signals shorten it.
+opens it no earlier than the configured start time and, when Wunderground
+official forecast peak metadata is available, no earlier than predicted peak
+time plus the confirmation minutes. Without a usable official peak, it falls
+back to the fallback local time. If the official forecast still points above the
+observed bucket, the runtime treats an exact observed hit as possible
+warming-through until the observed high has stalled for the confirmation window;
+clear cloud signals extend that wait and blocked cloud / rain / fog signals
+shorten it.
 
 The previous next-day re-anchor controls have been removed from the runtime and no longer belong in the active contract.
 

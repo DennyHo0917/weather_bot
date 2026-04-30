@@ -16,6 +16,7 @@ class _StubDailyHighReference:
         high_f: str = "82.4",
         hourly_high_f: str | None = None,
         hourly_high_c: str | None = None,
+        hourly_points: list[object] | None = None,
     ) -> None:
         self.source_url = "https://www.wunderground.com/history/daily/cn/shanghai/ZSSS"
         self.hourly_source_url = "https://www.wunderground.com/hourly/cn/shanghai/ZSSS/date/2026-04-06"
@@ -23,6 +24,14 @@ class _StubDailyHighReference:
         self.high_f = Decimal(high_f)
         self.hourly_high_f = None if hourly_high_f is None else Decimal(hourly_high_f)
         self.hourly_high_c = None if hourly_high_c is None else Decimal(hourly_high_c)
+        self.hourly_points = hourly_points or []
+
+
+class _StubHourlyPoint:
+    def __init__(self, local_time: str, *, temperature_f: str, temperature_c: str) -> None:
+        self.local_time = datetime.fromisoformat(local_time)
+        self.temperature_f = Decimal(temperature_f)
+        self.temperature_c = Decimal(temperature_c)
 
 
 class _StubWundergroundProvider:
@@ -122,6 +131,11 @@ def test_official_forecast_service_keeps_daily_high_on_wunderground_daily_hourly
             high_f="67",
             hourly_high_f="76",
             hourly_high_c="24.444",
+            hourly_points=[
+                _StubHourlyPoint("2026-04-06T10:00:00+08:00", temperature_f="70", temperature_c="21.111"),
+                _StubHourlyPoint("2026-04-06T14:00:00+08:00", temperature_f="76", temperature_c="24.444"),
+                _StubHourlyPoint("2026-04-06T16:00:00+08:00", temperature_f="74", temperature_c="23.333"),
+            ],
         )
     )
     service = TemperatureOfficialForecastService(wunderground_provider=provider)
@@ -139,6 +153,9 @@ def test_official_forecast_service_keeps_daily_high_on_wunderground_daily_hourly
     assert snapshot.metadata["daily_hourly_mismatch_reason"] == (
         "wunderground_daily_hourly_mismatch:daily=67:hourly=76"
     )
+    assert snapshot.metadata["predicted_peak_local_time"] == "14:00"
+    assert snapshot.metadata["predicted_peak_c"] == "24.444"
+    assert snapshot.metadata["predicted_peak_f"] == "76"
     assert provider.calls == [("daily", "shanghai", date(2026, 4, 6))]
 
 
@@ -177,6 +194,10 @@ def test_official_forecast_service_falls_back_to_hourly_when_wunderground_daily_
             high_f="80.6",
             hourly_high_c="27",
             hourly_high_f="80.6",
+            hourly_points=[
+                _StubHourlyPoint("2026-04-06T11:00:00+08:00", temperature_f="78.8", temperature_c="26"),
+                _StubHourlyPoint("2026-04-06T15:00:00+08:00", temperature_f="80.6", temperature_c="27"),
+            ],
         ),
     )
     service = TemperatureOfficialForecastService(wunderground_provider=provider)
@@ -194,6 +215,7 @@ def test_official_forecast_service_falls_back_to_hourly_when_wunderground_daily_
     assert snapshot.metadata["daily_high_reason"] == (
         "Wunderground forecast did not include daily high for 2026-04-06"
     )
+    assert snapshot.metadata["predicted_peak_local_time"] == "15:00"
     assert provider.calls == [
         ("daily", "shanghai", date(2026, 4, 6)),
         ("hourly", "shanghai", date(2026, 4, 6)),
