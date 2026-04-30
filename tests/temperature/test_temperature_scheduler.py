@@ -7,7 +7,6 @@ from pm_path_arb.temperature.config import (
     TemperatureForecastConfig,
     TemperaturePricingConfig,
     TemperatureRiskConfig,
-    TemperatureRuntimeConfig,
 )
 from pm_path_arb.temperature.execution import (
     PaperExecutionBatchResult,
@@ -138,6 +137,93 @@ def _no_event(event_id: str, no_token_id: str, city_key: str) -> TemperatureMark
     )
 
 
+def _exact_no_event(
+    event_id: str,
+    *,
+    city_key: str,
+    timezone: str,
+    target_date: date,
+    buckets: list[int],
+) -> TemperatureMarketEvent:
+    return TemperatureMarketEvent(
+        market_event_id=event_id,
+        city_key=city_key,
+        display_name=city_key.title(),
+        timezone=timezone,
+        target_date=target_date,
+        event_id=f"evt-{event_id}",
+        event_slug=event_id,
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone=timezone,
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id=f"{city_key.upper()}-TEST",
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{value}-{event_id}",
+                token_id=f"yes-token-{value}-{event_id}",
+                yes_token_id=f"yes-token-{value}-{event_id}",
+                no_token_id=f"no-token-{value}-{event_id}",
+                condition_id=f"condition-{value}-{event_id}",
+                raw_label=f"{value}C",
+                bucket_label=f"{value}C",
+                bucket_shape=TemperatureBucketShape.EXACT,
+                lower_bound_c=Decimal(value),
+                upper_bound_c=Decimal(value),
+                best_bid=Decimal("0.03"),
+                best_ask=Decimal("0.05"),
+                no_best_bid=Decimal("0.94"),
+                no_best_ask=Decimal("0.95"),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for value in buckets
+        ],
+    )
+
+
+def _buy_no_position(token_id: str, *, now: datetime) -> PositionThesis:
+    return PositionThesis(
+        position_id=f"pos:{token_id}",
+        token_id=token_id,
+        status=PositionState.OPEN,
+        resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
+        entry_fair_value=Decimal("1"),
+        latest_fair_value=Decimal("1"),
+        entry_distribution_id="dist-entry",
+        latest_distribution_id="dist-latest",
+        entry_price=Decimal("0.95"),
+        current_price=Decimal("0.95"),
+        open_size=Decimal("15"),
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _buy_no_exit_fair_value(token_id: str, *, pricing_id: str) -> BucketFairValue:
+    return BucketFairValue(
+        pricing_id=pricing_id,
+        token_id=token_id,
+        bucket_probability=Decimal("1"),
+        fair_value=Decimal("1"),
+        entry_price_target=Decimal("0.95"),
+        exit_price_target=Decimal("0.95"),
+        ev_net_entry=Decimal("0"),
+        ev_net_exit=Decimal("-0.01"),
+        explanation=PricingExplanation(
+            provider_ids=["open_meteo"],
+            fee_cost=Decimal("0"),
+            fill_penalty=Decimal("0"),
+            stale_penalty=Decimal("0"),
+            entry_price_assumption=Decimal("0.95"),
+            exit_price_assumption=Decimal("0.95"),
+        ),
+    )
+
+
 def _forecast_snapshot(
     snapshot_id: str,
     city_key: str,
@@ -186,11 +272,23 @@ def _distribution(distribution_id: str, city_key: str, temp_c: int) -> Temperatu
     )
 
 
-def _hourly_point(local_time: str, *, temp_c: str) -> HourlyTemperaturePoint:
+def _hourly_point(
+    local_time: str,
+    *,
+    temp_c: str,
+    cloud_cover_text: str | None = None,
+    cloud_base_ft: int | None = None,
+    condition: str | None = None,
+    raw_report: str | None = None,
+) -> HourlyTemperaturePoint:
     local_dt = datetime.fromisoformat(local_time)
     return HourlyTemperaturePoint(
         ts_utc=local_dt.astimezone(UTC),
         temp_c=Decimal(temp_c),
+        condition=condition,
+        cloud_cover_text=cloud_cover_text,
+        cloud_base_ft=cloud_base_ft,
+        raw_report=raw_report,
     )
 
 
@@ -878,7 +976,7 @@ def test_temperature_inventory_maintenance_does_not_require_exit_when_observed_b
 
 
 def test_temperature_inventory_maintenance_latches_required_exit_after_exact_bucket_hit() -> None:
-    now = datetime(2026, 4, 15, 5, 0, tzinfo=UTC)  # 14:00 Asia/Seoul
+    now = datetime(2026, 4, 15, 6, 5, tzinfo=UTC)  # 15:05 Asia/Seoul
     event = TemperatureMarketEvent(
         market_event_id="event-c-hit-stop",
         city_key="seoul",
@@ -1256,16 +1354,17 @@ def test_temperature_inventory_maintenance_does_not_trigger_observed_stop_loss_a
     assert ledger.positions["no-token-18-noon"].exit_required is False
 
 
-def test_temperature_inventory_maintenance_requires_observed_high_to_be_close_to_predicted_high() -> None:
-    now = datetime(2026, 4, 4, 4, 5, tzinfo=UTC)  # 12:05 Asia/Shanghai
+def test_temperature_inventory_maintenance_waits_for_fallback_then_exits_stalled_warming() -> None:
+    before_fallback = datetime(2026, 4, 4, 4, 5, tzinfo=UTC)  # 12:05 Asia/Shanghai
+    after_fallback = datetime(2026, 4, 4, 7, 5, tzinfo=UTC)  # 15:05 Asia/Shanghai
     event = TemperatureMarketEvent(
-        market_event_id="event-observed-stop-loss-proximity",
+        market_event_id="event-observed-stop-loss-stalled-warming",
         city_key="beijing",
         display_name="Beijing",
         timezone="Asia/Shanghai",
         target_date=date(2026, 4, 4),
-        event_id="evt-observed-stop-loss-proximity",
-        event_slug="evt-observed-stop-loss-proximity",
+        event_id="evt-observed-stop-loss-stalled-warming",
+        event_slug="evt-observed-stop-loss-stalled-warming",
         metric=TemperatureMetric.DAILY_HIGH,
         resolution_source=ResolutionSource(
             source_name="wunderground.com",
@@ -1276,11 +1375,11 @@ def test_temperature_inventory_maintenance_requires_observed_high_to_be_close_to
         state=TemperatureMarketState.ELIGIBLE,
         buckets=[
             TemperatureBucketMarket(
-                bucket_market_id="bucket-12-proximity",
-                token_id="yes-token-12-proximity",
-                yes_token_id="yes-token-12-proximity",
-                no_token_id="no-token-12-proximity",
-                condition_id="condition-12-proximity",
+                bucket_market_id="bucket-12-stalled-warming",
+                token_id="yes-token-12-stalled-warming",
+                yes_token_id="yes-token-12-stalled-warming",
+                no_token_id="no-token-12-stalled-warming",
+                condition_id="condition-12-stalled-warming",
                 raw_label="12C",
                 bucket_label="12C",
                 bucket_shape=TemperatureBucketShape.EXACT,
@@ -1294,29 +1393,11 @@ def test_temperature_inventory_maintenance_requires_observed_high_to_be_close_to
                 min_order_size=Decimal("1"),
             ),
             TemperatureBucketMarket(
-                bucket_market_id="bucket-13-proximity",
-                token_id="yes-token-13-proximity",
-                yes_token_id="yes-token-13-proximity",
-                no_token_id="no-token-13-proximity",
-                condition_id="condition-13-proximity",
-                raw_label="13C",
-                bucket_label="13C",
-                bucket_shape=TemperatureBucketShape.EXACT,
-                lower_bound_c=Decimal("13"),
-                upper_bound_c=Decimal("13"),
-                best_bid=Decimal("0.03"),
-                best_ask=Decimal("0.05"),
-                no_best_bid=Decimal("0.94"),
-                no_best_ask=Decimal("0.95"),
-                tick_size=Decimal("0.01"),
-                min_order_size=Decimal("1"),
-            ),
-            TemperatureBucketMarket(
-                bucket_market_id="bucket-18-proximity",
-                token_id="yes-token-18-proximity",
-                yes_token_id="yes-token-18-proximity",
-                no_token_id="no-token-18-proximity",
-                condition_id="condition-18-proximity",
+                bucket_market_id="bucket-18-stalled-warming",
+                token_id="yes-token-18-stalled-warming",
+                yes_token_id="yes-token-18-stalled-warming",
+                no_token_id="no-token-18-stalled-warming",
+                condition_id="condition-18-stalled-warming",
                 raw_label="18C",
                 bucket_label="18C",
                 bucket_shape=TemperatureBucketShape.EXACT,
@@ -1331,27 +1412,13 @@ def test_temperature_inventory_maintenance_requires_observed_high_to_be_close_to
             ),
         ],
     )
-    forecast_observation = OfficialObservationSnapshot(
-        observation_id="obs-observed-stop-loss-proximity",
-        source_name="wunderground.com",
-        status="success",
-        target_date=event.target_date,
-        fetched_at=now,
-        reference_unit="C",
-        latest_observed_temp_c=Decimal("12"),
-        latest_observed_temp_ref=Decimal("12"),
-        latest_observed_bucket_c=12,
-        observed_high_c=Decimal("12"),
-        observed_high_ref=Decimal("12"),
-        observed_high_bucket_c=12,
-    )
     execution = TemperatureExecutionConfig(
         observed_bucket_stop_loss_start_local_time=time(hour=12)
     )
     fair_values = [
         BucketFairValue(
-            pricing_id="pricing-observed-stop-loss-proximity",
-            token_id="no-token-12-proximity",
+            pricing_id="pricing-observed-stop-loss-stalled-warming",
+            token_id="no-token-12-stalled-warming",
             bucket_probability=Decimal("1"),
             fair_value=Decimal("1"),
             entry_price_target=Decimal("0.95"),
@@ -1369,21 +1436,38 @@ def test_temperature_inventory_maintenance_requires_observed_high_to_be_close_to
         )
     ]
 
-    far_forecast = OfficialForecastSnapshot(
-        forecast_id="official-forecast-proximity-far",
+    forecast = OfficialForecastSnapshot(
+        forecast_id="official-forecast-stalled-warming",
         source_name="wunderground.com",
         status="success",
         target_date=event.target_date,
-        fetched_at=now,
-        predicted_high_c=Decimal("15"),
-        predicted_high_ref=Decimal("15"),
+        fetched_at=before_fallback,
+        predicted_high_c=Decimal("18"),
+        predicted_high_ref=Decimal("18"),
         reference_unit="C",
     )
-    far_ledger = PaperExecutionLedger(
+
+    before_observation = OfficialObservationSnapshot(
+        observation_id="obs-observed-stop-loss-stalled-warming-before",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=before_fallback,
+        reference_unit="C",
+        latest_observed_temp_c=Decimal("12"),
+        latest_observed_temp_ref=Decimal("12"),
+        latest_observed_bucket_c=12,
+        latest_observed_at=before_fallback,
+        observed_high_c=Decimal("12"),
+        observed_high_ref=Decimal("12"),
+        observed_high_bucket_c=12,
+        peak_observed_at=datetime(2026, 4, 4, 2, 30, tzinfo=UTC),
+    )
+    before_ledger = PaperExecutionLedger(
         positions={
-            "no-token-12-proximity": PositionThesis(
-                position_id="pos:no-token-12-proximity",
-                token_id="no-token-12-proximity",
+            "no-token-12-stalled-warming": PositionThesis(
+                position_id="pos:no-token-12-stalled-warming",
+                token_id="no-token-12-stalled-warming",
                 status=PositionState.OPEN,
                 resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
                 entry_fair_value=Decimal("1"),
@@ -1393,47 +1477,53 @@ def test_temperature_inventory_maintenance_requires_observed_high_to_be_close_to
                 entry_price=Decimal("0.95"),
                 current_price=Decimal("0.95"),
                 open_size=Decimal("15"),
-                created_at=now,
-                updated_at=now,
+                created_at=before_fallback,
+                updated_at=before_fallback,
             )
         }
     )
-    far_result = TemperatureInventoryMaintenanceService().review_event(
+    before_result = TemperatureInventoryMaintenanceService().review_event(
         event=event,
         fair_values=fair_values,
         forecast_snapshot=_forecast_snapshot(
-            "forecast-observed-stop-loss-proximity-far",
+            "forecast-observed-stop-loss-stalled-warming-before",
             "beijing",
-            "15",
-            official_observation=forecast_observation,
-            official_forecast=far_forecast,
+            "18",
+            official_observation=before_observation,
+            official_forecast=forecast,
         ),
-        ledger=far_ledger,
+        ledger=before_ledger,
         execution=execution,
-        now=now,
+        now=before_fallback,
         configured_order_shares=Decimal("30"),
     )
 
-    assert len(far_result.execution_intents) == 1
-    assert far_result.execution_intents[0].action is ExecutionIntentAction.HOLD
-    assert far_result.execution_intents[0].reason == "ordinary_inventory_below_exit_threshold"
-    assert far_ledger.positions["no-token-12-proximity"].exit_required is False
+    assert len(before_result.execution_intents) == 1
+    assert before_result.execution_intents[0].action is ExecutionIntentAction.HOLD
+    assert before_result.execution_intents[0].reason == "ordinary_inventory_below_exit_threshold"
+    assert before_ledger.positions["no-token-12-stalled-warming"].exit_required is False
 
-    near_forecast = OfficialForecastSnapshot(
-        forecast_id="official-forecast-proximity-near",
+    after_observation = OfficialObservationSnapshot(
+        observation_id="obs-observed-stop-loss-stalled-warming-after",
         source_name="wunderground.com",
         status="success",
         target_date=event.target_date,
-        fetched_at=now,
-        predicted_high_c=Decimal("13"),
-        predicted_high_ref=Decimal("13"),
         reference_unit="C",
+        fetched_at=after_fallback,
+        latest_observed_temp_c=Decimal("12"),
+        latest_observed_temp_ref=Decimal("12"),
+        latest_observed_bucket_c=12,
+        latest_observed_at=after_fallback,
+        observed_high_c=Decimal("12"),
+        observed_high_ref=Decimal("12"),
+        observed_high_bucket_c=12,
+        peak_observed_at=datetime(2026, 4, 4, 5, 30, tzinfo=UTC),
     )
-    near_ledger = PaperExecutionLedger(
+    after_ledger = PaperExecutionLedger(
         positions={
-            "no-token-12-proximity": PositionThesis(
-                position_id="pos:no-token-12-proximity",
-                token_id="no-token-12-proximity",
+            "no-token-12-stalled-warming": PositionThesis(
+                position_id="pos:no-token-12-stalled-warming",
+                token_id="no-token-12-stalled-warming",
                 status=PositionState.OPEN,
                 resolution_state=ResolutionState.AWAITING_OFFICIAL_RESULT,
                 entry_fair_value=Decimal("1"),
@@ -1443,32 +1533,225 @@ def test_temperature_inventory_maintenance_requires_observed_high_to_be_close_to
                 entry_price=Decimal("0.95"),
                 current_price=Decimal("0.95"),
                 open_size=Decimal("15"),
-                created_at=now,
-                updated_at=now,
+                created_at=before_fallback,
+                updated_at=after_fallback,
             )
         }
     )
-    near_result = TemperatureInventoryMaintenanceService().review_event(
+    after_result = TemperatureInventoryMaintenanceService().review_event(
         event=event,
         fair_values=fair_values,
         forecast_snapshot=_forecast_snapshot(
-            "forecast-observed-stop-loss-proximity-near",
+            "forecast-observed-stop-loss-stalled-warming-after",
             "beijing",
-            "13",
-            official_observation=forecast_observation,
-            official_forecast=near_forecast,
+            "18",
+            official_observation=after_observation,
+            official_forecast=forecast,
         ),
-        ledger=near_ledger,
+        ledger=after_ledger,
         execution=execution,
+        now=after_fallback,
+        configured_order_shares=Decimal("30"),
+    )
+
+    assert len(after_result.execution_intents) == 1
+    assert after_result.execution_intents[0].action is ExecutionIntentAction.EXIT
+    assert after_result.execution_intents[0].reason == "required_exit"
+    assert after_result.execution_intents[0].price == Decimal("0.94")
+    assert after_ledger.positions["no-token-12-stalled-warming"].exit_required is True
+
+
+def test_temperature_inventory_maintenance_holds_buenos_aires_warming_through_before_fallback() -> None:
+    now = datetime(2026, 4, 4, 16, 33, tzinfo=UTC)  # 13:33 Buenos Aires
+    event = _exact_no_event(
+        "buenos-aires-warming-through",
+        city_key="buenos aires",
+        timezone="America/Argentina/Buenos_Aires",
+        target_date=date(2026, 4, 4),
+        buckets=[21, 22],
+    )
+    token_id = "no-token-21-buenos-aires-warming-through"
+    observation = OfficialObservationSnapshot(
+        observation_id="obs-buenos-aires-warming-through",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        reference_unit="C",
+        latest_observed_temp_c=Decimal("21"),
+        latest_observed_temp_ref=Decimal("21"),
+        latest_observed_bucket_c=21,
+        latest_observed_at=now,
+        observed_high_c=Decimal("21"),
+        observed_high_ref=Decimal("21"),
+        observed_high_bucket_c=21,
+        peak_observed_at=now,
+    )
+    forecast = OfficialForecastSnapshot(
+        forecast_id="official-forecast-buenos-aires-warming-through",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        predicted_high_c=Decimal("22"),
+        predicted_high_ref=Decimal("22"),
+        reference_unit="C",
+    )
+    ledger = PaperExecutionLedger(
+        positions={token_id: _buy_no_position(token_id, now=now)}
+    )
+
+    result = TemperatureInventoryMaintenanceService().review_event(
+        event=event,
+        fair_values=[
+            _buy_no_exit_fair_value(
+                token_id,
+                pricing_id="pricing-buenos-aires-warming-through",
+            )
+        ],
+        forecast_snapshot=_forecast_snapshot(
+            "forecast-buenos-aires-warming-through",
+            "buenos aires",
+            "22",
+            official_observation=observation,
+            official_forecast=forecast,
+        ),
+        ledger=ledger,
+        execution=TemperatureExecutionConfig(
+            observed_bucket_stop_loss_start_local_time=time(hour=11)
+        ),
         now=now,
         configured_order_shares=Decimal("30"),
     )
 
-    assert len(near_result.execution_intents) == 1
-    assert near_result.execution_intents[0].action is ExecutionIntentAction.EXIT
-    assert near_result.execution_intents[0].reason == "required_exit"
-    assert near_result.execution_intents[0].price == Decimal("0.94")
-    assert near_ledger.positions["no-token-12-proximity"].exit_required is True
+    assert len(result.execution_intents) == 1
+    assert result.execution_intents[0].action is ExecutionIntentAction.HOLD
+    assert result.execution_intents[0].reason == "ordinary_inventory_below_exit_threshold"
+    assert ledger.positions[token_id].exit_required is False
+
+
+def test_temperature_inventory_maintenance_uses_clouds_to_adjust_stalled_warming_confirmation() -> None:
+    now = datetime(2026, 4, 4, 8, 10, tzinfo=UTC)  # 16:10 Asia/Shanghai
+    event = _exact_no_event(
+        "cloud-adjusted-warming-stall",
+        city_key="beijing",
+        timezone="Asia/Shanghai",
+        target_date=date(2026, 4, 4),
+        buckets=[16, 18],
+    )
+    token_id = "no-token-16-cloud-adjusted-warming-stall"
+    forecast = OfficialForecastSnapshot(
+        forecast_id="official-forecast-cloud-adjusted-warming-stall",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        predicted_high_c=Decimal("18"),
+        predicted_high_ref=Decimal("18"),
+        reference_unit="C",
+    )
+    clear_observation = OfficialObservationSnapshot(
+        observation_id="obs-clear-cloud-adjusted-warming-stall",
+        source_name="wunderground.com",
+        status="success",
+        target_date=event.target_date,
+        fetched_at=now,
+        reference_unit="C",
+        latest_observed_temp_c=Decimal("16"),
+        latest_observed_temp_ref=Decimal("16"),
+        latest_observed_bucket_c=16,
+        latest_observed_at=now,
+        observed_high_c=Decimal("16"),
+        observed_high_ref=Decimal("16"),
+        observed_high_bucket_c=16,
+        minutes_since_peak=75,
+        hourly_points=[
+            _hourly_point(
+                "2026-04-04T16:10:00+08:00",
+                temp_c="16",
+                cloud_cover_text="CAVOK",
+                raw_report="METAR ZBAA 040810Z CAVOK",
+            )
+        ],
+    )
+    clear_ledger = PaperExecutionLedger(
+        positions={token_id: _buy_no_position(token_id, now=now)}
+    )
+
+    clear_result = TemperatureInventoryMaintenanceService().review_event(
+        event=event,
+        fair_values=[
+            _buy_no_exit_fair_value(
+                token_id,
+                pricing_id="pricing-clear-cloud-adjusted-warming-stall",
+            )
+        ],
+        forecast_snapshot=_forecast_snapshot(
+            "forecast-clear-cloud-adjusted-warming-stall",
+            "beijing",
+            "18",
+            official_observation=clear_observation,
+            official_forecast=forecast,
+        ),
+        ledger=clear_ledger,
+        execution=TemperatureExecutionConfig(
+            observed_bucket_stop_loss_start_local_time=time(hour=11)
+        ),
+        now=now,
+        configured_order_shares=Decimal("30"),
+    )
+
+    assert len(clear_result.execution_intents) == 1
+    assert clear_result.execution_intents[0].action is ExecutionIntentAction.HOLD
+    assert clear_result.execution_intents[0].reason == "ordinary_inventory_below_exit_threshold"
+    assert clear_ledger.positions[token_id].exit_required is False
+
+    blocked_observation = clear_observation.model_copy(
+        update={
+            "observation_id": "obs-blocked-cloud-adjusted-warming-stall",
+            "minutes_since_peak": 50,
+            "hourly_points": [
+                _hourly_point(
+                    "2026-04-04T16:10:00+08:00",
+                    temp_c="16",
+                    cloud_cover_text="BKN010",
+                    cloud_base_ft=1000,
+                    raw_report="METAR ZBAA 040810Z 09008KT 5000 RA BKN010",
+                )
+            ],
+        }
+    )
+    blocked_ledger = PaperExecutionLedger(
+        positions={token_id: _buy_no_position(token_id, now=now)}
+    )
+    blocked_result = TemperatureInventoryMaintenanceService().review_event(
+        event=event,
+        fair_values=[
+            _buy_no_exit_fair_value(
+                token_id,
+                pricing_id="pricing-blocked-cloud-adjusted-warming-stall",
+            )
+        ],
+        forecast_snapshot=_forecast_snapshot(
+            "forecast-blocked-cloud-adjusted-warming-stall",
+            "beijing",
+            "18",
+            official_observation=blocked_observation,
+            official_forecast=forecast,
+        ),
+        ledger=blocked_ledger,
+        execution=TemperatureExecutionConfig(
+            observed_bucket_stop_loss_start_local_time=time(hour=11)
+        ),
+        now=now,
+        configured_order_shares=Decimal("30"),
+    )
+
+    assert len(blocked_result.execution_intents) == 1
+    assert blocked_result.execution_intents[0].action is ExecutionIntentAction.EXIT
+    assert blocked_result.execution_intents[0].reason == "required_exit"
+    assert blocked_result.execution_intents[0].price == Decimal("0.94")
+    assert blocked_ledger.positions[token_id].exit_required is True
 
 
 def test_temperature_inventory_maintenance_waits_for_predicted_peak_window_before_observed_stop_loss() -> None:
@@ -1538,9 +1821,11 @@ def test_temperature_inventory_maintenance_waits_for_predicted_peak_window_befor
         latest_observed_temp_c=Decimal("12"),
         latest_observed_temp_ref=Decimal("12"),
         latest_observed_bucket_c=12,
+        latest_observed_at=observation_time,
         observed_high_c=Decimal("12"),
         observed_high_ref=Decimal("12"),
         observed_high_bucket_c=12,
+        peak_observed_at=observation_time,
     )
     near_forecast = OfficialForecastSnapshot(
         forecast_id="official-forecast-peak-window",
@@ -1666,7 +1951,7 @@ def test_temperature_inventory_maintenance_waits_for_predicted_peak_window_befor
         ),
         ledger=after_window_ledger,
         execution=execution,
-        now=datetime(2026, 4, 4, 5, 5, tzinfo=UTC),  # 13:05 Asia/Shanghai
+        now=datetime(2026, 4, 4, 8, 5, tzinfo=UTC),  # 16:05 Asia/Shanghai
         configured_order_shares=Decimal("30"),
     )
 
@@ -1838,7 +2123,7 @@ def test_temperature_inventory_maintenance_keeps_observed_stop_loss_gated_until_
 
 
 def test_temperature_inventory_maintenance_ignores_stale_provider_peak_window_for_observed_stop_loss() -> None:
-    now = datetime(2026, 4, 4, 3, 5, tzinfo=UTC)  # 11:05 Asia/Shanghai
+    now = datetime(2026, 4, 4, 7, 5, tzinfo=UTC)  # 15:05 Asia/Shanghai
     event = TemperatureMarketEvent(
         market_event_id="event-observed-stop-loss-stale-peak-window",
         city_key="beijing",

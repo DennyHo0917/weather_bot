@@ -35,7 +35,7 @@ This file documents the temperature runtime knobs that matter for current behavi
   - optional CSV; currently supports `aviationweather`.
   - when enabled, Wunderground official observation snapshots include
     supplementary AviationWeather METAR observations with raw reports and cloud
-    layers for audit/replay only.
+    layers for audit/replay and observed-bucket stop-loss confirmation.
 - `POLYMARKET_TEMPERATURE_SUPPLEMENTARY_OBSERVATION_TIMEOUT_SECONDS`
   - timeout for supplementary observation fetches; timeout/failure is recorded
     as audit metadata and does not fail the primary official observation.
@@ -76,11 +76,22 @@ active environment override for this fee rate.
 - `POLYMARKET_TEMPERATURE_ENTRY_BUFFER_TICKS`
 - `POLYMARKET_TEMPERATURE_EXIT_BUFFER_TICKS`
 - `POLYMARKET_TEMPERATURE_OBSERVED_BUCKET_STOP_LOSS_START_LOCAL_TIME`
+- `POLYMARKET_TEMPERATURE_OBSERVED_BUCKET_STOP_LOSS_CONFIRMATION_MINUTES`
+- `POLYMARKET_TEMPERATURE_OBSERVED_BUCKET_STOP_LOSS_FALLBACK_LOCAL_TIME`
 - `POLYMARKET_TEMPERATURE_MAX_REPRICES_PER_ORDER`
 - `POLYMARKET_TEMPERATURE_REPRICE_STEP_TICKS`
 - `POLYMARKET_TEMPERATURE_MIN_QUOTE_LIFETIME_SECONDS`
 - `POLYMARKET_TEMPERATURE_MIN_LIFECYCLE_T1_CYCLES`
 - `POLYMARKET_TEMPERATURE_MAX_UNFILLED_CHURN_PER_EVENT`
+
+Observed-bucket stop loss is only for ordinary `buy_no` inventory. The runtime
+opens it no earlier than the configured start time and, when fresh provider
+hourly forecasts are available, no earlier than predicted peak time plus the
+confirmation minutes. Without a usable provider peak, it falls back to the
+fallback local time. If the official forecast still points above the observed
+bucket, the runtime treats an exact observed hit as possible warming-through
+until the observed high has stalled for the confirmation window; clear cloud
+signals extend that wait and blocked cloud / rain / fog signals shorten it.
 
 The previous next-day re-anchor controls have been removed from the runtime and no longer belong in the active contract.
 

@@ -138,6 +138,8 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
     t1_seconds: int = 180
     max_quote_age_seconds: int = 900
     observed_bucket_stop_loss_start_local_time: time = time(hour=11)
+    observed_bucket_stop_loss_confirmation_minutes: int = 60
+    observed_bucket_stop_loss_fallback_local_time: time = time(hour=15)
     buy_yes: bool = True
     buy_no: bool = False
     breakout_enabled: bool = True
@@ -162,6 +164,10 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
             raise ConfigurationError("max_quote_age_seconds must be greater than t1_seconds")
         if self.min_quote_lifetime_seconds > self.t1_seconds:
             raise ConfigurationError("min_quote_lifetime_seconds must be <= t1_seconds")
+        if self.observed_bucket_stop_loss_confirmation_minutes < 0:
+            raise ConfigurationError(
+                "observed_bucket_stop_loss_confirmation_minutes must be >= 0"
+            )
         if not Decimal("0") < self.buy_no_min_entry_price < Decimal("1"):
             raise ConfigurationError("buy_no_min_entry_price must be between 0 and 1")
         if not Decimal("0") < self.buy_no_max_entry_price < Decimal("1"):
@@ -309,6 +315,12 @@ def load_temperature_strategy_config(
             max_quote_age_seconds=settings.polymarket_temperature_max_quote_age_seconds,
             observed_bucket_stop_loss_start_local_time=(
                 settings.polymarket_temperature_observed_bucket_stop_loss_start_local_time_value
+            ),
+            observed_bucket_stop_loss_confirmation_minutes=(
+                settings.polymarket_temperature_observed_bucket_stop_loss_confirmation_minutes
+            ),
+            observed_bucket_stop_loss_fallback_local_time=(
+                settings.polymarket_temperature_observed_bucket_stop_loss_fallback_local_time_value
             ),
             buy_yes=settings.polymarket_temperature_buy_yes,
             buy_no=settings.polymarket_temperature_buy_no,

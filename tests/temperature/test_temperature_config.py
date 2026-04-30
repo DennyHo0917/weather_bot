@@ -21,6 +21,8 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_same_day_observation_max_age_minutes=90,
         polymarket_temperature_same_day_observation_min_points_after_guard=2,
         polymarket_temperature_observed_bucket_stop_loss_start_local_time="11:00",
+        polymarket_temperature_observed_bucket_stop_loss_confirmation_minutes=75,
+        polymarket_temperature_observed_bucket_stop_loss_fallback_local_time="15:30",
         polymarket_temperature_alpha_enabled=False,
         polymarket_temperature_alpha_min_feature_coverage=Decimal("0.80"),
         polymarket_temperature_entry_ev_threshold=Decimal("0.04"),
@@ -67,6 +69,11 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.pricing.entry_ev_threshold == Decimal("0.04")
     assert config.execution.t1_seconds == 180
     assert config.execution.observed_bucket_stop_loss_start_local_time == time(hour=11)
+    assert config.execution.observed_bucket_stop_loss_confirmation_minutes == 75
+    assert config.execution.observed_bucket_stop_loss_fallback_local_time == time(
+        hour=15,
+        minute=30,
+    )
     assert config.execution.buy_yes is True
     assert config.execution.buy_no is False
     assert config.execution.buy_no_min_entry_price == Decimal("0.60")
@@ -340,16 +347,37 @@ def test_load_temperature_strategy_config_rejects_nonpositive_supplementary_aler
         load_temperature_strategy_config(env_settings=settings)
 
 
-def test_load_temperature_strategy_config_reads_observed_bucket_stop_loss_start_local_time() -> None:
+def test_load_temperature_strategy_config_reads_observed_bucket_stop_loss_settings() -> None:
     settings = EnvSettings(
         polymarket_temperature_target_cities="Shanghai",
         polymarket_temperature_buy_yes=True,
         polymarket_temperature_observed_bucket_stop_loss_start_local_time="12:00",
+        polymarket_temperature_observed_bucket_stop_loss_confirmation_minutes=45,
+        polymarket_temperature_observed_bucket_stop_loss_fallback_local_time="15:15",
     )
 
     config = load_temperature_strategy_config(env_settings=settings)
 
     assert config.execution.observed_bucket_stop_loss_start_local_time == time(hour=12)
+    assert config.execution.observed_bucket_stop_loss_confirmation_minutes == 45
+    assert config.execution.observed_bucket_stop_loss_fallback_local_time == time(
+        hour=15,
+        minute=15,
+    )
+
+
+def test_load_temperature_strategy_config_rejects_negative_observed_bucket_confirmation() -> None:
+    settings = EnvSettings(
+        polymarket_temperature_target_cities="Shanghai",
+        polymarket_temperature_buy_yes=True,
+        polymarket_temperature_observed_bucket_stop_loss_confirmation_minutes=-1,
+    )
+
+    with pytest.raises(
+        ConfigurationError,
+        match="observed_bucket_stop_loss_confirmation_minutes",
+    ):
+        load_temperature_strategy_config(env_settings=settings)
 
 
 def test_load_temperature_strategy_config_accepts_retired_risk_caps() -> None:

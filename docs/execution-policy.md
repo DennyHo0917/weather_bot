@@ -42,6 +42,12 @@ the same fee-adjusted EV before risk approval.
 - Passive exits are built from fair value and the current ask.
 - If the position has reached the configured passive-exit inventory threshold, the exit quote can be forced to `0.99`.
 - `required_exit` may use `best_bid` when available, which is more aggressive than the passive path.
+- Ordinary `buy_no` observed-bucket stop loss is gated by local time, predicted
+  peak time plus confirmation, or a fallback local time when no fresh provider
+  peak is available. If the forecast still points above the observed bucket, the
+  runtime delays the required exit while the move can still be warming-through;
+  observed stalling then re-enables the stop, with clear clouds extending and
+  blocked cloud / rain / fog shortening the confirmation window.
 
 ## Maker-Only Reality
 

@@ -51,4 +51,7 @@ Price each temperature bucket from the internal forecast distribution and trade 
 
 - Passive exits are preferred.
 - Required exits may use more aggressive pricing than passive exits.
-- Same-day observed-bucket adjacency can force a `buy_no` position into exit-required maintenance.
+- Same-day exact observed-bucket hits can force ordinary `buy_no` inventory into
+  exit-required maintenance after the dynamic peak / fallback confirmation gate.
+  When the forecast still calls for a higher bucket, the hit is treated as
+  possible warming-through until observed warming stalls long enough.
