@@ -63,7 +63,7 @@ _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
 _SAME_DAY_TAIL_PULLBACK_CONFIRMATION_C = Decimal("0.2")
-_SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME = timedelta(hours=2)
+_SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME = timedelta(hours=3)
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 

@@ -4768,7 +4768,7 @@ def test_temperature_entry_cycle_ignores_pullback_signal_for_fahrenheit_markets_
     assert result.execution_intents == []
 
 
-def test_same_day_buy_no_forecast_window_opens_two_hours_before_predicted_peak() -> None:
+def test_same_day_buy_no_forecast_window_opens_three_hours_before_predicted_peak() -> None:
     event = _event().model_copy(
         update={
             "city_key": "nyc",
@@ -4784,7 +4784,7 @@ def test_same_day_buy_no_forecast_window_opens_two_hours_before_predicted_peak()
                 target_date=event.target_date,
                 fetched_at=datetime(2026, 4, 1, 5, 0, tzinfo=UTC),
                 predicted_high_c=Decimal("21"),
-                metadata={"predicted_peak_local_time": "05:00"},
+                metadata={"predicted_peak_local_time": "06:00"},
             )
         }
     )
@@ -4802,7 +4802,7 @@ def test_same_day_buy_no_forecast_window_opens_two_hours_before_predicted_peak()
         forecast_snapshot=forecast_snapshot.model_copy(
             update={
                 "official_forecast": forecast_snapshot.official_forecast.model_copy(
-                    update={"metadata": {"predicted_peak_local_time": "04:00"}}
+                    update={"metadata": {"predicted_peak_local_time": "05:00"}}
                 )
             }
         ),
