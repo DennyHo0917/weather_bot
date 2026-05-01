@@ -41,10 +41,17 @@ Price each temperature bucket from the internal forecast distribution and trade 
   - triggered from the first official pullback that invalidates higher buckets.
 - `buy_yes`
   - still priced and ranked, but not currently executed by the batch scheduler.
+  - protected-band YES baskets are recorded as paper-only observations in live
+    runs when the live YES ask sum across still-possible protected buckets is
+    below 1.0; these records do not create trade candidates or execution
+    intents.
 
 ## Forecast And Pricing
 
 - `buy_yes` analysis uses the configured multi-provider forecast ensemble.
+- protected-band YES basket paper logging uses Wunderground official forecast /
+  observation anchors and live YES asks, so it remains available in buy-no-only
+  runtimes.
 - `buy_no` execution paths use Wunderground official forecast / observation data;
   they do not depend on the configured primary provider ensemble when `buy_yes`
   is disabled.

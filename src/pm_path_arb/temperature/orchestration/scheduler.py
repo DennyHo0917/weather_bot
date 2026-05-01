@@ -58,6 +58,18 @@ def _increment_count(counts: dict[str, int], key: str, amount: int = 1) -> None:
     counts[key] = counts.get(key, 0) + amount
 
 
+def _merge_count_maps(*count_maps: dict[str, int] | None) -> dict[str, int]:
+    merged: dict[str, int] = {}
+    for count_map in count_maps:
+        if not count_map:
+            continue
+        for key, value in count_map.items():
+            if value <= 0:
+                continue
+            merged[key] = merged.get(key, 0) + value
+    return merged
+
+
 def _is_position_maintenance_intent(intent: ExecutionIntent) -> bool:
     return intent.position_id is not None and (
         intent.order_id is not None
@@ -220,6 +232,7 @@ class TemperaturePaperBatchResult(TemperatureBaseModel):
     ledger: PaperExecutionLedger = Field(default_factory=PaperExecutionLedger)
     exposure: TemperatureExposureSnapshot
     ordinary_buy_no_path_counts: dict[str, int] = Field(default_factory=dict)
+    yes_band_paper_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class TemperaturePaperScheduler:
@@ -258,6 +271,7 @@ class TemperaturePaperScheduler:
         working_exposure = exposure.model_copy(deep=True)
         outputs: list[TemperaturePaperCycleOutput] = []
         ordinary_buy_no_path_counts: dict[str, int] = {}
+        yes_band_paper_counts: dict[str, int] = {}
         ordered_inputs = sorted(
             cycle_inputs,
             key=lambda item: (
@@ -327,6 +341,10 @@ class TemperaturePaperScheduler:
                     ),
                     remaining_t1_cycles=cycle_input.remaining_t1_cycles,
                 )
+            )
+            yes_band_paper_counts = _merge_count_maps(
+                yes_band_paper_counts,
+                cycle_result.yes_band_paper_counts,
             )
             execution_result = None
             approved_side_by_candidate_id = {
@@ -432,4 +450,5 @@ class TemperaturePaperScheduler:
             ledger=working_ledger,
             exposure=working_exposure,
             ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
+            yes_band_paper_counts=yes_band_paper_counts,
         )

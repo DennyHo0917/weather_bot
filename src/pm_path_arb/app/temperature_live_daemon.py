@@ -149,6 +149,16 @@ def _ordinary_buy_no_path_counts_from_session_result(session_result) -> dict[str
     return _merge_same_day_no_skip_counts(count_map)
 
 
+def _yes_band_paper_counts_from_session_result(session_result) -> dict[str, int]:
+    if session_result is None:
+        return {}
+    count_map = getattr(session_result, "yes_band_paper_counts", None)
+    if not count_map:
+        batch_result = getattr(session_result, "batch_result", None)
+        count_map = getattr(batch_result, "yes_band_paper_counts", None)
+    return _merge_same_day_no_skip_counts(count_map)
+
+
 def _ordinary_buy_no_path_counts_from_forecast_steps(
     *,
     steps,
@@ -444,6 +454,7 @@ class TemperatureLiveCycleReport(BaseModel):
     approved_buy_no_count: int = 0
     same_day_no_skip_counts: dict[str, int] = Field(default_factory=dict)
     ordinary_buy_no_path_counts: dict[str, int] = Field(default_factory=dict)
+    yes_band_paper_counts: dict[str, int] = Field(default_factory=dict)
     submitted_entry_count: int = 0
     filled_entry_count: int = 0
     submitted_exit_count: int = 0
@@ -1490,6 +1501,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             ordinary_buy_no_path_counts,
             _ordinary_buy_no_path_counts_from_session_result(session_result),
         )
+        yes_band_paper_counts = _yes_band_paper_counts_from_session_result(session_result)
         if settlement is not None:
             warnings.extend(settlement.warnings)
         return TemperatureLiveCycleReport(
@@ -1512,6 +1524,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             approved_buy_no_count=execution_summary.approved_buy_no_count,
             same_day_no_skip_counts=same_day_no_skip_counts,
             ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
+            yes_band_paper_counts=yes_band_paper_counts,
             submitted_entry_count=execution_summary.submitted_entry_count,
             filled_entry_count=execution_summary.filled_entry_count,
             submitted_exit_count=execution_summary.submitted_exit_count,
@@ -3391,6 +3404,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
             report.ordinary_buy_no_path_counts,
             _ordinary_buy_no_path_counts_from_session_result(session_result),
         )
+        yes_band_paper_counts = _merge_same_day_no_skip_counts(
+            report.yes_band_paper_counts,
+            _yes_band_paper_counts_from_session_result(session_result),
+        )
         return report.model_copy(
             update={
                 "finished_at": utc_now().isoformat(),
@@ -3411,6 +3428,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 ),
                 "same_day_no_skip_counts": same_day_no_skip_counts,
                 "ordinary_buy_no_path_counts": ordinary_buy_no_path_counts,
+                "yes_band_paper_counts": yes_band_paper_counts,
                 "intent_rows": list(report.intent_rows) + execution_summary.intent_rows,
             }
         )

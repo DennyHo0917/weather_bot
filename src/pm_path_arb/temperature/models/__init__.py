@@ -29,6 +29,7 @@ from pm_path_arb.temperature.models.system import (
     PricingSnapshot,
     TemperatureSameDayNoAnchorState,
     TemperatureRun,
+    TemperatureYesBandPaperRecord,
 )
 
 __all__ = [
@@ -62,5 +63,6 @@ __all__ = [
     "TemperatureOrder",
     "TemperatureSameDayNoAnchorState",
     "TemperatureRun",
+    "TemperatureYesBandPaperRecord",
     "TradeCandidate",
 ]

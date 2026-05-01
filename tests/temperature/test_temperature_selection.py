@@ -261,6 +261,55 @@ def test_top_k_selection_service_reports_ordinary_buy_no_preview_gate_diagnostic
     assert diagnostics["selection_top_k_filtered_ordinary_buy_no_input"] == 1
 
 
+def test_top_k_selection_service_keeps_qualified_yes_band_paper_inputs_without_tokens() -> None:
+    london = _event("event-london", "london", "token-london")
+    madrid = _event("event-madrid", "madrid", "token-madrid")
+    service = TemperatureTopKSelectionService(
+        preview_cycle_service=_FakePreviewCycleService(
+            {
+                london.market_event_id: _preview(london, final_score="0.09"),
+                madrid.market_event_id: SimpleNamespace(
+                    risk_batch=SimpleNamespace(approved=[]),
+                    candidate_envelopes=[],
+                    scored_opportunities=[],
+                    same_day_no_skip_counts={"protected_band": 3},
+                    yes_band_paper_counts={
+                        "yes_band_paper_record": 1,
+                        "yes_band_paper_qualified": 1,
+                    },
+                    yes_band_paper_records=[
+                        SimpleNamespace(qualified=True, reason="basket_cost_below_one")
+                    ],
+                ),
+            }
+        )
+    )
+
+    filtered_inputs, selected_scores, diagnostics = service.filter_cycle_inputs_with_diagnostics(
+        cycle_inputs=[_cycle_input(london), _cycle_input(madrid)],
+        top_k=1,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        alpha=None,
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=datetime(2026, 4, 1, 12, tzinfo=UTC),
+    )
+
+    assert [score.token_id for score in selected_scores] == ["token-london"]
+    assert [cycle_input.event.market_event_id for cycle_input in filtered_inputs] == [
+        "event-london",
+        "event-madrid",
+    ]
+    assert filtered_inputs[0].allowed_token_ids == ("token-london",)
+    assert filtered_inputs[1].allowed_token_ids == ()
+    assert diagnostics["selection_preview_yes_band_paper_qualified"] == 1
+    assert diagnostics["selection_forced_yes_band_paper_input"] == 1
+    assert diagnostics["selection_kept_yes_band_paper_input"] == 1
+
+
 def test_top_k_selection_service_keeps_forced_same_day_buy_no_tokens() -> None:
     london = _event("event-london", "london", "token-london")
     madrid = _event("event-madrid", "madrid", "token-madrid")

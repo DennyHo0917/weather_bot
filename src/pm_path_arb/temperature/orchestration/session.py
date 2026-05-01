@@ -55,6 +55,7 @@ class TemperaturePaperSessionResult(TemperatureBaseModel):
     replay_dataset_path: Path | None = None
     same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] = Field(default_factory=dict)
     ordinary_buy_no_path_counts: dict[str, int] = Field(default_factory=dict)
+    yes_band_paper_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class TemperaturePaperSessionStep(TemperatureBaseModel):
@@ -339,6 +340,7 @@ class TemperaturePaperSessionService:
         }
         step_results: list[TemperaturePaperBatchResult] = []
         ordinary_buy_no_path_counts: dict[str, int] = {}
+        yes_band_paper_counts: dict[str, int] = {}
         for step in ordered_steps:
             effective_cycle_inputs = [
                 self._annotate_cycle_input_strategy(
@@ -398,6 +400,10 @@ class TemperaturePaperSessionService:
                 ordinary_buy_no_path_counts,
                 batch_result.ordinary_buy_no_path_counts,
             )
+            yes_band_paper_counts = _merge_count_maps(
+                yes_band_paper_counts,
+                batch_result.yes_band_paper_counts,
+            )
             working_exposure = batch_result.exposure
             working_ledger = batch_result.ledger
             working_same_day_no_anchor_states = self._merge_same_day_no_anchor_states(
@@ -410,6 +416,7 @@ class TemperaturePaperSessionService:
             ledger=working_ledger or PaperExecutionLedger(),
             exposure=working_exposure,
             ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
+            yes_band_paper_counts=yes_band_paper_counts,
         )
 
         replay_dataset_path = None
@@ -429,6 +436,7 @@ class TemperaturePaperSessionService:
             replay_dataset_path=replay_dataset_path,
             same_day_no_anchor_states=working_same_day_no_anchor_states,
             ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
+            yes_band_paper_counts=yes_band_paper_counts,
         )
 
     @staticmethod

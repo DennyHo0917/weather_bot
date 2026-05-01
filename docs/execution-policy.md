@@ -26,6 +26,8 @@ the same fee-adjusted EV before risk approval.
 
 - The planner can emit both `buy_yes` and `buy_no` entry intents.
 - The batch scheduler currently forwards only risk-approved `buy_no` entry intents to execution.
+- Protected-band YES basket observations are paper-only records. They are kept
+  out of `ExecutionIntent` generation and cannot be submitted by live execution.
 
 ## Repricing
 

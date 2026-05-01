@@ -30,6 +30,7 @@ from pm_path_arb.temperature.execution import TemperatureExecutionPlanner
 from pm_path_arb.temperature.models import (
     TemperatureCityProfile,
     TemperatureSameDayNoAnchorState,
+    TemperatureYesBandPaperRecord,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.decisions import ExecutionIntent, TradeCandidate
@@ -311,6 +312,161 @@ def _same_day_observation_buy_no_data_block_reason(
     if observation.observed_high_c is None:
         return "observed_high_missing"
     return None
+
+
+def _band_probability_from_distribution(
+    distribution: TemperatureDistribution,
+    *,
+    lower_bound: int,
+    upper_bound: int,
+    unit: str,
+) -> Decimal:
+    probability = Decimal("0")
+    target_unit = unit.upper()
+    for temp_c, bucket_probability in distribution.probabilities_by_temp_c.items():
+        if bucket_probability <= 0:
+            continue
+        temp_c_decimal = Decimal(temp_c)
+        bucket_value = (
+            round_temperature_bucket_for_unit(_to_fahrenheit(temp_c_decimal), unit=target_unit)
+            if target_unit == "F"
+            else round_temperature_bucket_for_unit(temp_c_decimal, unit=target_unit)
+        )
+        if lower_bound <= bucket_value <= upper_bound:
+            probability += bucket_probability
+    return probability
+
+
+def _build_same_day_yes_band_paper_records(
+    *,
+    event: TemperatureMarketEvent,
+    distribution: TemperatureDistribution,
+    forecast_snapshot: ForecastSnapshot,
+    protected_predicted_buckets: tuple[int, ...],
+    now: datetime,
+    fee_rate_bps: Decimal = Decimal("0"),
+) -> tuple[list[TemperatureYesBandPaperRecord], dict[str, int]]:
+    counts: dict[str, int] = {}
+    _increment_same_day_no_skip(counts, "yes_band_paper_input")
+    if not _is_same_local_day(event=event, now=now):
+        _increment_same_day_no_skip(counts, "yes_band_paper_skip_not_same_local_day")
+        return [], counts
+    window_block_reason = _same_day_buy_no_forecast_window_block_reason(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        now=now,
+    )
+    if window_block_reason is not None:
+        _increment_same_day_no_skip(counts, f"yes_band_paper_skip_{window_block_reason}")
+        return [], counts
+    if not protected_predicted_buckets:
+        _increment_same_day_no_skip(counts, "yes_band_paper_skip_protected_anchor_bucket_missing")
+        return [], counts
+    observation_data_block_reason = _same_day_observation_buy_no_data_block_reason(
+        forecast_snapshot=forecast_snapshot,
+    )
+    if observation_data_block_reason is not None:
+        _increment_same_day_no_skip(counts, f"yes_band_paper_skip_{observation_data_block_reason}")
+        return [], counts
+
+    observation = forecast_snapshot.official_observation
+    official_forecast = forecast_snapshot.official_forecast
+    market_unit = _market_reference_unit(event)
+    records: list[TemperatureYesBandPaperRecord] = []
+    seen_bucket_sets: set[tuple[str, ...]] = set()
+    for protected_bucket in protected_predicted_buckets:
+        lower_bound, upper_bound = _protected_band_bounds(
+            event=event,
+            predicted_bucket=protected_bucket,
+            unit=market_unit,
+        )
+        band_buckets = [
+            bucket
+            for bucket in event.buckets
+            if _bucket_intersects_band(
+                bucket=bucket,
+                lower_bound=lower_bound,
+                upper_bound=upper_bound,
+                unit=market_unit,
+            )
+            and not bucket_invalidated_by_observed_high(bucket, observation)
+        ]
+        if not band_buckets:
+            _increment_same_day_no_skip(counts, "yes_band_paper_skip_no_live_band_bucket")
+            continue
+        bucket_token_ids = [bucket.primary_yes_token_id for bucket in band_buckets]
+        bucket_set_key = tuple(bucket_token_ids)
+        if bucket_set_key in seen_bucket_sets:
+            continue
+        seen_bucket_sets.add(bucket_set_key)
+
+        yes_asks = [bucket.best_ask for bucket in band_buckets]
+        missing_ask = any(ask is None for ask in yes_asks)
+        basket_cost = None if missing_ask else sum((ask for ask in yes_asks if ask is not None), Decimal("0"))
+        fee_cost = (
+            Decimal("0")
+            if basket_cost is None
+            else sum(
+                (estimate_fee_cost(ask, fee_rate_bps=fee_rate_bps) for ask in yes_asks if ask is not None),
+                Decimal("0"),
+            )
+        )
+        in_band_probability = _band_probability_from_distribution(
+            distribution,
+            lower_bound=lower_bound,
+            upper_bound=upper_bound,
+            unit=market_unit,
+        )
+        ev_net_entry = (
+            None
+            if basket_cost is None
+            else in_band_probability - basket_cost - fee_cost
+        )
+        qualified = basket_cost is not None and basket_cost < Decimal("1")
+        if missing_ask:
+            reason = "yes_ask_missing"
+        elif qualified:
+            reason = "basket_cost_below_one"
+        else:
+            reason = "basket_cost_at_or_above_one"
+
+        record = TemperatureYesBandPaperRecord(
+            record_id=(
+                f"yes-band-paper:{event.market_event_id}:"
+                f"{protected_bucket}:{now.isoformat()}"
+            ),
+            market_event_id=event.market_event_id,
+            city_key=event.city_key,
+            target_date=event.target_date,
+            forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+            created_at=now,
+            reference_unit=market_unit,
+            protected_anchor_bucket=protected_bucket,
+            band_lower=lower_bound,
+            band_upper=upper_bound,
+            bucket_token_ids=bucket_token_ids,
+            bucket_labels=[bucket.bucket_label for bucket in band_buckets],
+            yes_asks=yes_asks,
+            basket_cost=basket_cost,
+            fee_cost=fee_cost,
+            in_band_probability=in_band_probability,
+            ev_net_entry=ev_net_entry,
+            qualified=qualified,
+            reason=reason,
+            observed_high_c=None if observation is None else observation.observed_high_c,
+            latest_observed_temp_c=(
+                None if observation is None else observation.latest_observed_temp_c
+            ),
+            predicted_high_c=(
+                None if official_forecast is None else official_forecast.predicted_high_c
+            ),
+        )
+        records.append(record)
+        _increment_same_day_no_skip(counts, "yes_band_paper_record")
+        _increment_same_day_no_skip(counts, f"yes_band_paper_{reason}")
+        if qualified:
+            _increment_same_day_no_skip(counts, "yes_band_paper_qualified")
+    return records, counts
 
 
 def _same_day_buy_no_forecast_window_block_reason(
@@ -1099,6 +1255,8 @@ class TemperatureEntryCycleResult(TemperatureBaseModel):
     candidate_transitions: list[StateTransitionRecord] = Field(default_factory=list)
     same_day_no_anchor_state: TemperatureSameDayNoAnchorState | None = None
     same_day_no_skip_counts: dict[str, int] = Field(default_factory=dict)
+    yes_band_paper_counts: dict[str, int] = Field(default_factory=dict)
+    yes_band_paper_records: list[TemperatureYesBandPaperRecord] = Field(default_factory=list)
 
 
 class TemperatureEntryCycleService:
@@ -1220,6 +1378,24 @@ class TemperatureEntryCycleService:
             execution=execution,
             now=now,
         )
+        same_day_protected_no_anchor_buckets = _same_day_protected_no_anchor_buckets(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            protected_predicted_buckets=same_day_no_anchor.protected_predicted_buckets,
+            persisted_predicted_buckets=same_day_no_anchor.persisted_predicted_buckets,
+        )
+        yes_band_paper_records, yes_band_paper_counts = (
+            _build_same_day_yes_band_paper_records(
+                event=event,
+                distribution=active_distribution,
+                forecast_snapshot=forecast_snapshot,
+                protected_predicted_buckets=same_day_protected_no_anchor_buckets,
+                now=now,
+                fee_rate_bps=fee_rate_bps,
+            )
+            if allow_buy_no and not breakout_only
+            else ([], {})
+        )
         enabled_breakout_signals = set(
             ("new_high",)
             if breakout_only and not breakout_signal_types
@@ -1247,7 +1423,7 @@ class TemperatureEntryCycleService:
                 forecast_snapshot=forecast_snapshot,
                 forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
                 created_at=now,
-                protected_predicted_buckets=same_day_no_anchor.protected_predicted_buckets,
+                protected_predicted_buckets=same_day_protected_no_anchor_buckets,
                 persisted_predicted_buckets=same_day_no_anchor.persisted_predicted_buckets,
                 execution=execution,
                 now=now,
@@ -1368,4 +1544,6 @@ class TemperatureEntryCycleService:
             candidate_transitions=transitions,
             same_day_no_anchor_state=same_day_no_anchor.state,
             same_day_no_skip_counts=same_day_no_skip_counts,
+            yes_band_paper_counts=yes_band_paper_counts,
+            yes_band_paper_records=yes_band_paper_records,
         )

@@ -1387,6 +1387,61 @@ def test_temperature_entry_cycle_same_day_buy_no_subtracts_taker_fee() -> None:
     assert envelope.fair_value.ev_net_entry == Decimal("0.085500")
 
 
+def test_temperature_entry_cycle_records_same_day_yes_band_paper_basket_without_execution() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=_same_day_buy_no_forecast_snapshot(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            built_at=now,
+        ),
+        allow_buy_yes=False,
+        allowed_token_ids=(),
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert result.execution_intents == []
+    assert result.planned_candidates == []
+    assert len(result.yes_band_paper_records) == 1
+    record = result.yes_band_paper_records[0]
+    assert record.qualified is True
+    assert record.reason == "basket_cost_below_one"
+    assert record.bucket_labels == ["34C", "35C", "36C"]
+    assert record.bucket_token_ids == ["yes-token-34", "yes-token-35", "yes-token-36"]
+    assert record.yes_asks == [Decimal("0.05"), Decimal("0.05"), Decimal("0.05")]
+    assert record.basket_cost == Decimal("0.15")
+    assert record.in_band_probability == Decimal("0.50")
+    assert record.ev_net_entry == Decimal("0.35")
+    assert result.yes_band_paper_counts["yes_band_paper_qualified"] == 1
+
+
 def test_temperature_entry_cycle_same_day_buy_no_requires_official_observation() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
