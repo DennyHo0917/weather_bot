@@ -1058,7 +1058,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         events=exposure_events,
                         previous=pre_cycle_exposure,
                     )
-                self._exposure = pre_cycle_exposure
+                self._exposure = self._with_live_available_balance(pre_cycle_exposure)
                 stage_timer.mark("pre_reconcile")
                 if use_split_global_scan:
                     session_result = None
@@ -1238,6 +1238,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     events=list(self._tracked_events_by_id.values()),
                     previous=self._exposure,
                 )
+            self._exposure = self._with_live_available_balance(self._exposure)
             maintenance_cycle_inputs = [
                 cycle_input.model_copy(deep=True) for cycle_input in self._maintenance_cycle_inputs
             ]
@@ -3526,6 +3527,15 @@ class EnvDrivenTemperatureLiveCycleRunner:
         if not use_available_balance:
             return balance
         return max(Decimal("0"), balance - Decimal(str(min_cash_buffer_usd)))
+
+    def _with_live_available_balance(
+        self,
+        exposure: TemperatureExposureSnapshot,
+    ) -> TemperatureExposureSnapshot:
+        tradable_balance = self._effective_available_balance_usd(self._available_balance_usd())
+        return exposure.model_copy(
+            update={"available_balance_usd": tradable_balance or Decimal("0")}
+        )
 
     def _prune_same_day_no_anchor_states(self, *, now) -> None:
         retained: dict[str, TemperatureSameDayNoAnchorState] = {}

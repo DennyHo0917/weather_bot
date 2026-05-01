@@ -338,6 +338,7 @@ def _build_same_day_yes_band_paper_records(
     protected_predicted_buckets: tuple[int, ...],
     now: datetime,
     fee_rate_bps: Decimal = Decimal("0"),
+    available_balance_usd: Decimal | None = None,
 ) -> tuple[list[TemperatureYesBandPaperRecord], dict[str, int]]:
     counts: dict[str, int] = {}
     _increment_same_day_no_skip(counts, "yes_band_paper_input")
@@ -430,6 +431,19 @@ def _build_same_day_yes_band_paper_records(
                 Decimal("0"),
             )
         )
+        basket_required_balance_usd = (
+            None
+            if basket_cost is None or basket_executable_shares is None
+            else basket_cost * basket_executable_shares
+        )
+        balance_sufficient = (
+            True
+            if available_balance_usd is None
+            else (
+                basket_required_balance_usd is not None
+                and available_balance_usd >= basket_required_balance_usd
+            )
+        )
         in_band_probability = sum(
             (bucket_probability(distribution, bucket) for bucket in band_buckets),
             Decimal("0"),
@@ -440,11 +454,14 @@ def _build_same_day_yes_band_paper_records(
             and basket_executable_shares is not None
             and basket_executable_shares > 0
             and basket_cost <= _YES_BAND_PAPER_MAX_BASKET_COST
+            and balance_sufficient
         )
         if missing_ask:
             reason = "yes_ask_depth_missing"
         elif basket_executable_shares is None or basket_executable_shares <= 0:
             reason = "yes_ask_size_non_positive"
+        elif not balance_sufficient:
+            reason = "insufficient_available_balance"
         elif qualified:
             reason = "basket_cost_below_max"
         else:
@@ -472,6 +489,8 @@ def _build_same_day_yes_band_paper_records(
             yes_asks=yes_asks,
             yes_ask_sizes=yes_ask_sizes,
             basket_executable_shares=basket_executable_shares,
+            basket_required_balance_usd=basket_required_balance_usd,
+            available_balance_usd=available_balance_usd,
             basket_cost=basket_cost,
             fee_cost=fee_cost,
             in_band_probability=in_band_probability,
@@ -1734,6 +1753,7 @@ class TemperatureEntryCycleService:
                 protected_predicted_buckets=same_day_protected_no_anchor_buckets,
                 now=now,
                 fee_rate_bps=fee_rate_bps,
+                available_balance_usd=exposure.available_balance_usd,
             )
             if allow_buy_no and not breakout_only
             else ([], {})

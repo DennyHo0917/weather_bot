@@ -52,7 +52,8 @@ Price each temperature bucket from the internal forecast distribution and trade 
     at most 0.96 and each leg has enough top-ask depth for a common immediate
     taker size. Buckets already invalidated by the observed high are excluded.
     The basket size is the minimum top-ask size across the remaining legs; these
-    records do not create trade candidates or execution intents.
+    records require enough effective available balance to buy that full common
+    size, and do not create trade candidates or execution intents.
 
 ## Forecast And Pricing
 

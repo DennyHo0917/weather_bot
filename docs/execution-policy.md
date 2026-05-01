@@ -32,6 +32,8 @@ the same fee-adjusted EV before risk approval.
   every remaining YES leg has top-ask depth, the same taker size can be filled
   immediately across all legs, and the remaining top-ask sum is at most 0.96; the
   recorded executable basket size is the minimum top-ask size across those legs.
+  Live runs also require the effective available balance, after the configured
+  cash buffer, to cover the full basket notional for that executable size.
 - Pre-breakout paper observations are also kept out of `ExecutionIntent`
   generation. They record hypothetical taker and maker `buy_no` entry prices
   for the adjacent bucket above the observed high, but live execution ignores

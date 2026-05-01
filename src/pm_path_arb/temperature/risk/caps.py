@@ -29,6 +29,7 @@ class TemperatureExposureSnapshot(TemperatureBaseModel):
     pullback_open_position_sizes_by_token: dict[str, Decimal] = Field(default_factory=dict)
     global_notional_usd: Decimal = Decimal("0")
     open_order_reserved_collateral_usd: Decimal = Decimal("0")
+    available_balance_usd: Decimal | None = None
     realized_pnl_usd: Decimal = Decimal("0")
     unrealized_pnl_usd: Decimal = Decimal("0")
     consecutive_execution_failures: int = 0
@@ -290,6 +291,7 @@ class TemperatureExposureBuilder:
         if previous is None:
             return TemperatureExposureSnapshot()
         return TemperatureExposureSnapshot(
+            available_balance_usd=previous.available_balance_usd,
             realized_pnl_usd=previous.realized_pnl_usd,
             unrealized_pnl_usd=previous.unrealized_pnl_usd,
             consecutive_execution_failures=previous.consecutive_execution_failures,

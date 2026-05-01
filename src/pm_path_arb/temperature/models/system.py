@@ -51,6 +51,8 @@ class TemperatureYesBandPaperRecord(TemperatureBaseModel):
     yes_asks: list[Decimal | None] = Field(default_factory=list)
     yes_ask_sizes: list[Decimal | None] = Field(default_factory=list)
     basket_executable_shares: Decimal | None = None
+    basket_required_balance_usd: Decimal | None = None
+    available_balance_usd: Decimal | None = None
     basket_cost: Decimal | None = None
     fee_cost: Decimal = Decimal("0")
     in_band_probability: Decimal | None = None

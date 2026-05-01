@@ -1500,6 +1500,36 @@ def test_env_driven_temperature_live_cycle_runner_logs_account_balances() -> Non
     assert "账户总资产：100.460976，现金余额：84.960976，可交易余额：59.960976，持仓市值：15.5" in logger.messages
 
 
+def test_env_driven_temperature_live_cycle_runner_attaches_tradable_balance_to_exposure() -> None:
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        automation_service=_FakeAutomationService(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_service=_FakeSettlementService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+        trading_client=_FakeTradingClient(
+            {
+                "balance": "84960976",
+                "allowances": {"default": "0"},
+            }
+        ),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+        runtime_config=SimpleNamespace(
+            trading=SimpleNamespace(
+                use_available_balance=True,
+                min_cash_buffer_usd=Decimal("25"),
+            )
+        ),
+    )
+
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    exposure = runner._with_live_available_balance(TemperatureExposureSnapshot())
+
+    assert exposure.available_balance_usd == Decimal("59.960976")
+
+
 def test_env_driven_temperature_live_cycle_runner_carries_forward_ledger_between_cycles() -> None:
     automation_service = _FakeAutomationService()
     settlement_service = _FakeSettlementService()
