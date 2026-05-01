@@ -669,6 +669,23 @@ def _build_pre_breakout_paper_records(
         _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_observed_high_bucket_missing")
         return [], counts
 
+    predicted_peak_local_time = _official_predicted_peak_local_time(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+    )
+    if predicted_peak_local_time is None:
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_predicted_peak_time_missing")
+        return [], counts
+    timezone = ZoneInfo(event.timezone)
+    predicted_peak_local_at = datetime.combine(
+        event.target_date,
+        predicted_peak_local_time,
+        tzinfo=timezone,
+    )
+    if now.astimezone(timezone) >= predicted_peak_local_at:
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_predicted_peak_reached")
+        return [], counts
+
     trend_signal = _observation_trend_signal(forecast_snapshot)
     trend_direction = None if trend_signal is None else str(trend_signal.get("direction") or "")
     if not trend_direction:

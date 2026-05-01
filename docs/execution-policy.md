@@ -36,7 +36,8 @@ the same fee-adjusted EV before risk approval.
   cash buffer, to cover the full basket notional for that executable size.
 - Pre-breakout paper observations are also kept out of `ExecutionIntent`
   generation. They record hypothetical taker and maker `buy_no` entry prices
-  for the current observed-high bucket, but live execution ignores them.
+  for the current observed-high bucket before the official forecast predicted
+  peak local time, but live execution ignores them.
 
 ## Repricing
 

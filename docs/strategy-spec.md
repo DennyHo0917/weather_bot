@@ -40,7 +40,8 @@ Price each temperature bucket from the internal forecast distribution and trade 
 - Pre-breakout `buy_no` paper observations
   - recorded only as paper diagnostics and never submitted as live orders.
   - watch the current official observed-high bucket when observation trend
-    evidence is warming.
+    evidence is warming, before the official forecast predicted peak local time.
+  - do not wait for the ordinary `buy_no` forecast-peak window.
   - record separate taker and maker qualification fields so the two alpha ideas
     can be evaluated independently.
 - Pullback `buy_no`

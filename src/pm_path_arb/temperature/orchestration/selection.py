@@ -124,6 +124,7 @@ class TemperatureTopKSelectionService:
         scored_candidates: list[ScoredTemperatureOpportunity] = []
         forced_token_ids_by_event: dict[str, list[str]] = {}
         forced_yes_band_paper_event_ids: set[str] = set()
+        forced_pre_breakout_paper_event_ids: set[str] = set()
         for cycle_input in cycle_inputs:
             _increment_count(diagnostics, "selection_input")
             if cycle_input.breakout_only:
@@ -181,6 +182,22 @@ class TemperatureTopKSelectionService:
                 _increment_count(
                     diagnostics,
                     "selection_forced_yes_band_paper_input",
+                )
+            preview_pre_breakout_paper_counts = getattr(preview, "pre_breakout_paper_counts", {}) or {}
+            _merge_prefixed_counts(
+                diagnostics,
+                prefix="selection_preview_",
+                counts=preview_pre_breakout_paper_counts,
+            )
+            pre_breakout_paper_records = getattr(preview, "pre_breakout_paper_records", []) or []
+            qualified_pre_breakout_paper_count = sum(
+                1 for record in pre_breakout_paper_records if getattr(record, "qualified", False)
+            )
+            if qualified_pre_breakout_paper_count:
+                forced_pre_breakout_paper_event_ids.add(cycle_input.event.market_event_id)
+                _increment_count(
+                    diagnostics,
+                    "selection_forced_pre_breakout_paper_input",
                 )
             approved_token_ids = {
                 approved.envelope.candidate.token_id
@@ -281,6 +298,14 @@ class TemperatureTopKSelectionService:
                 _increment_count(diagnostics, "selection_kept_yes_band_paper_input")
                 if _is_ordinary_buy_no_input(cycle_input):
                     _increment_count(diagnostics, "selection_kept_yes_band_paper_ordinary_buy_no_input")
+                filtered_cycle_inputs.append(
+                    cycle_input.model_copy(update={"allowed_token_ids": ()})
+                )
+                continue
+            if cycle_input.event.market_event_id in forced_pre_breakout_paper_event_ids:
+                _increment_count(diagnostics, "selection_kept_pre_breakout_paper_input")
+                if _is_ordinary_buy_no_input(cycle_input):
+                    _increment_count(diagnostics, "selection_kept_pre_breakout_paper_ordinary_buy_no_input")
                 filtered_cycle_inputs.append(
                     cycle_input.model_copy(update={"allowed_token_ids": ()})
                 )

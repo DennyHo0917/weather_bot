@@ -103,8 +103,10 @@ shorten it.
 
 Pre-breakout paper logging is observation-driven and does not submit live
 orders. When enabled, it records the current official observed-high bucket when
-the observation trend signal is warming. The taker and maker max-entry settings
-are paper qualification caps only; they do not create execution intents.
+the observation trend signal is warming and before the official forecast
+predicted peak local time. It does not wait for the ordinary `buy_no`
+forecast-peak window. The taker and maker max-entry settings are paper
+qualification caps only; they do not create execution intents.
 
 The previous next-day re-anchor controls have been removed from the runtime and no longer belong in the active contract.
 

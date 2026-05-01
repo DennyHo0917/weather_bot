@@ -1828,6 +1828,7 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
         built_at=now,
     )
     assert forecast_snapshot.official_observation is not None
+    assert forecast_snapshot.official_forecast is not None
     forecast_snapshot = forecast_snapshot.model_copy(
         update={
             "official_observation": forecast_snapshot.official_observation.model_copy(
@@ -1853,7 +1854,10 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
                         }
                     },
                 }
-            )
+            ),
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={"metadata": {"predicted_peak_local_time": "15:00"}}
+            ),
         }
     )
 
@@ -1890,6 +1894,7 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
 
     assert result.execution_intents == []
     assert len(result.pre_breakout_paper_records) == 1
+    assert result.same_day_no_skip_counts["forecast_peak_window_closed"] == 1
     record = result.pre_breakout_paper_records[0]
     assert record.current_bucket_label == "31C"
     assert record.target_bucket_label == "31C"
@@ -1906,6 +1911,80 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     assert record.maker_ev_net_entry == Decimal("0.19")
     assert result.pre_breakout_paper_counts["pre_breakout_paper_record"] == 1
     assert result.pre_breakout_paper_counts["pre_breakout_paper_qualified"] == 1
+
+
+def test_temperature_entry_cycle_pre_breakout_paper_skips_after_predicted_peak() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 15, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        built_at=now,
+    )
+    assert forecast_snapshot.official_observation is not None
+    assert forecast_snapshot.official_forecast is not None
+    forecast_snapshot = forecast_snapshot.model_copy(
+        update={
+            "official_observation": forecast_snapshot.official_observation.model_copy(
+                update={
+                    "latest_observed_temp_c": Decimal("31"),
+                    "latest_observed_bucket_c": 31,
+                    "metadata": {
+                        "temperature_trend_signal": {
+                            "basis": "audit_only",
+                            "direction": "warming",
+                            "warming_evidence_count": 1,
+                            "cooling_evidence_count": 0,
+                            "evidence": [
+                                {
+                                    "name": "latest_observation_at_observed_high",
+                                    "direction": "warming",
+                                }
+                            ],
+                        }
+                    },
+                }
+            ),
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={"metadata": {"predicted_peak_local_time": "15:00"}}
+            ),
+        }
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        allowed_token_ids=(),
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert result.pre_breakout_paper_records == []
+    assert result.pre_breakout_paper_counts["pre_breakout_paper_skip_predicted_peak_reached"] == 1
 
 
 def test_temperature_entry_cycle_pre_breakout_uses_current_range_bucket_for_fahrenheit() -> None:
