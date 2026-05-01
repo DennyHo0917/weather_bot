@@ -7,7 +7,6 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from pm_path_arb.common.city_policy import canonical_city_policy_keys
 from pm_path_arb.common.errors import ConfigurationError
 from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.temperature.types import TemperatureRuntimeMode
@@ -187,8 +186,6 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
     city_high_accuracy_multiplier: Decimal = Decimal("1.0")
     city_conservative_cities: list[str] = Field(default_factory=list)
     city_conservative_multiplier: Decimal = Decimal("1.0")
-    city_hot_bias_cities: list[str] = Field(default_factory=list)
-    city_cold_bias_cities: list[str] = Field(default_factory=list)
     ordinary_price_band_le_090_multiplier: Decimal = Decimal("1.25")
     ordinary_price_band_le_093_multiplier: Decimal = Decimal("1.00")
     ordinary_price_band_le_095_multiplier: Decimal = Decimal("0.75")
@@ -224,15 +221,6 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
             value = getattr(self, field_name)
             if value is not None and value < 0:
                 raise ConfigurationError(f"{field_name} must be >= 0 when configured")
-        overlapping_directional_cities = sorted(
-            set(canonical_city_policy_keys(self.city_hot_bias_cities))
-            & set(canonical_city_policy_keys(self.city_cold_bias_cities))
-        )
-        if overlapping_directional_cities:
-            raise ConfigurationError(
-                "city_hot_bias_cities and city_cold_bias_cities must not overlap: "
-                f"{', '.join(overlapping_directional_cities)}"
-            )
         return self
 
 
@@ -351,12 +339,6 @@ def load_temperature_strategy_config(
             ),
             city_conservative_multiplier=(
                 settings.polymarket_temperature_city_conservative_multiplier
-            ),
-            city_hot_bias_cities=(
-                settings.polymarket_temperature_city_hot_bias_city_keys
-            ),
-            city_cold_bias_cities=(
-                settings.polymarket_temperature_city_cold_bias_city_keys
             ),
             ordinary_price_band_le_090_multiplier=(
                 settings.polymarket_temperature_ordinary_price_band_le_090_multiplier

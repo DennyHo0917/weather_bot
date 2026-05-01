@@ -7,7 +7,6 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
-from pm_path_arb.common.city_policy import resolve_city_policy_value
 from pm_path_arb.state_machines.temperature_sm import CandidateStateMachine
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.market_semantics import (
@@ -60,9 +59,7 @@ from pm_path_arb.temperature.types import (
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 1
-_DIRECTIONAL_PROTECTED_BAND_EXTRA_C = 1
 _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
-_SAME_DAY_WARMING_SHIFT_CUTOFF_LOCAL_TIME = time(hour=15, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
 _SAME_DAY_TAIL_PULLBACK_CONFIRMATION_C = Decimal("0.2")
@@ -220,8 +217,6 @@ def _protected_band_bounds(
     event: TemperatureMarketEvent,
     predicted_bucket: int,
     unit: str,
-    lower_extra_extension: int = 0,
-    upper_extra_extension: int = 0,
 ) -> tuple[int, int]:
     typical_span = _typical_bucket_span(event=event, unit=unit)
     extension = typical_span * _BUY_NO_PROTECTED_BUCKETS_PER_SIDE
@@ -232,8 +227,8 @@ def _protected_band_bounds(
     )
     if center_bucket is None:
         return (
-            predicted_bucket - extension - lower_extra_extension,
-            predicted_bucket + extension + upper_extra_extension,
+            predicted_bucket - extension,
+            predicted_bucket + extension,
         )
 
     lower, upper = center_bucket.integer_bounds(unit=unit)
@@ -241,92 +236,25 @@ def _protected_band_bounds(
         effective_upper = upper if upper is not None else predicted_bucket
         effective_lower = effective_upper - typical_span + 1
         return (
-            effective_lower - lower_extra_extension,
-            effective_upper + extension + upper_extra_extension,
+            effective_lower,
+            effective_upper + extension,
         )
     if center_bucket.bucket_shape is TemperatureBucketShape.OPEN_HIGH:
         effective_lower = lower if lower is not None else predicted_bucket
         effective_upper = effective_lower + typical_span - 1
         return (
-            effective_lower - extension - lower_extra_extension,
-            effective_upper + upper_extra_extension,
+            effective_lower - extension,
+            effective_upper,
         )
     if lower is None or upper is None:
         return (
-            predicted_bucket - extension - lower_extra_extension,
-            predicted_bucket + extension + upper_extra_extension,
+            predicted_bucket - extension,
+            predicted_bucket + extension,
         )
     return (
-        lower - extension - lower_extra_extension,
-        upper + extension + upper_extra_extension,
+        lower - extension,
+        upper + extension,
     )
-
-
-def _metadata_decimal(
-    metadata: Mapping[str, object],
-    key: str,
-) -> Decimal | None:
-    value = metadata.get(key)
-    if value is None:
-        return None
-    try:
-        return Decimal(str(value))
-    except (ArithmeticError, ValueError):
-        return None
-
-
-def _temperature_bucket_for_unit(
-    value: Decimal,
-    *,
-    source_unit: str,
-    target_unit: str,
-) -> int:
-    source = source_unit.upper()
-    target = target_unit.upper()
-    if source == target:
-        converted = value
-    elif source == "C" and target == "F":
-        converted = _to_fahrenheit(value)
-    elif source == "F" and target == "C":
-        converted = _to_celsius(value)
-    else:
-        raise ValueError(f"unsupported temperature unit conversion: {source_unit} -> {target_unit}")
-    return round_temperature_bucket_for_unit(converted, unit=target)
-
-
-def _official_hourly_high_bucket(
-    forecast_snapshot: ForecastSnapshot,
-    *,
-    unit: str,
-) -> int | None:
-    official_forecast = forecast_snapshot.official_forecast
-    if official_forecast is None or official_forecast.status != "success":
-        return None
-    requested_unit = unit.upper()
-    if requested_unit == "F":
-        hourly_high = _metadata_decimal(official_forecast.metadata, "hourly_high_f")
-        if hourly_high is not None:
-            return round_temperature_bucket_for_unit(hourly_high, unit=requested_unit)
-        hourly_high_c = _metadata_decimal(official_forecast.metadata, "hourly_high_c")
-        if hourly_high_c is not None:
-            return _temperature_bucket_for_unit(
-                hourly_high_c,
-                source_unit="C",
-                target_unit=requested_unit,
-            )
-        return None
-
-    hourly_high = _metadata_decimal(official_forecast.metadata, "hourly_high_c")
-    if hourly_high is not None:
-        return round_temperature_bucket_for_unit(hourly_high, unit=requested_unit)
-    hourly_high_f = _metadata_decimal(official_forecast.metadata, "hourly_high_f")
-    if hourly_high_f is not None:
-        return _temperature_bucket_for_unit(
-            hourly_high_f,
-            source_unit="F",
-            target_unit=requested_unit,
-        )
-    return None
 
 
 def _latest_observed_bucket_for_unit(
@@ -432,129 +360,6 @@ def _same_day_tail_observation_allows_buy_no(
         for item in evidence
     )
     return pullback_confirmed or trend_direction == "cooling" or cooling_evidence
-
-
-def _same_day_warming_shift_expected(
-    *,
-    event: TemperatureMarketEvent,
-    forecast_snapshot: ForecastSnapshot,
-    unit: str,
-) -> bool:
-    local_built_at = forecast_snapshot.built_at.astimezone(ZoneInfo(event.timezone))
-    if local_built_at.date() != event.target_date:
-        return False
-
-    observation = forecast_snapshot.official_observation
-    if (
-        observation is None
-        or observation.status != "success"
-        or observation.observation_finalized
-    ):
-        return False
-
-    predicted_bucket = _official_predicted_high_bucket(
-        forecast_snapshot,
-        unit=unit,
-    )
-    if predicted_bucket is None:
-        return False
-
-    trend_direction = _trend_signal_direction(forecast_snapshot)
-    if trend_direction == "warming":
-        return True
-
-    evidence = _trend_signal_evidence(forecast_snapshot)
-    recent_warming = any(
-        item.get("name") == "latest_observation_change"
-        and item.get("direction") == "warming"
-        for item in evidence
-    )
-    latest_at_high = any(
-        item.get("name") == "latest_observation_at_observed_high"
-        and item.get("direction") == "warming"
-        for item in evidence
-    )
-    not_suppressive_cloud = any(
-        item.get("name") == "latest_cloud_signal"
-        and item.get("direction") == "warming"
-        and item.get("interpretation") == "not_suppressive"
-        for item in evidence
-    )
-    if not (recent_warming or latest_at_high or not_suppressive_cloud):
-        return False
-
-    hourly_high_bucket = _official_hourly_high_bucket(
-        forecast_snapshot,
-        unit=unit,
-    )
-    if hourly_high_bucket is not None and hourly_high_bucket > predicted_bucket:
-        return True
-
-    latest_observed_bucket = _latest_observed_bucket_for_unit(
-        forecast_snapshot,
-        unit=unit,
-    )
-    local_before_cutoff = (local_built_at.hour, local_built_at.minute) < (
-        _SAME_DAY_WARMING_SHIFT_CUTOFF_LOCAL_TIME.hour,
-        _SAME_DAY_WARMING_SHIFT_CUTOFF_LOCAL_TIME.minute,
-    )
-    return (
-        local_before_cutoff
-        and latest_observed_bucket is not None
-        and latest_observed_bucket >= predicted_bucket - 1
-    )
-
-
-def _same_day_no_directional_band_extra(
-    *,
-    event: TemperatureMarketEvent,
-    unit: str,
-    risk: TemperatureRiskConfig,
-    forecast_snapshot: ForecastSnapshot | None = None,
-) -> tuple[int, int]:
-    extra_extension = abs(
-        _convert_predicted_bucket(
-            _DIRECTIONAL_PROTECTED_BAND_EXTRA_C,
-            source_unit="C",
-            target_unit=unit,
-        )
-        - _convert_predicted_bucket(0, source_unit="C", target_unit=unit)
-    )
-    if extra_extension <= 0:
-        return 0, 0
-
-    hot_bias_lookup = {city_key: True for city_key in risk.city_hot_bias_cities}
-    cold_bias_lookup = {city_key: True for city_key in risk.city_cold_bias_cities}
-    lower_extra_extension = (
-        extra_extension
-        if resolve_city_policy_value(
-            cold_bias_lookup,
-            city_key=event.city_key,
-            display_name=event.display_name,
-        )
-        is True
-        else 0
-    )
-    hot_bias = (
-        resolve_city_policy_value(
-            hot_bias_lookup,
-            city_key=event.city_key,
-            display_name=event.display_name,
-        )
-        is True
-    )
-    if not hot_bias and forecast_snapshot is not None:
-        hot_bias = _same_day_warming_shift_expected(
-            event=event,
-            forecast_snapshot=forecast_snapshot,
-            unit=unit,
-        )
-    if hot_bias:
-        lower_extra_extension -= extra_extension
-        upper_extra_extension = extra_extension
-    else:
-        upper_extra_extension = 0
-    return lower_extra_extension, upper_extra_extension
 
 
 def _same_day_buy_no_forecast_window_open(
@@ -667,8 +472,6 @@ def _same_day_tail_near_predicted_high_blocks_upper_bucket(
     bucket: TemperatureBucketMarket,
     protected_predicted_buckets: tuple[int, ...],
     unit: str,
-    lower_extra_extension: int,
-    upper_extra_extension: int,
 ) -> bool:
     latest_observed_bucket = _latest_observed_bucket_for_unit(forecast_snapshot, unit=unit)
     if latest_observed_bucket is None:
@@ -682,8 +485,6 @@ def _same_day_tail_near_predicted_high_blocks_upper_bucket(
             event=event,
             predicted_bucket=protected_bucket,
             unit=unit,
-            lower_extra_extension=lower_extra_extension,
-            upper_extra_extension=upper_extra_extension,
         )
         if latest_observed_bucket < protected_bucket - typical_span:
             continue
@@ -1059,7 +860,6 @@ def _build_predicted_no_band_candidates(
     score_suffix: str,
     formula_version: str,
     execution: TemperatureExecutionConfig,
-    risk: TemperatureRiskConfig,
     fee_rate_bps: Decimal = Decimal("0"),
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
@@ -1085,12 +885,6 @@ def _build_predicted_no_band_candidates(
             unit=band_unit,
         ):
             continue
-        lower_extra_extension, upper_extra_extension = _same_day_no_directional_band_extra(
-            event=event,
-            unit=band_unit,
-            risk=risk,
-            forecast_snapshot=forecast_snapshot,
-        )
         bucket_protected_buckets = _unique_predicted_buckets(
             *(
                 _convert_predicted_bucket(
@@ -1113,8 +907,6 @@ def _build_predicted_no_band_candidates(
                 event=event,
                 predicted_bucket=protected_bucket,
                 unit=band_unit,
-                lower_extra_extension=lower_extra_extension,
-                upper_extra_extension=upper_extra_extension,
             ),)
         ):
             continue
@@ -1124,8 +916,6 @@ def _build_predicted_no_band_candidates(
             bucket=bucket,
             protected_predicted_buckets=bucket_protected_buckets,
             unit=band_unit,
-            lower_extra_extension=lower_extra_extension,
-            upper_extra_extension=upper_extra_extension,
         ):
             continue
         no_bucket = bucket.as_no_bucket()
@@ -1219,7 +1009,6 @@ def _build_same_day_no_band_candidates(
     protected_predicted_buckets: tuple[int, ...],
     persisted_predicted_buckets: tuple[int, ...],
     execution: TemperatureExecutionConfig,
-    risk: TemperatureRiskConfig,
     now: datetime,
     fee_rate_bps: Decimal = Decimal("0"),
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
@@ -1250,7 +1039,6 @@ def _build_same_day_no_band_candidates(
         score_suffix="same-day-no",
         formula_version="buy_no_same_day_band_v1",
         execution=execution,
-        risk=risk,
         fee_rate_bps=fee_rate_bps,
     )
 
@@ -1464,7 +1252,6 @@ class TemperatureEntryCycleService:
                 protected_predicted_buckets=same_day_no_anchor.protected_predicted_buckets,
                 persisted_predicted_buckets=same_day_no_anchor.persisted_predicted_buckets,
                 execution=execution,
-                risk=risk,
                 now=now,
                 fee_rate_bps=fee_rate_bps,
             )

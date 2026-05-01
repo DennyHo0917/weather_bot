@@ -34,8 +34,6 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_city_high_accuracy_multiplier=Decimal("1.10"),
         polymarket_temperature_city_conservative_cities="Houston,Jakarta",
         polymarket_temperature_city_conservative_multiplier=Decimal("0.90"),
-        polymarket_temperature_city_hot_bias_cities="Tokyo,Busan",
-        polymarket_temperature_city_cold_bias_cities="San Francisco,NYC",
         polymarket_temperature_ordinary_price_band_le_090_multiplier=Decimal("1.30"),
         polymarket_temperature_ordinary_price_band_le_093_multiplier=Decimal("1.05"),
         polymarket_temperature_ordinary_price_band_le_095_multiplier=Decimal("0.80"),
@@ -75,8 +73,6 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.risk.city_high_accuracy_multiplier == Decimal("1.10")
     assert config.risk.city_conservative_cities == ["houston", "jakarta"]
     assert config.risk.city_conservative_multiplier == Decimal("0.90")
-    assert config.risk.city_hot_bias_cities == ["tokyo", "busan"]
-    assert config.risk.city_cold_bias_cities == ["san francisco", "new york"]
     assert config.risk.ordinary_price_band_le_090_multiplier == Decimal("1.30")
     assert config.risk.ordinary_price_band_le_093_multiplier == Decimal("1.05")
     assert config.risk.ordinary_price_band_le_095_multiplier == Decimal("0.80")
@@ -123,21 +119,6 @@ def test_load_temperature_strategy_config_reads_blacklist_without_removing_overl
 
     assert config.universe.target_cities == ["Shanghai", "London"]
     assert config.universe.blacklist_cities == ["Shenzhen", "Shanghai"]
-
-
-def test_load_temperature_strategy_config_rejects_overlapping_directional_bias_cities() -> None:
-    settings = EnvSettings(
-        polymarket_temperature_mode="paper",
-        polymarket_temperature_buy_yes=True,
-        polymarket_temperature_city_hot_bias_cities="Tokyo, NYC",
-        polymarket_temperature_city_cold_bias_cities="new york, Shanghai",
-    )
-
-    with pytest.raises(
-        ConfigurationError,
-        match="city_hot_bias_cities and city_cold_bias_cities must not overlap: new york",
-    ):
-        load_temperature_strategy_config(env_settings=settings)
 
 
 def test_load_temperature_strategy_config_uses_calibration_table_path() -> None:
