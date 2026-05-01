@@ -89,6 +89,57 @@ _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_BY_CITY_KEY = {
 _METAR_CLOUD_TOKEN_PATTERN = re.compile(
     r"\b(?:FEW|SCT|BKN|OVC|VV)\d{3}(?:CB|TCU)?\b|\b(?:CLR|SKC|NSC|NCD|CAVOK)\b"
 )
+_METAR_WIND_TOKEN_PATTERN = re.compile(
+    r"\b(?P<direction>\d{3}|VRB)(?P<speed>\d{2,3})(?:G(?P<gust>\d{2,3}))?KT\b"
+)
+_METAR_VISIBILITY_SM_PATTERN = re.compile(
+    r"\b(?P<operator>P)?(?:(?P<whole>\d{1,2})(?:\s+(?P<num>\d)/(?P<den>\d))?|"
+    r"(?P<frac_num>\d)/(?P<frac_den>\d))SM\b"
+)
+_METAR_TEMP_DEWPOINT_PATTERN = re.compile(r"\b(?P<temp>M?\d{2})/(?P<dewpoint>M?\d{2}|//)\b")
+_METAR_ALTIMETER_INHG_PATTERN = re.compile(r"\bA(?P<value>\d{4})\b")
+_METAR_QNH_HPA_PATTERN = re.compile(r"\bQ(?P<value>\d{4})\b")
+_METAR_WEATHER_DESCRIPTORS = ("MI", "PR", "BC", "DR", "BL", "SH", "TS", "FZ")
+_METAR_WEATHER_PHENOMENA = (
+    "DZ",
+    "RA",
+    "SN",
+    "SG",
+    "IC",
+    "PL",
+    "GR",
+    "GS",
+    "UP",
+    "BR",
+    "FG",
+    "FU",
+    "VA",
+    "DU",
+    "SA",
+    "HZ",
+    "PY",
+    "PO",
+    "SQ",
+    "FC",
+    "SS",
+    "DS",
+)
+_METAR_COOLING_WEATHER_FRAGMENTS = (
+    "DZ",
+    "RA",
+    "SN",
+    "SG",
+    "IC",
+    "PL",
+    "GR",
+    "GS",
+    "UP",
+    "FG",
+    "TS",
+    "SH",
+    "FZ",
+)
+_METAR_OBSCURATION_WEATHER_FRAGMENTS = ("BR", "FG", "FU", "VA", "DU", "SA", "HZ", "PY")
 
 
 def _celsius_to_fahrenheit(value_c: Decimal) -> Decimal:
@@ -935,17 +986,20 @@ class TemperatureOfficialObservationService:
                 continue
             raw_report = _strip_or_none(row.get("raw_text"))
             cloud_cover_text, cloud_base_ft, cloud_layers = _metar_cloud_summary(raw_report)
+            metar_summary = _metar_weather_summary(raw_report)
             hourly_points.append(
                 _convert_point(
                     ts_utc=point_dt,
                     temp_c=temp_c,
                     raw_report=raw_report,
                     weather_source="aviationweather.gov",
+                    condition=" ".join(metar_summary.get("weather_codes", [])) or None,
                     cloud_cover_text=cloud_cover_text,
                     cloud_base_ft=cloud_base_ft,
                     metadata={
                         "station_id": _strip_or_none(row.get("station_id")),
                         "cloud_layers": cloud_layers,
+                        "metar": metar_summary,
                     },
                 )
             )
@@ -966,6 +1020,7 @@ class TemperatureOfficialObservationService:
             "latest_raw_report": latest_point.raw_report,
             "latest_cloud_cover_text": latest_point.cloud_cover_text,
             "latest_cloud_base_ft": latest_point.cloud_base_ft,
+            "latest_metar": latest_point.metadata.get("metar", {}),
         }
 
     def _unsupported_snapshot(
@@ -1055,6 +1110,7 @@ def _convert_point(
     temp_c: Decimal,
     raw_report: str | None = None,
     weather_source: str | None = None,
+    condition: str | None = None,
     cloud_cover_text: str | None = None,
     cloud_base_ft: int | None = None,
     metadata: dict[str, object] | None = None,
@@ -1066,6 +1122,7 @@ def _convert_point(
         temp_c=temp_c,
         temp_ref=temp_c,
         reference_unit="C",
+        condition=condition,
         cloud_cover_text=cloud_cover_text,
         cloud_base_ft=cloud_base_ft,
         raw_report=raw_report,
@@ -1194,6 +1251,10 @@ def _temperature_trend_signal(
             )
     if supplementary_points:
         _add_cloud_trend_evidence(
+            evidence_fn=add_evidence,
+            point=supplementary_points[-1],
+        )
+        _add_metar_weather_trend_evidence(
             evidence_fn=add_evidence,
             point=supplementary_points[-1],
         )
@@ -1329,6 +1390,75 @@ def _add_cloud_trend_evidence(
         )
 
 
+def _add_metar_weather_trend_evidence(
+    *,
+    evidence_fn: Callable[..., None],
+    point: HourlyTemperaturePoint,
+) -> None:
+    metar = point.metadata.get("metar")
+    if not isinstance(metar, dict):
+        return
+
+    weather_codes = [
+        str(code).upper()
+        for code in metar.get("weather_codes", [])
+        if str(code).strip()
+    ]
+    cooling_reasons: list[str] = []
+    if any(_metar_weather_code_blocks_warming(code) for code in weather_codes):
+        cooling_reasons.append("precipitation_fog_or_convective_weather")
+
+    visibility_sm = _metadata_decimal(metar, "visibility_sm")
+    if (
+        visibility_sm is not None
+        and visibility_sm <= Decimal("3")
+        and any(_metar_weather_code_is_obscuration(code) for code in weather_codes)
+    ):
+        cooling_reasons.append("restricted_visibility")
+
+    dewpoint_spread_c = _metadata_decimal(metar, "dewpoint_spread_c")
+    if (
+        dewpoint_spread_c is not None
+        and dewpoint_spread_c <= Decimal("2")
+        and (weather_codes or _metar_point_has_suppressive_cloud(point))
+    ):
+        cooling_reasons.append("near_saturated_air")
+
+    if not cooling_reasons:
+        return
+
+    evidence_fn(
+        "latest_metar_weather_signal",
+        "cooling",
+        source_name=point.weather_source or "unknown",
+        latest_observed_at=point.ts_utc.isoformat(),
+        reasons=cooling_reasons,
+        weather_codes=weather_codes,
+        visibility_sm=metar.get("visibility_sm"),
+        dewpoint_spread_c=metar.get("dewpoint_spread_c"),
+        wind_speed_kt=metar.get("wind_speed_kt"),
+        wind_gust_kt=metar.get("wind_gust_kt"),
+        pressure_hpa=metar.get("pressure_hpa"),
+        interpretation="blocked_warming",
+    )
+
+
+def _metar_point_has_suppressive_cloud(point: HourlyTemperaturePoint) -> bool:
+    cloud_layers = point.metadata.get("cloud_layers")
+    if not isinstance(cloud_layers, list):
+        return False
+    for raw_layer in cloud_layers:
+        if not isinstance(raw_layer, dict):
+            continue
+        cover = str(raw_layer.get("cover") or "")
+        base_ft = raw_layer.get("base_ft")
+        if cover == "VV":
+            return True
+        if cover in {"BKN", "OVC"} and isinstance(base_ft, int) and base_ft <= _SUPPRESSIVE_LOW_CLOUD_BASE_FT:
+            return True
+    return False
+
+
 def _metar_cloud_summary(raw_report: str | None) -> tuple[str | None, int | None, list[dict[str, object]]]:
     if not raw_report:
         return None, None, []
@@ -1350,6 +1480,158 @@ def _metar_cloud_summary(raw_report: str | None) -> tuple[str | None, int | None
     if not cloud_layers:
         return None, None, []
     return " ".join(layer["token"] for layer in cloud_layers), min(cloud_bases, default=None), cloud_layers
+
+
+def _metar_weather_summary(raw_report: str | None) -> dict[str, object]:
+    if not raw_report:
+        return {}
+
+    summary: dict[str, object] = {}
+    wind_match = _METAR_WIND_TOKEN_PATTERN.search(raw_report)
+    if wind_match is not None:
+        direction = wind_match.group("direction")
+        summary["wind_direction"] = direction
+        if direction != "VRB":
+            summary["wind_direction_degrees"] = int(direction)
+        summary["wind_speed_kt"] = int(wind_match.group("speed"))
+        if wind_match.group("gust") is not None:
+            summary["wind_gust_kt"] = int(wind_match.group("gust"))
+
+    visibility_match = _METAR_VISIBILITY_SM_PATTERN.search(raw_report)
+    if visibility_match is not None:
+        visibility_sm = _parse_metar_visibility_sm(visibility_match)
+        if visibility_sm is not None:
+            summary["visibility_sm"] = _decimal_to_plain_string(visibility_sm)
+            if visibility_match.group("operator") == "P":
+                summary["visibility_operator"] = ">"
+    elif " CAVOK " in f" {raw_report.upper()} ":
+        summary["visibility_cavok"] = True
+
+    weather_codes = _metar_weather_codes(raw_report)
+    if weather_codes:
+        summary["weather_codes"] = weather_codes
+
+    temp_match = _METAR_TEMP_DEWPOINT_PATTERN.search(raw_report)
+    if temp_match is not None:
+        temp_c = _parse_metar_signed_temperature_c(temp_match.group("temp"))
+        dewpoint_c = _parse_metar_signed_temperature_c(temp_match.group("dewpoint"))
+        if temp_c is not None:
+            summary["temperature_c"] = _decimal_to_plain_string(temp_c)
+        if dewpoint_c is not None:
+            summary["dewpoint_c"] = _decimal_to_plain_string(dewpoint_c)
+        if temp_c is not None and dewpoint_c is not None:
+            summary["dewpoint_spread_c"] = _decimal_to_plain_string(temp_c - dewpoint_c)
+
+    altimeter_match = _METAR_ALTIMETER_INHG_PATTERN.search(raw_report)
+    if altimeter_match is not None:
+        altimeter_inhg = Decimal(altimeter_match.group("value")) / Decimal("100")
+        summary["altimeter_inhg"] = _decimal_to_plain_string(altimeter_inhg)
+        summary["pressure_hpa"] = _decimal_to_plain_string(
+            (altimeter_inhg * Decimal("33.8638866667")).quantize(Decimal("0.1"))
+        )
+    else:
+        qnh_match = _METAR_QNH_HPA_PATTERN.search(raw_report)
+        if qnh_match is not None:
+            pressure_hpa = Decimal(qnh_match.group("value"))
+            summary["pressure_hpa"] = _decimal_to_plain_string(pressure_hpa)
+            summary["altimeter_inhg"] = _decimal_to_plain_string(
+                (pressure_hpa * Decimal("0.0295299830714")).quantize(Decimal("0.01"))
+            )
+
+    return summary
+
+
+def _parse_metar_visibility_sm(match: re.Match[str]) -> Decimal | None:
+    whole = Decimal(match.group("whole") or "0")
+    if match.group("num") is not None and match.group("den") is not None:
+        return whole + (Decimal(match.group("num")) / Decimal(match.group("den")))
+    if match.group("frac_num") is not None and match.group("frac_den") is not None:
+        return Decimal(match.group("frac_num")) / Decimal(match.group("frac_den"))
+    return whole
+
+
+def _parse_metar_signed_temperature_c(raw_value: str) -> Decimal | None:
+    value = raw_value.strip().upper()
+    if value == "//":
+        return None
+    if value.startswith("M"):
+        return -Decimal(value[1:])
+    return Decimal(value)
+
+
+def _metar_weather_codes(raw_report: str) -> list[str]:
+    codes: list[str] = []
+    for token in raw_report.replace("=", " ").split():
+        code = token.strip().upper()
+        if _is_metar_weather_code(code) and code not in codes:
+            codes.append(code)
+    return codes
+
+
+def _is_metar_weather_code(code: str) -> bool:
+    if not code or any(char.isdigit() for char in code):
+        return False
+    remaining = code
+    if remaining[0] in {"+", "-"}:
+        remaining = remaining[1:]
+    if remaining.startswith("VC"):
+        remaining = remaining[2:]
+    consumed_descriptor = False
+    while remaining:
+        descriptor = next(
+            (
+                candidate
+                for candidate in _METAR_WEATHER_DESCRIPTORS
+                if remaining.startswith(candidate)
+            ),
+            None,
+        )
+        if descriptor is None:
+            break
+        consumed_descriptor = True
+        remaining = remaining[len(descriptor):]
+    if not remaining:
+        return consumed_descriptor
+
+    consumed_phenomenon = False
+    while remaining:
+        phenomenon = next(
+            (
+                candidate
+                for candidate in _METAR_WEATHER_PHENOMENA
+                if remaining.startswith(candidate)
+            ),
+            None,
+        )
+        if phenomenon is None:
+            return False
+        consumed_phenomenon = True
+        remaining = remaining[len(phenomenon):]
+    return consumed_phenomenon
+
+
+def _metar_weather_code_blocks_warming(code: str) -> bool:
+    normalized = code.upper().lstrip("+-")
+    return any(fragment in normalized for fragment in _METAR_COOLING_WEATHER_FRAGMENTS)
+
+
+def _metar_weather_code_is_obscuration(code: str) -> bool:
+    normalized = code.upper().lstrip("+-")
+    return any(fragment in normalized for fragment in _METAR_OBSCURATION_WEATHER_FRAGMENTS)
+
+
+def _metadata_decimal(metadata: dict[str, object], key: str) -> Decimal | None:
+    value = metadata.get(key)
+    if value is None:
+        return None
+    try:
+        return Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return None
+
+
+def _decimal_to_plain_string(value: Decimal) -> str:
+    return format(value.normalize(), "f")
 
 
 def _wunderground_same_day_cache_key(

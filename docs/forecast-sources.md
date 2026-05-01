@@ -35,7 +35,7 @@ The phase-1 implementation freezes provider status as follows:
 | `windy` | reference_only | no | implemented as audit/reference adapter, not a trading quorum input |
 | `climate_reanalyzer` | reference_only | no | implemented as audit/reference adapter, not a trading quorum input |
 | `noaa_cdo` | calibration_only | no | implemented as calibration metadata adapter plus table-loader support |
-| `aviationweather` | observation_audit | no | optional NOAA/AWC METAR supplement for official observation snapshots; records raw METAR and cloud layers only |
+| `aviationweather` | observation_audit | no | optional NOAA/AWC METAR supplement for official observation snapshots; records raw METAR plus parsed cloud, weather, visibility, wind, dew point, and pressure metadata |
 
 ## Primary Machine-Readable Forecast Sources
 
@@ -136,12 +136,15 @@ This source is not the main same-day edge source, but it is important for calibr
 Role:
 
 - supplementary NOAA/AviationWeather METAR observation source,
-- records raw METAR text, cloud-layer tokens, lowest cloud base, and station
-  temperature alongside Wunderground official observation snapshots,
+- records raw METAR text, cloud-layer tokens, lowest cloud base, weather codes,
+  visibility, wind, dew point, pressure, and station temperature alongside
+  Wunderground official observation snapshots,
 - records audit-only warming/cooling trend evidence derived from official
-  observations, supplementary observations, source deltas, and cloud layers,
-- used for audit and later replay analysis only; it does not change candidate
-  generation, risk approval, or settlement alignment.
+  observations, supplementary observations, source deltas, cloud layers, and
+  strong METAR weather blockers such as rain, fog, thunder, low visibility, or
+  near-saturated air,
+- can affect ordinary same-day `buy_no` candidate generation through the tail
+  cooling confirmation signal; it does not change settlement alignment.
 
 ## Integration Rules
 

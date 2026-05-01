@@ -14,6 +14,7 @@ from pm_path_arb.temperature.forecast.observations import (
     _official_pullback_breakout_start_local_time,
     _official_pullback_effective_local_time,
     _metar_cloud_summary,
+    _metar_weather_summary,
     _round_temperature_bucket,
     _temperature_trend_signal,
     _uses_delayed_wunderground_pullback_trigger,
@@ -613,6 +614,18 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
     )
     assert supplement["latest_cloud_cover_text"] == "BKN020 BKN055 OVC220"
     assert supplement["latest_cloud_base_ft"] == 2000
+    assert supplement["latest_metar"] == {
+        "wind_direction": "170",
+        "wind_direction_degrees": 170,
+        "wind_speed_kt": 12,
+        "visibility_sm": "6",
+        "weather_codes": ["HZ"],
+        "temperature_c": "28",
+        "dewpoint_c": "20",
+        "dewpoint_spread_c": "8",
+        "altimeter_inhg": "29.91",
+        "pressure_hpa": "1012.9",
+    }
     assert supplement["official_high_delta_c"] == "0.222"
     assert supplement["temperature_delta_alert"] is True
     trend_signal = supplement["temperature_trend_signal"]
@@ -662,11 +675,13 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
     assert supplement["hourly_points"][-1]["raw_report"] == (
         "METAR KDAL 281853Z 17012KT 6SM HZ BKN020 BKN055 OVC220 28/20 A2991"
     )
+    assert supplement["hourly_points"][-1]["condition"] == "HZ"
     assert supplement["hourly_points"][-1]["metadata"]["cloud_layers"] == [
         {"token": "BKN020", "cover": "BKN", "base_ft": 2000},
         {"token": "BKN055", "cover": "BKN", "base_ft": 5500},
         {"token": "OVC220", "cover": "OVC", "base_ft": 22000},
     ]
+    assert supplement["hourly_points"][-1]["metadata"]["metar"] == supplement["latest_metar"]
     audit_records = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
     assert len(audit_records) == 1
     audit_record = audit_records[0]
@@ -753,6 +768,26 @@ def test_metar_cloud_summary_preserves_convective_cloud_modifiers() -> None:
     ]
 
 
+def test_metar_weather_summary_parses_trend_inputs() -> None:
+    summary = _metar_weather_summary(
+        "METAR KDAL 281853Z 17012G24KT 1 1/2SM -RA BR BKN008 18/17 Q1016"
+    )
+
+    assert summary == {
+        "wind_direction": "170",
+        "wind_direction_degrees": 170,
+        "wind_speed_kt": 12,
+        "wind_gust_kt": 24,
+        "visibility_sm": "1.5",
+        "weather_codes": ["-RA", "BR"],
+        "temperature_c": "18",
+        "dewpoint_c": "17",
+        "dewpoint_spread_c": "1",
+        "pressure_hpa": "1016",
+        "altimeter_inhg": "30",
+    }
+
+
 def test_temperature_trend_signal_records_cooling_evidence_chain() -> None:
     official_points = [
         HourlyTemperaturePoint(
@@ -808,6 +843,50 @@ def test_temperature_trend_signal_records_cooling_evidence_chain() -> None:
         ("latest_observation_below_observed_high", "cooling", "aviationweather.gov"),
         ("supplementary_latest_vs_official", "cooling", "aviationweather.gov"),
         ("latest_cloud_signal", "cooling", "aviationweather.gov"),
+    ]
+
+
+def test_temperature_trend_signal_records_metar_weather_evidence() -> None:
+    official_points = [
+        HourlyTemperaturePoint(
+            ts_utc=datetime(2026, 4, 28, 18, 53, tzinfo=UTC),
+            temp_c=Decimal("18.0"),
+        ),
+    ]
+    supplementary_points = [
+        HourlyTemperaturePoint(
+            ts_utc=datetime(2026, 4, 28, 18, 53, tzinfo=UTC),
+            temp_c=Decimal("18.0"),
+            weather_source="aviationweather.gov",
+            metadata={
+                "metar": _metar_weather_summary(
+                    "METAR KDAL 281853Z 17012G24KT 1 1/2SM -RA BR BKN008 18/17 Q1016"
+                )
+            },
+        )
+    ]
+
+    signal = _temperature_trend_signal(
+        built_at=datetime(2026, 4, 28, 19, 3, tzinfo=UTC),
+        timezone_name="America/Chicago",
+        official_points=official_points,
+        supplementary_points=supplementary_points,
+        official_observed_high_c=None,
+        supplementary_observed_high_c=None,
+        supplementary_latest_vs_official_delta_c=Decimal("0"),
+    )
+
+    assert signal["direction"] == "cooling"
+    assert [
+        (item["name"], item["direction"], item["source_name"])
+        for item in signal["evidence"]
+    ] == [
+        ("latest_metar_weather_signal", "cooling", "aviationweather.gov"),
+    ]
+    assert signal["evidence"][0]["reasons"] == [
+        "precipitation_fog_or_convective_weather",
+        "restricted_visibility",
+        "near_saturated_air",
     ]
 
 

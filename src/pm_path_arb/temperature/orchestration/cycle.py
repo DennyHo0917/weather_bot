@@ -355,6 +355,7 @@ def _same_day_tail_observation_allows_buy_no(
             "latest_observation_change",
             "latest_observation_below_observed_high",
             "latest_cloud_signal",
+            "latest_metar_weather_signal",
             "supplementary_latest_vs_official",
         }
         for item in evidence

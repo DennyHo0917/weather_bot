@@ -37,8 +37,9 @@ forecast's predicted local peak temperature time for each event.
 - `POLYMARKET_TEMPERATURE_SUPPLEMENTARY_OBSERVATION_SOURCES`
   - optional CSV; currently supports `aviationweather`.
   - when enabled, Wunderground official observation snapshots include
-    supplementary AviationWeather METAR observations with raw reports and cloud
-    layers for audit/replay and observed-bucket stop-loss confirmation.
+    supplementary AviationWeather METAR observations with raw reports, cloud
+    layers, weather codes, visibility, wind, dew point, and pressure metadata
+    for audit/replay and tail/stop-loss confirmation.
 - `POLYMARKET_TEMPERATURE_SUPPLEMENTARY_OBSERVATION_TIMEOUT_SECONDS`
   - timeout for supplementary observation fetches; timeout/failure is recorded
     as audit metadata and does not fail the primary official observation.
@@ -144,7 +145,7 @@ Today they are mostly compatibility / observability fields. The active entry pat
 - `POLYMARKET_TEMPERATURE_OBSERVATION_AUDIT_JSONL`
   - optional JSONL path for official observation audit records. When set, each
     official observation fetch appends the Wunderground snapshot and any
-    supplementary AviationWeather METAR/cloud metadata without affecting trading.
+    supplementary AviationWeather METAR metadata used by the runtime.
 - `POLYMARKET_TEMPERATURE_SNAPSHOT_DIR`
 - `POLYMARKET_TEMPERATURE_REPLAY_DATASET_DIR`
 - `POLYMARKET_TEMPERATURE_KILL_SWITCH_FILE`
