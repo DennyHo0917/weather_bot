@@ -102,10 +102,9 @@ clear cloud signals extend that wait and blocked cloud / rain / fog signals
 shorten it.
 
 Pre-breakout paper logging is observation-driven and does not submit live
-orders. When enabled, it records the single adjacent bucket above the current
-official observed-high bucket when the observation trend signal is warming. The
-taker and maker max-entry settings are paper qualification caps only; they do
-not create execution intents.
+orders. When enabled, it records the current official observed-high bucket when
+the observation trend signal is warming. The taker and maker max-entry settings
+are paper qualification caps only; they do not create execution intents.
 
 The previous next-day re-anchor controls have been removed from the runtime and no longer belong in the active contract.
 

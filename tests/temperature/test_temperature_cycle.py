@@ -1813,7 +1813,7 @@ def test_temperature_entry_cycle_yes_band_paper_excludes_invalidated_leg() -> No
     assert record.ev_net_entry == Decimal("0.195250")
 
 
-def test_temperature_entry_cycle_records_pre_breakout_paper_for_adjacent_bucket_only() -> None:
+def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_bucket_only() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
     event = _same_day_buy_no_event(
@@ -1872,8 +1872,8 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_adjacent_bucket_
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(
             buy_no=True,
-            pre_breakout_taker_buy_no_max_entry_price=Decimal("0.80"),
-            pre_breakout_maker_buy_no_max_entry_price=Decimal("0.70"),
+            pre_breakout_taker_buy_no_max_entry_price=Decimal("0.90"),
+            pre_breakout_maker_buy_no_max_entry_price=Decimal("0.80"),
         ),
         risk=TemperatureRiskConfig(
             order_shares=Decimal("10"),
@@ -1892,20 +1892,23 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_adjacent_bucket_
     assert len(result.pre_breakout_paper_records) == 1
     record = result.pre_breakout_paper_records[0]
     assert record.current_bucket_label == "31C"
-    assert record.target_bucket_label == "32C"
-    assert record.no_token_id == "no-token-32"
-    assert record.taker_qualified is False
+    assert record.target_bucket_label == "31C"
+    assert record.no_token_id == "no-token-31"
+    assert record.reason == "qualified"
+    assert record.taker_qualified is True
+    assert record.taker_entry_price == Decimal("0.90")
     assert record.taker_fee_cost == Decimal("0.004500")
-    assert record.taker_reason == "no_ask_above_max"
+    assert record.taker_ev_net_entry == Decimal("0.085500")
+    assert record.taker_reason == "qualified"
     assert record.maker_qualified is True
-    assert record.maker_entry_price == Decimal("0.70")
+    assert record.maker_entry_price == Decimal("0.80")
     assert record.maker_fee_cost == Decimal("0")
-    assert record.maker_ev_net_entry == Decimal("0.29")
+    assert record.maker_ev_net_entry == Decimal("0.19")
     assert result.pre_breakout_paper_counts["pre_breakout_paper_record"] == 1
     assert result.pre_breakout_paper_counts["pre_breakout_paper_qualified"] == 1
 
 
-def test_temperature_entry_cycle_pre_breakout_uses_next_range_bucket_for_fahrenheit() -> None:
+def test_temperature_entry_cycle_pre_breakout_uses_current_range_bucket_for_fahrenheit() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 18, 30, tzinfo=UTC)
     event = TemperatureMarketEvent(
@@ -2034,8 +2037,8 @@ def test_temperature_entry_cycle_pre_breakout_uses_next_range_bucket_for_fahrenh
     assert len(result.pre_breakout_paper_records) == 1
     record = result.pre_breakout_paper_records[0]
     assert record.current_bucket_label == "60-61F"
-    assert record.target_bucket_label == "62-63F"
-    assert record.no_token_id == "no-token-62-63"
+    assert record.target_bucket_label == "60-61F"
+    assert record.no_token_id == "no-token-60-61"
 
 
 def test_temperature_entry_cycle_same_day_buy_no_requires_official_observation() -> None:

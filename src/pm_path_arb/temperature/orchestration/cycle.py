@@ -578,42 +578,6 @@ def _latest_observation_weather_context(forecast_snapshot: ForecastSnapshot) -> 
     return context
 
 
-def _next_bucket_above_observed_high(
-    *,
-    event: TemperatureMarketEvent,
-    observed_high_bucket: int,
-    unit: str,
-) -> tuple[TemperatureBucketMarket | None, TemperatureBucketMarket | None]:
-    current_bucket = _predicted_center_bucket(
-        event=event,
-        predicted_bucket=observed_high_bucket,
-        unit=unit,
-    )
-    threshold = observed_high_bucket
-    if current_bucket is not None:
-        _current_lower, current_upper = current_bucket.integer_bounds(unit=unit)
-        if current_upper is None:
-            return current_bucket, None
-        threshold = current_upper
-
-    candidates: list[TemperatureBucketMarket] = []
-    for bucket in event.buckets:
-        lower, _upper = bucket.integer_bounds(unit=unit)
-        if lower is None or lower <= threshold:
-            continue
-        candidates.append(bucket)
-    if not candidates:
-        return current_bucket, None
-
-    def sort_key(bucket: TemperatureBucketMarket) -> tuple[int, int, int]:
-        lower, upper = bucket.integer_bounds(unit=unit)
-        lower_sort = lower if lower is not None else 1_000_000
-        upper_sort = upper if upper is not None else 1_000_000
-        return (lower_sort, upper_sort, 0 if upper is not None else 1)
-
-    return current_bucket, min(candidates, key=sort_key)
-
-
 def _pre_breakout_taker_evaluation(
     *,
     no_bucket: TemperatureBucketMarket,
@@ -714,9 +678,9 @@ def _build_pre_breakout_paper_records(
         _increment_same_day_no_skip(counts, f"pre_breakout_paper_skip_trend_{trend_direction}")
         return [], counts
 
-    current_bucket, target_bucket = _next_bucket_above_observed_high(
+    target_bucket = _predicted_center_bucket(
         event=event,
-        observed_high_bucket=observed_high_bucket,
+        predicted_bucket=observed_high_bucket,
         unit=market_unit,
     )
     if target_bucket is None:
@@ -765,7 +729,7 @@ def _build_pre_breakout_paper_records(
         observed_high_c=observation.observed_high_c,
         latest_observed_temp_c=observation.latest_observed_temp_c,
         latest_observed_at=observation.latest_observed_at,
-        current_bucket_label=None if current_bucket is None else current_bucket.bucket_label,
+        current_bucket_label=target_bucket.bucket_label,
         target_bucket_label=target_bucket.bucket_label,
         target_bucket_lower=target_lower,
         target_bucket_upper=target_upper,

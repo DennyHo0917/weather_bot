@@ -145,8 +145,8 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
     buy_no_max_entry_price: Decimal = Decimal("0.95")
     breakout_buy_no_max_entry_price: Decimal = Decimal("0.95")
     pre_breakout_paper_enabled: bool = True
-    pre_breakout_taker_buy_no_max_entry_price: Decimal = Decimal("0.80")
-    pre_breakout_maker_buy_no_max_entry_price: Decimal = Decimal("0.70")
+    pre_breakout_taker_buy_no_max_entry_price: Decimal = Decimal("0.90")
+    pre_breakout_maker_buy_no_max_entry_price: Decimal = Decimal("0.80")
     maker_tick_improvement: int = 1
     entry_buffer_ticks: int = 0
     exit_buffer_ticks: int = 1
