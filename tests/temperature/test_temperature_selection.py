@@ -278,7 +278,7 @@ def test_top_k_selection_service_keeps_qualified_yes_band_paper_inputs_without_t
                         "yes_band_paper_qualified": 1,
                     },
                     yes_band_paper_records=[
-                        SimpleNamespace(qualified=True, reason="basket_cost_below_one")
+                        SimpleNamespace(qualified=True, reason="basket_cost_below_max")
                     ],
                 ),
             }

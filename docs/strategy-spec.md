@@ -49,9 +49,10 @@ Price each temperature bucket from the internal forecast distribution and trade 
   - still priced and ranked, but not currently executed by the batch scheduler.
   - protected-band YES baskets are recorded as paper-only observations in live
     runs when the live YES ask sum across still-possible protected buckets is
-    below 1.0 and each leg has enough top-ask depth for a common immediate
-    taker size. The basket size is the minimum top-ask size across the legs;
-    these records do not create trade candidates or execution intents.
+    below 0.96 and each leg has enough top-ask depth for a common immediate
+    taker size. Buckets already invalidated by the observed high are excluded.
+    The basket size is the minimum top-ask size across the remaining legs; these
+    records do not create trade candidates or execution intents.
 
 ## Forecast And Pricing
 

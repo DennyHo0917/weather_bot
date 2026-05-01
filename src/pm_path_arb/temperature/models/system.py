@@ -47,6 +47,7 @@ class TemperatureYesBandPaperRecord(TemperatureBaseModel):
     band_upper: int
     bucket_token_ids: list[str] = Field(default_factory=list)
     bucket_labels: list[str] = Field(default_factory=list)
+    invalidated_bucket_labels: list[str] = Field(default_factory=list)
     yes_asks: list[Decimal | None] = Field(default_factory=list)
     yes_ask_sizes: list[Decimal | None] = Field(default_factory=list)
     basket_executable_shares: Decimal | None = None

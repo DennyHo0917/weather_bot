@@ -42,6 +42,7 @@ from pm_path_arb.temperature.models.pricing import BucketFairValue
 from pm_path_arb.temperature.pricing import (
     BucketPricingContext,
     TemperatureFairValueService,
+    bucket_probability,
     estimate_fee_cost,
 )
 from pm_path_arb.temperature.risk import (
@@ -61,6 +62,7 @@ from pm_path_arb.temperature.types import (
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 1
+_YES_BAND_PAPER_MAX_BASKET_COST = Decimal("0.96")
 _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
@@ -316,29 +318,6 @@ def _same_day_observation_buy_no_data_block_reason(
     return None
 
 
-def _band_probability_from_distribution(
-    distribution: TemperatureDistribution,
-    *,
-    lower_bound: int,
-    upper_bound: int,
-    unit: str,
-) -> Decimal:
-    probability = Decimal("0")
-    target_unit = unit.upper()
-    for temp_c, bucket_probability in distribution.probabilities_by_temp_c.items():
-        if bucket_probability <= 0:
-            continue
-        temp_c_decimal = Decimal(temp_c)
-        bucket_value = (
-            round_temperature_bucket_for_unit(_to_fahrenheit(temp_c_decimal), unit=target_unit)
-            if target_unit == "F"
-            else round_temperature_bucket_for_unit(temp_c_decimal, unit=target_unit)
-        )
-        if lower_bound <= bucket_value <= upper_bound:
-            probability += bucket_probability
-    return probability
-
-
 def _best_ask_level(bucket: TemperatureBucketMarket) -> PriceLevel | None:
     ask_levels = [level for level in bucket.ask_levels if level.price > 0]
     if not ask_levels:
@@ -394,7 +373,7 @@ def _build_same_day_yes_band_paper_records(
             predicted_bucket=protected_bucket,
             unit=market_unit,
         )
-        band_buckets = [
+        protected_band_buckets = [
             bucket
             for bucket in event.buckets
             if _bucket_intersects_band(
@@ -403,7 +382,16 @@ def _build_same_day_yes_band_paper_records(
                 upper_bound=upper_bound,
                 unit=market_unit,
             )
-            and not bucket_invalidated_by_observed_high(bucket, observation)
+        ]
+        invalidated_band_buckets = [
+            bucket
+            for bucket in protected_band_buckets
+            if bucket_invalidated_by_observed_high(bucket, observation)
+        ]
+        band_buckets = [
+            bucket
+            for bucket in protected_band_buckets
+            if not bucket_invalidated_by_observed_high(bucket, observation)
         ]
         if not band_buckets:
             _increment_same_day_no_skip(counts, "yes_band_paper_skip_no_live_band_bucket")
@@ -442,27 +430,25 @@ def _build_same_day_yes_band_paper_records(
                 Decimal("0"),
             )
         )
-        in_band_probability = _band_probability_from_distribution(
-            distribution,
-            lower_bound=lower_bound,
-            upper_bound=upper_bound,
-            unit=market_unit,
+        in_band_probability = sum(
+            (bucket_probability(distribution, bucket) for bucket in band_buckets),
+            Decimal("0"),
         )
         ev_net_entry = None if basket_cost is None else in_band_probability - basket_cost - fee_cost
         qualified = (
             basket_cost is not None
             and basket_executable_shares is not None
             and basket_executable_shares > 0
-            and basket_cost < Decimal("1")
+            and basket_cost < _YES_BAND_PAPER_MAX_BASKET_COST
         )
         if missing_ask:
             reason = "yes_ask_depth_missing"
         elif basket_executable_shares is None or basket_executable_shares <= 0:
             reason = "yes_ask_size_non_positive"
         elif qualified:
-            reason = "basket_cost_below_one"
+            reason = "basket_cost_below_max"
         else:
-            reason = "basket_cost_at_or_above_one"
+            reason = "basket_cost_at_or_above_max"
 
         record = TemperatureYesBandPaperRecord(
             record_id=(
@@ -480,6 +466,9 @@ def _build_same_day_yes_band_paper_records(
             band_upper=upper_bound,
             bucket_token_ids=bucket_token_ids,
             bucket_labels=[bucket.bucket_label for bucket in band_buckets],
+            invalidated_bucket_labels=[
+                bucket.bucket_label for bucket in invalidated_band_buckets
+            ],
             yes_asks=yes_asks,
             yes_ask_sizes=yes_ask_sizes,
             basket_executable_shares=basket_executable_shares,
