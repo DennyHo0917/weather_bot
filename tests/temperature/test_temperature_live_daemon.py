@@ -18,6 +18,7 @@ from pm_path_arb.app.temperature_paper_daemon import (
 )
 from pm_path_arb.config.settings import EnvSettings
 from pm_path_arb.domain.entities.settlement import RedemptionTask, SettlementReport
+from pm_path_arb.domain.value_objects.price_level import PriceLevel
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.catalog import CatalogSnapshot, MarketRejectionReason, MarketRejectionRecord
 from pm_path_arb.temperature.execution import (
@@ -5051,6 +5052,45 @@ def test_env_driven_temperature_live_cycle_runner_overlays_live_fee_rate_for_no_
 
     assert refreshed_inputs[0].fee_rate_bps == Decimal("500")
     assert orderbook_cache.fee_rate_calls == ["token-1-no"]
+
+
+def test_env_driven_temperature_live_cycle_runner_overlays_live_yes_orderbook_depth() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    cycle_input = _maintenance_cycle_input(now)
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    orderbook_cache = _FakeOrderBookCache(
+        {
+            "token-1": (Decimal("0.33"), Decimal("0.37")),
+            "token-1-no": (Decimal("0.62"), Decimal("0.66")),
+        },
+        levels_by_token_id={
+            "token-1": {
+                "bids": [(Decimal("0.33"), Decimal("30"))],
+                "asks": [(Decimal("0.37"), Decimal("20"))],
+            }
+        },
+        fee_rates_by_token_id={
+            "token-1": Decimal("500"),
+            "token-1-no": Decimal("500"),
+        },
+    )
+    runner._orderbook_cache = orderbook_cache
+
+    refreshed_inputs = runner._overlay_live_orderbooks([cycle_input])
+
+    bucket = refreshed_inputs[0].event.buckets[0]
+    assert bucket.best_bid == Decimal("0.33")
+    assert bucket.best_ask == Decimal("0.37")
+    assert bucket.bid_levels == (PriceLevel(price=Decimal("0.33"), quantity=Decimal("30")),)
+    assert bucket.ask_levels == (PriceLevel(price=Decimal("0.37"), quantity=Decimal("20")),)
 
 
 def test_env_driven_temperature_live_cycle_runner_clears_split_forecast_no_quotes_when_live_book_missing() -> None:

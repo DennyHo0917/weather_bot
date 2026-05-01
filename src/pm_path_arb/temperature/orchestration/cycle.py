@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
+from pm_path_arb.domain.value_objects.price_level import PriceLevel
 from pm_path_arb.state_machines.temperature_sm import CandidateStateMachine
 from pm_path_arb.state_machines.transition_models import StateTransitionRecord
 from pm_path_arb.temperature.market_semantics import (
@@ -338,6 +339,18 @@ def _band_probability_from_distribution(
     return probability
 
 
+def _best_ask_level(bucket: TemperatureBucketMarket) -> PriceLevel | None:
+    ask_levels = [level for level in bucket.ask_levels if level.price > 0]
+    if not ask_levels:
+        return None
+    best_price = min(level.price for level in ask_levels)
+    best_quantity = sum(
+        (level.quantity for level in ask_levels if level.price == best_price),
+        Decimal("0"),
+    )
+    return PriceLevel(price=best_price, quantity=best_quantity)
+
+
 def _build_same_day_yes_band_paper_records(
     *,
     event: TemperatureMarketEvent,
@@ -401,9 +414,26 @@ def _build_same_day_yes_band_paper_records(
             continue
         seen_bucket_sets.add(bucket_set_key)
 
-        yes_asks = [bucket.best_ask for bucket in band_buckets]
-        missing_ask = any(ask is None for ask in yes_asks)
-        basket_cost = None if missing_ask else sum((ask for ask in yes_asks if ask is not None), Decimal("0"))
+        best_ask_levels = [_best_ask_level(bucket) for bucket in band_buckets]
+        yes_asks = [
+            level.price if level is not None else bucket.best_ask
+            for level, bucket in zip(best_ask_levels, band_buckets, strict=True)
+        ]
+        yes_ask_sizes = [
+            None if level is None else level.quantity
+            for level in best_ask_levels
+        ]
+        missing_ask = any(level is None for level in best_ask_levels)
+        basket_executable_shares = (
+            None
+            if missing_ask
+            else min((size for size in yes_ask_sizes if size is not None), default=Decimal("0"))
+        )
+        basket_cost = (
+            None
+            if missing_ask
+            else sum((ask for ask in yes_asks if ask is not None), Decimal("0"))
+        )
         fee_cost = (
             Decimal("0")
             if basket_cost is None
@@ -418,14 +448,17 @@ def _build_same_day_yes_band_paper_records(
             upper_bound=upper_bound,
             unit=market_unit,
         )
-        ev_net_entry = (
-            None
-            if basket_cost is None
-            else in_band_probability - basket_cost - fee_cost
+        ev_net_entry = None if basket_cost is None else in_band_probability - basket_cost - fee_cost
+        qualified = (
+            basket_cost is not None
+            and basket_executable_shares is not None
+            and basket_executable_shares > 0
+            and basket_cost < Decimal("1")
         )
-        qualified = basket_cost is not None and basket_cost < Decimal("1")
         if missing_ask:
-            reason = "yes_ask_missing"
+            reason = "yes_ask_depth_missing"
+        elif basket_executable_shares is None or basket_executable_shares <= 0:
+            reason = "yes_ask_size_non_positive"
         elif qualified:
             reason = "basket_cost_below_one"
         else:
@@ -448,6 +481,8 @@ def _build_same_day_yes_band_paper_records(
             bucket_token_ids=bucket_token_ids,
             bucket_labels=[bucket.bucket_label for bucket in band_buckets],
             yes_asks=yes_asks,
+            yes_ask_sizes=yes_ask_sizes,
+            basket_executable_shares=basket_executable_shares,
             basket_cost=basket_cost,
             fee_cost=fee_cost,
             in_band_probability=in_band_probability,

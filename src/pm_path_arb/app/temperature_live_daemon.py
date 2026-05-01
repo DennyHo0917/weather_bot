@@ -1755,6 +1755,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         )
                         updates["best_bid"] = yes_book.best_bid
                         updates["best_ask"] = yes_book.best_ask
+                        updates["bid_levels"] = self._copy_price_levels(
+                            getattr(yes_book.orderbook, "bids", ())
+                        )
+                        updates["ask_levels"] = self._copy_price_levels(
+                            getattr(yes_book.orderbook, "asks", ())
+                        )
                     except Exception:
                         pass
                     if bucket.no_token_id is not None:
