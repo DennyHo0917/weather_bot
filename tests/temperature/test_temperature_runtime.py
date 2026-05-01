@@ -153,7 +153,9 @@ def test_temperature_paper_runtime_persists_run_and_cycle_artifacts(tmp_path) ->
     assert run.status is TemperatureRunState.READY
     assert len(start_records) == 1
     assert result.execution_intents[0].action.value == "create"
+    assert result.same_day_no_skip_counts == {"execution_buy_no_disabled": 1}
     assert cycle_summary.run_id == "paper-1"
+    assert cycle_summary.same_day_no_skip_counts == result.same_day_no_skip_counts
     assert pricing_snapshot.market_event_id == "event-1"
     assert stopped_run.status is TemperatureRunState.STOPPED
     assert len(stop_records) == 1
@@ -166,7 +168,9 @@ def test_temperature_paper_runtime_persists_run_and_cycle_artifacts(tmp_path) ->
     assert snapshot_store.load_forecast_snapshot("forecast-1") is not None
     assert snapshot_store.load_distribution("dist-1") is not None
     assert snapshot_store.load_pricing_snapshot(pricing_snapshot.snapshot_id) is not None
-    assert snapshot_store.load_cycle_summary(cycle_summary.summary_id) is not None
+    loaded_cycle_summary = snapshot_store.load_cycle_summary(cycle_summary.summary_id)
+    assert loaded_cycle_summary is not None
+    assert loaded_cycle_summary.same_day_no_skip_counts == result.same_day_no_skip_counts
     decision_logs = decision_log_store.load_all()
     assert len(decision_logs) == 1
     assert decision_logs[0].entity_id == "event-1:token-1"

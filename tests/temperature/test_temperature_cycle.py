@@ -1431,6 +1431,7 @@ def test_temperature_entry_cycle_same_day_buy_no_requires_tail_cooling_observati
         for candidate in result.planned_candidates
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
+    assert result.same_day_no_skip_counts == {"official_observation_missing": 1}
 
 
 def test_temperature_entry_cycle_same_day_buy_no_skips_upper_adjacent_when_latest_near_predicted_high() -> None:
@@ -1540,6 +1541,7 @@ def test_temperature_entry_cycle_same_day_buy_no_skips_upper_adjacent_when_lates
     assert "no-token-33" in same_day_no_tokens
     assert "no-token-37" not in same_day_no_tokens
     assert "no-token-38" in same_day_no_tokens
+    assert result.same_day_no_skip_counts["tail_near_predicted_high_upper_bucket"] == 1
 
 
 def test_temperature_entry_cycle_breakout_buy_no_subtracts_taker_fee() -> None:

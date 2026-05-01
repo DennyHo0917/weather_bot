@@ -57,6 +57,7 @@ class CycleSummaryRecord(TemperatureBaseModel):
     candidate_count: int = 0
     risk_approved_count: int = 0
     intent_count: int = 0
+    same_day_no_skip_counts: dict[str, int] = Field(default_factory=dict)
     planned_candidate_ids: list[str] = Field(default_factory=list)
     expired_candidate_ids: list[str] = Field(default_factory=list)
     alpha_status: TemperatureAlphaStatus | None = None

@@ -68,18 +68,29 @@ _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 
 
-def _ordinary_buy_no_top_of_book_is_within_entry_bounds(
+def _increment_same_day_no_skip(
+    skip_counts: dict[str, int] | None,
+    reason: str,
+) -> None:
+    if skip_counts is None:
+        return
+    skip_counts[reason] = skip_counts.get(reason, 0) + 1
+
+
+def _ordinary_buy_no_top_of_book_entry_block_reason(
     *,
     no_bucket: TemperatureBucketMarket,
     execution: TemperatureExecutionConfig,
-) -> bool:
+) -> str | None:
     if no_bucket.best_ask is None:
-        return False
-    return (
-        no_bucket.best_ask > 0
-        and no_bucket.best_ask >= execution.buy_no_min_entry_price
-        and no_bucket.best_ask <= execution.buy_no_max_entry_price
-    )
+        return "no_ask_missing"
+    if no_bucket.best_ask <= 0:
+        return "no_ask_non_positive"
+    if no_bucket.best_ask < execution.buy_no_min_entry_price:
+        return "no_ask_below_min"
+    if no_bucket.best_ask > execution.buy_no_max_entry_price:
+        return "no_ask_above_max"
+    return None
 
 
 def _breakout_buy_no_entry_price(no_bucket: TemperatureBucketMarket) -> Decimal | None:
@@ -316,24 +327,25 @@ def _trend_signal_direction(forecast_snapshot: ForecastSnapshot) -> str | None:
     return direction.casefold()
 
 
-def _same_day_tail_observation_allows_buy_no(
+def _same_day_tail_observation_buy_no_block_reason(
     *,
     forecast_snapshot: ForecastSnapshot,
-) -> bool:
+) -> str | None:
     observation = forecast_snapshot.official_observation
-    if (
-        observation is None
-        or observation.status != "success"
-        or observation.latest_observed_temp_c is None
-        or observation.observed_high_c is None
-    ):
-        return False
+    if observation is None:
+        return "official_observation_missing"
+    if observation.status != "success":
+        return "official_observation_not_success"
+    if observation.latest_observed_temp_c is None:
+        return "latest_observed_temp_missing"
+    if observation.observed_high_c is None:
+        return "observed_high_missing"
     if observation.latest_observed_temp_c >= observation.observed_high_c:
-        return False
+        return "latest_at_or_above_observed_high"
 
     trend_direction = _trend_signal_direction(forecast_snapshot)
     if trend_direction == "warming":
-        return False
+        return "trend_signal_warming"
 
     evidence = _trend_signal_evidence(forecast_snapshot)
     latest_at_high = any(
@@ -342,7 +354,7 @@ def _same_day_tail_observation_allows_buy_no(
         for item in evidence
     )
     if latest_at_high:
-        return False
+        return "latest_observation_at_observed_high"
 
     pullback_confirmed = (
         observation.observed_high_c - observation.latest_observed_temp_c
@@ -360,7 +372,32 @@ def _same_day_tail_observation_allows_buy_no(
         }
         for item in evidence
     )
-    return pullback_confirmed or trend_direction == "cooling" or cooling_evidence
+    if pullback_confirmed or trend_direction == "cooling" or cooling_evidence:
+        return None
+    return "tail_cooling_not_confirmed"
+
+
+def _same_day_buy_no_forecast_window_block_reason(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    now: datetime,
+) -> str | None:
+    predicted_peak_local_time = _official_predicted_peak_local_time(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+    )
+    if predicted_peak_local_time is None:
+        return "forecast_peak_time_missing"
+    timezone = ZoneInfo(event.timezone)
+    local_now = now.astimezone(timezone)
+    entry_start_at = (
+        datetime.combine(event.target_date, predicted_peak_local_time, tzinfo=timezone)
+        - _SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME
+    )
+    if local_now < entry_start_at:
+        return "forecast_peak_window_closed"
+    return None
 
 
 def _same_day_buy_no_forecast_window_open(
@@ -369,19 +406,14 @@ def _same_day_buy_no_forecast_window_open(
     forecast_snapshot: ForecastSnapshot,
     now: datetime,
 ) -> bool:
-    predicted_peak_local_time = _official_predicted_peak_local_time(
-        event=event,
-        forecast_snapshot=forecast_snapshot,
+    return (
+        _same_day_buy_no_forecast_window_block_reason(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            now=now,
+        )
+        is None
     )
-    if predicted_peak_local_time is None:
-        return False
-    timezone = ZoneInfo(event.timezone)
-    local_now = now.astimezone(timezone)
-    entry_start_at = (
-        datetime.combine(event.target_date, predicted_peak_local_time, tzinfo=timezone)
-        - _SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME
-    )
-    return local_now >= entry_start_at
 
 
 def _official_predicted_peak_local_time(
@@ -862,14 +894,19 @@ def _build_predicted_no_band_candidates(
     formula_version: str,
     execution: TemperatureExecutionConfig,
     fee_rate_bps: Decimal = Decimal("0"),
+    skip_counts: dict[str, int] | None = None,
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
+        _increment_same_day_no_skip(skip_counts, "execution_buy_no_disabled")
         return [], [], []
     if not protected_predicted_buckets:
+        _increment_same_day_no_skip(skip_counts, "protected_anchor_bucket_missing")
         return [], [], []
-    if not _same_day_tail_observation_allows_buy_no(
+    tail_block_reason = _same_day_tail_observation_buy_no_block_reason(
         forecast_snapshot=forecast_snapshot,
-    ):
+    )
+    if tail_block_reason is not None:
+        _increment_same_day_no_skip(skip_counts, tail_block_reason)
         return [], [], []
 
     fair_values: list[BucketFairValue] = []
@@ -885,6 +922,7 @@ def _build_predicted_no_band_candidates(
             bucket=bucket,
             unit=band_unit,
         ):
+            _increment_same_day_no_skip(skip_counts, "forecast_bust_guard")
             continue
         bucket_protected_buckets = _unique_predicted_buckets(
             *(
@@ -910,6 +948,7 @@ def _build_predicted_no_band_candidates(
                 unit=band_unit,
             ),)
         ):
+            _increment_same_day_no_skip(skip_counts, "protected_band")
             continue
         if _same_day_tail_near_predicted_high_blocks_upper_bucket(
             event=event,
@@ -918,17 +957,24 @@ def _build_predicted_no_band_candidates(
             protected_predicted_buckets=bucket_protected_buckets,
             unit=band_unit,
         ):
+            _increment_same_day_no_skip(skip_counts, "tail_near_predicted_high_upper_bucket")
             continue
         no_bucket = bucket.as_no_bucket()
-        if no_bucket is None or not _ordinary_buy_no_top_of_book_is_within_entry_bounds(
+        if no_bucket is None:
+            _increment_same_day_no_skip(skip_counts, "no_token_missing")
+            continue
+        entry_block_reason = _ordinary_buy_no_top_of_book_entry_block_reason(
             no_bucket=no_bucket,
             execution=execution,
-        ):
+        )
+        if entry_block_reason is not None:
+            _increment_same_day_no_skip(skip_counts, entry_block_reason)
             continue
 
         fee_cost = estimate_fee_cost(no_bucket.best_ask, fee_rate_bps=fee_rate_bps)
         profit_room = _BUY_NO_EXIT_PRICE - no_bucket.best_ask - fee_cost
         if profit_room <= 0:
+            _increment_same_day_no_skip(skip_counts, "profit_room_non_positive")
             continue
 
         target_exit = _BUY_NO_EXIT_PRICE - (
@@ -1012,16 +1058,21 @@ def _build_same_day_no_band_candidates(
     execution: TemperatureExecutionConfig,
     now: datetime,
     fee_rate_bps: Decimal = Decimal("0"),
+    skip_counts: dict[str, int] | None = None,
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if not execution.buy_no:
+        _increment_same_day_no_skip(skip_counts, "execution_buy_no_disabled")
         return [], [], []
     if not _is_same_local_day(event=event, now=now):
+        _increment_same_day_no_skip(skip_counts, "not_same_local_day")
         return [], [], []
-    if not _same_day_buy_no_forecast_window_open(
+    window_block_reason = _same_day_buy_no_forecast_window_block_reason(
         event=event,
         forecast_snapshot=forecast_snapshot,
         now=now,
-    ):
+    )
+    if window_block_reason is not None:
+        _increment_same_day_no_skip(skip_counts, window_block_reason)
         return [], [], []
     return _build_predicted_no_band_candidates(
         event=event,
@@ -1041,6 +1092,7 @@ def _build_same_day_no_band_candidates(
         formula_version="buy_no_same_day_band_v1",
         execution=execution,
         fee_rate_bps=fee_rate_bps,
+        skip_counts=skip_counts,
     )
 
 
@@ -1110,6 +1162,7 @@ class TemperatureEntryCycleResult(TemperatureBaseModel):
     expired_candidates: list[TradeCandidate] = Field(default_factory=list)
     candidate_transitions: list[StateTransitionRecord] = Field(default_factory=list)
     same_day_no_anchor_state: TemperatureSameDayNoAnchorState | None = None
+    same_day_no_skip_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class TemperatureEntryCycleService:
@@ -1166,10 +1219,18 @@ class TemperatureEntryCycleService:
         breakout_only: bool = False,
         breakout_signal_types: tuple[str, ...] | None = None,
     ) -> TemperatureEntryCycleResult:
+        same_day_no_skip_counts: dict[str, int] = {}
+        if not allow_buy_no:
+            _increment_same_day_no_skip(same_day_no_skip_counts, "cycle_allow_buy_no_false")
+        elif breakout_only:
+            _increment_same_day_no_skip(same_day_no_skip_counts, "breakout_only")
         if _official_forecast_timeout_blocks_market(forecast_snapshot):
+            if allow_buy_no and not breakout_only:
+                _increment_same_day_no_skip(same_day_no_skip_counts, "official_forecast_timeout")
             return TemperatureEntryCycleResult(
                 risk_batch=RiskEvaluationBatch(),
                 same_day_no_anchor_state=same_day_no_anchor_state,
+                same_day_no_skip_counts=same_day_no_skip_counts,
             )
 
         included_provider_ids = [
@@ -1255,6 +1316,7 @@ class TemperatureEntryCycleService:
                 execution=execution,
                 now=now,
                 fee_rate_bps=fee_rate_bps,
+                skip_counts=same_day_no_skip_counts,
             )
             if allow_buy_no and not breakout_only
             else ([], [], [])
@@ -1369,4 +1431,5 @@ class TemperatureEntryCycleService:
             expired_candidates=expired_candidates,
             candidate_transitions=transitions,
             same_day_no_anchor_state=same_day_no_anchor.state,
+            same_day_no_skip_counts=same_day_no_skip_counts,
         )

@@ -188,6 +188,7 @@ class TemperaturePaperRuntime:
             candidate_count=len(result.candidate_envelopes),
             risk_approved_count=len(result.risk_batch.approved),
             intent_count=len(result.execution_intents),
+            same_day_no_skip_counts=dict(result.same_day_no_skip_counts),
             planned_candidate_ids=[candidate.candidate_id for candidate in result.planned_candidates],
             expired_candidate_ids=[candidate.candidate_id for candidate in result.expired_candidates],
             alpha_status=(None if result.alpha_result is None else result.alpha_result.alpha_status),

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -108,6 +109,43 @@ def _format_stage_timings(stages: list[tuple[str, float]]) -> str:
     return " ".join(f"{stage}={elapsed_ms:.1f}" for stage, elapsed_ms in stages)
 
 
+def _merge_same_day_no_skip_counts(
+    *count_maps: Mapping[str, int] | None,
+) -> dict[str, int]:
+    merged: dict[str, int] = {}
+    for count_map in count_maps:
+        if not count_map:
+            continue
+        for reason, count in count_map.items():
+            if not count:
+                continue
+            merged[str(reason)] = merged.get(str(reason), 0) + int(count)
+    return merged
+
+
+def _same_day_no_skip_counts_from_session_result(session_result) -> dict[str, int]:
+    if session_result is None:
+        return {}
+    batch_result = getattr(session_result, "batch_result", None)
+    outputs = getattr(batch_result, "outputs", []) or []
+    merged: dict[str, int] = {}
+    for output in outputs:
+        cycle_summary = getattr(output, "cycle_summary", None)
+        count_map = getattr(cycle_summary, "same_day_no_skip_counts", None)
+        if not count_map:
+            cycle_result = getattr(output, "cycle_result", None)
+            count_map = getattr(cycle_result, "same_day_no_skip_counts", None)
+        merged = _merge_same_day_no_skip_counts(merged, count_map)
+    return merged
+
+
+def _format_same_day_no_skip_counts(counts: Mapping[str, int]) -> str:
+    filtered = {reason: count for reason, count in counts.items() if count}
+    if not filtered:
+        return "none"
+    return ",".join(f"{reason}={count}" for reason, count in sorted(filtered.items()))
+
+
 def _log_live_cycle_stage_telemetry(
     logger,
     *,
@@ -117,20 +155,26 @@ def _log_live_cycle_stage_telemetry(
     prepared_step_count: int,
     maintenance_input_count: int,
     breakout_watch_count: int,
+    same_day_no_skip_counts: Mapping[str, int] | None = None,
     total_elapsed_ms: float,
     stages: list[tuple[str, float]],
 ) -> None:
-    if logger is None or total_elapsed_ms < _LIVE_CYCLE_TELEMETRY_SLOW_MS:
+    skip_counts = _merge_same_day_no_skip_counts(same_day_no_skip_counts)
+    if (
+        logger is None
+        or (total_elapsed_ms < _LIVE_CYCLE_TELEMETRY_SLOW_MS and not skip_counts)
+    ):
         return
     logger.info(
         "live cycle 埋点：mode=%s cycle=%s eligible=%s steps=%s maintenance_inputs=%s "
-        "breakout_watch=%s total_ms=%.1f stages[%s]",
+        "breakout_watch=%s same_day_no_skips=%s total_ms=%.1f stages[%s]",
         mode,
         cycle_number,
         eligible_event_count,
         prepared_step_count,
         maintenance_input_count,
         breakout_watch_count,
+        _format_same_day_no_skip_counts(skip_counts),
         total_elapsed_ms,
         _format_stage_timings(stages),
     )
@@ -351,6 +395,7 @@ class TemperatureLiveCycleReport(BaseModel):
     reconciliation_mismatch_count: int = 0
     screened_buy_yes_count: int = 0
     approved_buy_no_count: int = 0
+    same_day_no_skip_counts: dict[str, int] = Field(default_factory=dict)
     submitted_entry_count: int = 0
     filled_entry_count: int = 0
     submitted_exit_count: int = 0
@@ -1064,6 +1109,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 prepared_step_count=prepared_step_count,
                 maintenance_input_count=len(self._maintenance_cycle_inputs),
                 breakout_watch_count=len(self._breakout_watch_inputs),
+                same_day_no_skip_counts=_same_day_no_skip_counts_from_session_result(
+                    result.session_result
+                ),
                 total_elapsed_ms=stage_timer.total_ms,
                 stages=stage_timer.stages,
             )
@@ -1192,6 +1240,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
             prepared_step_count=0,
             maintenance_input_count=len(self._maintenance_cycle_inputs),
             breakout_watch_count=len(self._breakout_watch_inputs),
+            same_day_no_skip_counts=_same_day_no_skip_counts_from_session_result(
+                session_result
+            ),
             total_elapsed_ms=stage_timer.total_ms,
             stages=stage_timer.stages,
         )
@@ -1369,6 +1420,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
             if session_result is not None
             else TemperatureExecutionSummary()
         )
+        same_day_no_skip_counts = _same_day_no_skip_counts_from_session_result(
+            session_result
+        )
         if settlement is not None:
             warnings.extend(settlement.warnings)
         return TemperatureLiveCycleReport(
@@ -1389,6 +1443,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             reconciliation_mismatch_count=reconciliation_mismatch_count,
             screened_buy_yes_count=execution_summary.screened_buy_yes_count,
             approved_buy_no_count=execution_summary.approved_buy_no_count,
+            same_day_no_skip_counts=same_day_no_skip_counts,
             submitted_entry_count=execution_summary.submitted_entry_count,
             filled_entry_count=execution_summary.filled_entry_count,
             submitted_exit_count=execution_summary.submitted_exit_count,
@@ -3260,6 +3315,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
         if session_result is None:
             return report
         execution_summary = build_temperature_execution_summary(session_result)
+        same_day_no_skip_counts = _merge_same_day_no_skip_counts(
+            report.same_day_no_skip_counts,
+            _same_day_no_skip_counts_from_session_result(session_result),
+        )
         return report.model_copy(
             update={
                 "finished_at": utc_now().isoformat(),
@@ -3278,6 +3337,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 "filled_exit_count": (
                     report.filled_exit_count + execution_summary.filled_exit_count
                 ),
+                "same_day_no_skip_counts": same_day_no_skip_counts,
                 "intent_rows": list(report.intent_rows) + execution_summary.intent_rows,
             }
         )
