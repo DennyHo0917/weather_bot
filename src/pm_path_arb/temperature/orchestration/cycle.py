@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -62,7 +61,6 @@ _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 1
 _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
-_SAME_DAY_TAIL_PULLBACK_CONFIRMATION_C = Decimal("0.2")
 _SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME = timedelta(hours=3)
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
@@ -299,35 +297,7 @@ def _latest_observed_bucket_for_unit(
     )
 
 
-def _trend_signal_evidence(
-    forecast_snapshot: ForecastSnapshot,
-) -> list[Mapping[str, object]]:
-    observation = forecast_snapshot.official_observation
-    if observation is None:
-        return []
-    signal = observation.metadata.get("temperature_trend_signal")
-    if not isinstance(signal, Mapping):
-        return []
-    evidence = signal.get("evidence")
-    if not isinstance(evidence, list):
-        return []
-    return [item for item in evidence if isinstance(item, Mapping)]
-
-
-def _trend_signal_direction(forecast_snapshot: ForecastSnapshot) -> str | None:
-    observation = forecast_snapshot.official_observation
-    if observation is None:
-        return None
-    signal = observation.metadata.get("temperature_trend_signal")
-    if not isinstance(signal, Mapping):
-        return None
-    direction = signal.get("direction")
-    if not isinstance(direction, str):
-        return None
-    return direction.casefold()
-
-
-def _same_day_tail_observation_buy_no_block_reason(
+def _same_day_observation_buy_no_data_block_reason(
     *,
     forecast_snapshot: ForecastSnapshot,
 ) -> str | None:
@@ -340,41 +310,7 @@ def _same_day_tail_observation_buy_no_block_reason(
         return "latest_observed_temp_missing"
     if observation.observed_high_c is None:
         return "observed_high_missing"
-    if observation.latest_observed_temp_c >= observation.observed_high_c:
-        return "latest_at_or_above_observed_high"
-
-    trend_direction = _trend_signal_direction(forecast_snapshot)
-    if trend_direction == "warming":
-        return "trend_signal_warming"
-
-    evidence = _trend_signal_evidence(forecast_snapshot)
-    latest_at_high = any(
-        item.get("name") == "latest_observation_at_observed_high"
-        and item.get("direction") == "warming"
-        for item in evidence
-    )
-    if latest_at_high:
-        return "latest_observation_at_observed_high"
-
-    pullback_confirmed = (
-        observation.observed_high_c - observation.latest_observed_temp_c
-        >= _SAME_DAY_TAIL_PULLBACK_CONFIRMATION_C
-    )
-    cooling_evidence = any(
-        item.get("direction") == "cooling"
-        and item.get("name")
-        in {
-            "latest_observation_change",
-            "latest_observation_below_observed_high",
-            "latest_cloud_signal",
-            "latest_metar_weather_signal",
-            "supplementary_latest_vs_official",
-        }
-        for item in evidence
-    )
-    if pullback_confirmed or trend_direction == "cooling" or cooling_evidence:
-        return None
-    return "tail_cooling_not_confirmed"
+    return None
 
 
 def _same_day_buy_no_forecast_window_block_reason(
@@ -902,11 +838,11 @@ def _build_predicted_no_band_candidates(
     if not protected_predicted_buckets:
         _increment_same_day_no_skip(skip_counts, "protected_anchor_bucket_missing")
         return [], [], []
-    tail_block_reason = _same_day_tail_observation_buy_no_block_reason(
+    observation_data_block_reason = _same_day_observation_buy_no_data_block_reason(
         forecast_snapshot=forecast_snapshot,
     )
-    if tail_block_reason is not None:
-        _increment_same_day_no_skip(skip_counts, tail_block_reason)
+    if observation_data_block_reason is not None:
+        _increment_same_day_no_skip(skip_counts, observation_data_block_reason)
         return [], [], []
 
     fair_values: list[BucketFairValue] = []

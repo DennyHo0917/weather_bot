@@ -24,11 +24,12 @@ Price each temperature bucket from the internal forecast distribution and trade 
 - Ordinary same-day `buy_no`
   - driven by forecast band exclusion against the event bucket set, using a
     one-bucket protected band on each side of the official predicted high.
-  - requires same-day official observation to show tail cooling or pullback
-    confirmation before ordinary candidates are generated.
-  - AviationWeather METAR supplements can strengthen tail cooling confirmation
-    when they show strong blockers such as rain, fog, thunder, low visibility,
-    suppressive cloud, or near-saturated air.
+  - requires a successful same-day official observation with latest and observed
+    high values, but tail cooling or pullback confirmation is not a hard
+    pre-generation gate.
+  - AviationWeather METAR supplements provide tail-risk context for audit and
+    stop-loss decisions when they show strong blockers such as rain, fog,
+    thunder, low visibility, suppressive cloud, or near-saturated air.
   - when the latest observation is still near the predicted high, the first
     unprotected bucket above the forecast band is skipped.
   - when a same-day official observation is available after the local nowcast

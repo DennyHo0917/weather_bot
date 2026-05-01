@@ -39,7 +39,7 @@ forecast's predicted local peak temperature time for each event.
   - when enabled, Wunderground official observation snapshots include
     supplementary AviationWeather METAR observations with raw reports, cloud
     layers, weather codes, visibility, wind, dew point, and pressure metadata
-    for audit/replay and tail/stop-loss confirmation.
+    for audit/replay and tail-risk or stop-loss context.
 - `POLYMARKET_TEMPERATURE_SUPPLEMENTARY_OBSERVATION_TIMEOUT_SECONDS`
   - timeout for supplementary observation fetches; timeout/failure is recorded
     as audit metadata and does not fail the primary official observation.

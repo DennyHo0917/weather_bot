@@ -267,6 +267,7 @@ def _tail_cooling_observation(
     latest_observed_bucket_c: int | None = None,
     prior_observed_high_bucket_c: int | None = None,
     hourly_points: list[HourlyTemperaturePoint] | None = None,
+    trend_signal: dict[str, object] | None = None,
     new_high_detected: bool = False,
     new_high_at: datetime | None = None,
 ) -> OfficialObservationSnapshot:
@@ -298,7 +299,8 @@ def _tail_cooling_observation(
             )
         ],
         metadata={
-            "temperature_trend_signal": {
+            "temperature_trend_signal": trend_signal
+            or {
                 "basis": "audit_only",
                 "direction": "cooling",
                 "warming_evidence_count": 0,
@@ -1385,7 +1387,7 @@ def test_temperature_entry_cycle_same_day_buy_no_subtracts_taker_fee() -> None:
     assert envelope.fair_value.ev_net_entry == Decimal("0.085500")
 
 
-def test_temperature_entry_cycle_same_day_buy_no_requires_tail_cooling_observation() -> None:
+def test_temperature_entry_cycle_same_day_buy_no_requires_official_observation() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
     event = _same_day_buy_no_event(
@@ -1432,6 +1434,121 @@ def test_temperature_entry_cycle_same_day_buy_no_requires_tail_cooling_observati
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
     assert result.same_day_no_skip_counts == {"official_observation_missing": 1}
+
+
+def test_temperature_entry_cycle_same_day_buy_no_does_not_require_tail_cooling_confirmation() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+
+    scenarios = [
+        (
+            "latest_at_high",
+            Decimal("31"),
+            {
+                "basis": "audit_only",
+                "direction": "warming",
+                "warming_evidence_count": 1,
+                "cooling_evidence_count": 0,
+                "evidence": [
+                    {
+                        "name": "latest_observation_at_observed_high",
+                        "direction": "warming",
+                        "source_name": "wunderground.com",
+                    }
+                ],
+            },
+        ),
+        (
+            "warming_trend",
+            Decimal("30.9"),
+            {
+                "basis": "audit_only",
+                "direction": "warming",
+                "warming_evidence_count": 1,
+                "cooling_evidence_count": 0,
+                "evidence": [
+                    {
+                        "name": "latest_observation_change",
+                        "direction": "warming",
+                        "source_name": "wunderground.com",
+                    }
+                ],
+            },
+        ),
+        (
+            "flat_without_cooling",
+            Decimal("30.9"),
+            {
+                "basis": "audit_only",
+                "direction": "flat",
+                "warming_evidence_count": 0,
+                "cooling_evidence_count": 0,
+                "evidence": [],
+            },
+        ),
+    ]
+
+    for scenario_name, latest_observed_temp_c, trend_signal in scenarios:
+        forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            built_at=now,
+        ).model_copy(
+            update={
+                "official_observation": _tail_cooling_observation(
+                    observation_id=f"obs-london-{scenario_name}",
+                    target_date=date(2026, 4, 2),
+                    fetched_at=now,
+                    observed_high_c=Decimal("31"),
+                    latest_observed_temp_c=latest_observed_temp_c,
+                    prior_observed_high_bucket_c=30,
+                    trend_signal=trend_signal,
+                )
+            }
+        )
+
+        result = service.evaluate_event(
+            event=event,
+            distribution=_same_day_buy_no_distribution(
+                city_key="london",
+                target_date=date(2026, 4, 2),
+                generated_at=now,
+            ),
+            forecast_snapshot=forecast_snapshot,
+            allow_buy_yes=False,
+            exposure=TemperatureExposureSnapshot(),
+            kill_switch=TemperatureKillSwitchState(),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(buy_no=True),
+            risk=TemperatureRiskConfig(
+                order_shares=Decimal("10"),
+                max_order_notional_usd=Decimal("100"),
+                max_bucket_notional_usd=Decimal("500"),
+                max_event_notional_usd=Decimal("500"),
+                max_city_day_notional_usd=Decimal("500"),
+                max_global_notional_usd=Decimal("500"),
+                max_buckets_per_event=10,
+            ),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            now=now,
+        )
+
+        same_day_no_tokens = {
+            candidate.token_id
+            for candidate in result.planned_candidates
+            if candidate.decision_reason == "same_day_prediction_outside_range_no"
+        }
+        assert same_day_no_tokens, scenario_name
+        assert "latest_at_or_above_observed_high" not in result.same_day_no_skip_counts
+        assert "latest_observation_at_observed_high" not in result.same_day_no_skip_counts
+        assert "trend_signal_warming" not in result.same_day_no_skip_counts
+        assert "tail_cooling_not_confirmed" not in result.same_day_no_skip_counts
 
 
 def test_temperature_entry_cycle_same_day_buy_no_skips_upper_adjacent_when_latest_near_predicted_high() -> None:

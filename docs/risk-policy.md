@@ -34,8 +34,8 @@ Additional `buy_no` rules:
 - `buy_no` is currently exempt from that station-alignment rejection path.
 - Same-day breakout and pullback `buy_no` require a successful official observation snapshot.
 - Ordinary same-day `buy_no` risk approval does not require that official
-  observation snapshot, but ordinary same-day candidate generation now requires
-  a successful same-day observation with cooling or pullback confirmation.
+  observation snapshot, but ordinary same-day candidate generation requires a
+  successful same-day observation with latest and observed high values.
 - Ordinary same-day `buy_no` risk checks no longer read primary provider hourly
   forecasts or the removed configured local entry gate.
 - When ordinary same-day `buy_no` generation does have a successful official
