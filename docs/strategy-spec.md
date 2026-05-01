@@ -37,6 +37,12 @@ Price each temperature bucket from the internal forecast distribution and trade 
     is still far above the observed high.
 - Breakout `buy_no`
   - triggered from official observation invalidation of lower buckets.
+- Pre-breakout `buy_no` paper observations
+  - recorded only as paper diagnostics and never submitted as live orders.
+  - watch the single adjacent bucket above the current official observed-high
+    bucket when observation trend evidence is warming.
+  - record separate taker and maker qualification fields so the two alpha ideas
+    can be evaluated independently.
 - Pullback `buy_no`
   - triggered from the first official pullback that invalidates higher buckets.
 - `buy_yes`

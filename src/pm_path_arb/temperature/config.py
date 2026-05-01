@@ -144,6 +144,9 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
     buy_no_min_entry_price: Decimal = Decimal("0.01")
     buy_no_max_entry_price: Decimal = Decimal("0.95")
     breakout_buy_no_max_entry_price: Decimal = Decimal("0.95")
+    pre_breakout_paper_enabled: bool = True
+    pre_breakout_taker_buy_no_max_entry_price: Decimal = Decimal("0.80")
+    pre_breakout_maker_buy_no_max_entry_price: Decimal = Decimal("0.70")
     maker_tick_improvement: int = 1
     entry_buffer_ticks: int = 0
     exit_buffer_ticks: int = 1
@@ -171,6 +174,14 @@ class TemperatureExecutionConfig(TemperatureBaseConfig):
             raise ConfigurationError("buy_no_max_entry_price must be between 0 and 1")
         if not Decimal("0") < self.breakout_buy_no_max_entry_price < Decimal("1"):
             raise ConfigurationError("breakout_buy_no_max_entry_price must be between 0 and 1")
+        if not Decimal("0") < self.pre_breakout_taker_buy_no_max_entry_price < Decimal("1"):
+            raise ConfigurationError(
+                "pre_breakout_taker_buy_no_max_entry_price must be between 0 and 1"
+            )
+        if not Decimal("0") < self.pre_breakout_maker_buy_no_max_entry_price < Decimal("1"):
+            raise ConfigurationError(
+                "pre_breakout_maker_buy_no_max_entry_price must be between 0 and 1"
+            )
         if self.buy_no_min_entry_price > self.buy_no_max_entry_price:
             raise ConfigurationError(
                 "buy_no_min_entry_price must be less than or equal to buy_no_max_entry_price"
@@ -314,6 +325,13 @@ def load_temperature_strategy_config(
             buy_no_max_entry_price=settings.polymarket_temperature_buy_no_max_entry_price,
             breakout_buy_no_max_entry_price=(
                 settings.polymarket_temperature_breakout_buy_no_max_entry_price
+            ),
+            pre_breakout_paper_enabled=settings.polymarket_temperature_pre_breakout_paper_enabled,
+            pre_breakout_taker_buy_no_max_entry_price=(
+                settings.polymarket_temperature_pre_breakout_taker_buy_no_max_entry_price
+            ),
+            pre_breakout_maker_buy_no_max_entry_price=(
+                settings.polymarket_temperature_pre_breakout_maker_buy_no_max_entry_price
             ),
             maker_tick_improvement=settings.polymarket_temperature_maker_tick_improvement,
             entry_buffer_ticks=settings.polymarket_temperature_entry_buffer_ticks,

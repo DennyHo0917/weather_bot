@@ -28,6 +28,10 @@ the same fee-adjusted EV before risk approval.
 - The batch scheduler currently forwards only risk-approved `buy_no` entry intents to execution.
 - Protected-band YES basket observations are paper-only records. They are kept
   out of `ExecutionIntent` generation and cannot be submitted by live execution.
+- Pre-breakout paper observations are also kept out of `ExecutionIntent`
+  generation. They record hypothetical taker and maker `buy_no` entry prices
+  for the adjacent bucket above the observed high, but live execution ignores
+  them.
 
 ## Repricing
 

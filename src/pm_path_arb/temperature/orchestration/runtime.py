@@ -191,6 +191,8 @@ class TemperaturePaperRuntime:
             same_day_no_skip_counts=dict(result.same_day_no_skip_counts),
             yes_band_paper_counts=dict(result.yes_band_paper_counts),
             yes_band_paper_records=list(result.yes_band_paper_records),
+            pre_breakout_paper_counts=dict(result.pre_breakout_paper_counts),
+            pre_breakout_paper_records=list(result.pre_breakout_paper_records),
             planned_candidate_ids=[candidate.candidate_id for candidate in result.planned_candidates],
             expired_candidate_ids=[candidate.candidate_id for candidate in result.expired_candidates],
             alpha_status=(None if result.alpha_result is None else result.alpha_result.alpha_status),

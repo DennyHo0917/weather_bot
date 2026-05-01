@@ -56,6 +56,7 @@ class TemperaturePaperSessionResult(TemperatureBaseModel):
     same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] = Field(default_factory=dict)
     ordinary_buy_no_path_counts: dict[str, int] = Field(default_factory=dict)
     yes_band_paper_counts: dict[str, int] = Field(default_factory=dict)
+    pre_breakout_paper_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class TemperaturePaperSessionStep(TemperatureBaseModel):
@@ -341,6 +342,7 @@ class TemperaturePaperSessionService:
         step_results: list[TemperaturePaperBatchResult] = []
         ordinary_buy_no_path_counts: dict[str, int] = {}
         yes_band_paper_counts: dict[str, int] = {}
+        pre_breakout_paper_counts: dict[str, int] = {}
         for step in ordered_steps:
             effective_cycle_inputs = [
                 self._annotate_cycle_input_strategy(
@@ -404,6 +406,10 @@ class TemperaturePaperSessionService:
                 yes_band_paper_counts,
                 batch_result.yes_band_paper_counts,
             )
+            pre_breakout_paper_counts = _merge_count_maps(
+                pre_breakout_paper_counts,
+                batch_result.pre_breakout_paper_counts,
+            )
             working_exposure = batch_result.exposure
             working_ledger = batch_result.ledger
             working_same_day_no_anchor_states = self._merge_same_day_no_anchor_states(
@@ -417,6 +423,7 @@ class TemperaturePaperSessionService:
             exposure=working_exposure,
             ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
             yes_band_paper_counts=yes_band_paper_counts,
+            pre_breakout_paper_counts=pre_breakout_paper_counts,
         )
 
         replay_dataset_path = None
@@ -437,6 +444,7 @@ class TemperaturePaperSessionService:
             same_day_no_anchor_states=working_same_day_no_anchor_states,
             ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
             yes_band_paper_counts=yes_band_paper_counts,
+            pre_breakout_paper_counts=pre_breakout_paper_counts,
         )
 
     @staticmethod

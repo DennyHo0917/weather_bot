@@ -29,6 +29,7 @@ from pm_path_arb.temperature.config import (
 from pm_path_arb.temperature.execution import TemperatureExecutionPlanner
 from pm_path_arb.temperature.models import (
     TemperatureCityProfile,
+    TemperaturePreBreakoutPaperRecord,
     TemperatureSameDayNoAnchorState,
     TemperatureYesBandPaperRecord,
 )
@@ -467,6 +468,307 @@ def _build_same_day_yes_band_paper_records(
         if qualified:
             _increment_same_day_no_skip(counts, "yes_band_paper_qualified")
     return records, counts
+
+
+def _metadata_decimal(value: object) -> Decimal | None:
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value))
+    except Exception:
+        return None
+
+
+def _observation_trend_signal(
+    forecast_snapshot: ForecastSnapshot,
+) -> dict[str, object] | None:
+    observation = forecast_snapshot.official_observation
+    if observation is None:
+        return None
+    signal = observation.metadata.get("temperature_trend_signal")
+    return signal if isinstance(signal, dict) else None
+
+
+def _trend_evidence_names(signal: dict[str, object] | None) -> list[str]:
+    if signal is None:
+        return []
+    evidence = signal.get("evidence")
+    if not isinstance(evidence, list):
+        return []
+    names: list[str] = []
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def _latest_observation_weather_context(forecast_snapshot: ForecastSnapshot) -> dict[str, object]:
+    observation = forecast_snapshot.official_observation
+    if observation is None:
+        return {}
+    context: dict[str, object] = {}
+    if observation.hourly_points:
+        latest_point = observation.hourly_points[-1]
+        context["latest_raw_report"] = latest_point.raw_report
+        context["latest_cloud_cover_text"] = latest_point.cloud_cover_text
+        metar = latest_point.metadata.get("metar")
+        if isinstance(metar, dict):
+            context["latest_wind_speed_kt"] = _metadata_decimal(metar.get("wind_speed_kt"))
+            context["latest_pressure_hpa"] = _metadata_decimal(metar.get("pressure_hpa"))
+    supplementary = observation.metadata.get("supplementary_observations")
+    if isinstance(supplementary, list):
+        for item in reversed(supplementary):
+            if not isinstance(item, dict):
+                continue
+            if item.get("status") not in {None, "success"}:
+                continue
+            context["latest_raw_report"] = item.get("latest_raw_report")
+            context["latest_cloud_cover_text"] = item.get("latest_cloud_cover_text")
+            metar = item.get("latest_metar")
+            if isinstance(metar, dict):
+                context["latest_wind_speed_kt"] = _metadata_decimal(metar.get("wind_speed_kt"))
+                context["latest_pressure_hpa"] = _metadata_decimal(metar.get("pressure_hpa"))
+            break
+    return context
+
+
+def _next_bucket_above_observed_high(
+    *,
+    event: TemperatureMarketEvent,
+    observed_high_bucket: int,
+    unit: str,
+) -> tuple[TemperatureBucketMarket | None, TemperatureBucketMarket | None]:
+    current_bucket = _predicted_center_bucket(
+        event=event,
+        predicted_bucket=observed_high_bucket,
+        unit=unit,
+    )
+    threshold = observed_high_bucket
+    if current_bucket is not None:
+        _current_lower, current_upper = current_bucket.integer_bounds(unit=unit)
+        if current_upper is None:
+            return current_bucket, None
+        threshold = current_upper
+
+    candidates: list[TemperatureBucketMarket] = []
+    for bucket in event.buckets:
+        lower, _upper = bucket.integer_bounds(unit=unit)
+        if lower is None or lower <= threshold:
+            continue
+        candidates.append(bucket)
+    if not candidates:
+        return current_bucket, None
+
+    def sort_key(bucket: TemperatureBucketMarket) -> tuple[int, int, int]:
+        lower, upper = bucket.integer_bounds(unit=unit)
+        lower_sort = lower if lower is not None else 1_000_000
+        upper_sort = upper if upper is not None else 1_000_000
+        return (lower_sort, upper_sort, 0 if upper is not None else 1)
+
+    return current_bucket, min(candidates, key=sort_key)
+
+
+def _pre_breakout_taker_evaluation(
+    *,
+    no_bucket: TemperatureBucketMarket,
+    execution: TemperatureExecutionConfig,
+    fee_rate_bps: Decimal,
+) -> tuple[Decimal | None, Decimal | None, Decimal | None, bool, str]:
+    entry_price = no_bucket.best_ask
+    if entry_price is None:
+        return None, None, None, False, "no_ask_missing"
+    if entry_price <= 0:
+        return entry_price, None, None, False, "no_ask_non_positive"
+    fee_cost = estimate_fee_cost(entry_price, fee_rate_bps=fee_rate_bps)
+    ev_net_entry = _BUY_NO_EXIT_PRICE - entry_price - fee_cost
+    if entry_price > execution.pre_breakout_taker_buy_no_max_entry_price:
+        return entry_price, fee_cost, ev_net_entry, False, "no_ask_above_max"
+    if ev_net_entry <= 0:
+        return entry_price, fee_cost, ev_net_entry, False, "profit_room_non_positive"
+    return entry_price, fee_cost, ev_net_entry, True, "qualified"
+
+
+def _pre_breakout_maker_entry_price(
+    *,
+    no_bucket: TemperatureBucketMarket,
+    execution: TemperatureExecutionConfig,
+) -> Decimal | None:
+    max_price = execution.pre_breakout_maker_buy_no_max_entry_price
+    tick_size = no_bucket.tick_size
+    entry_price = max_price
+    if no_bucket.best_bid is not None and no_bucket.best_bid > 0:
+        entry_price = min(
+            no_bucket.best_bid + (Decimal(execution.maker_tick_improvement) * tick_size),
+            max_price,
+        )
+    if no_bucket.best_ask is not None:
+        entry_price = min(entry_price, no_bucket.best_ask - tick_size)
+    if entry_price <= 0:
+        return None
+    return min(entry_price, Decimal("0.99"))
+
+
+def _pre_breakout_maker_evaluation(
+    *,
+    no_bucket: TemperatureBucketMarket,
+    execution: TemperatureExecutionConfig,
+    fee_rate_bps: Decimal,
+) -> tuple[Decimal | None, Decimal | None, Decimal | None, bool, str]:
+    entry_price = _pre_breakout_maker_entry_price(
+        no_bucket=no_bucket,
+        execution=execution,
+    )
+    if entry_price is None:
+        return None, None, None, False, "maker_quote_unavailable"
+    fee_cost = estimate_fee_cost(entry_price, fee_rate_bps=fee_rate_bps)
+    ev_net_entry = _BUY_NO_EXIT_PRICE - entry_price - fee_cost
+    if ev_net_entry <= 0:
+        return entry_price, fee_cost, ev_net_entry, False, "profit_room_non_positive"
+    return entry_price, fee_cost, ev_net_entry, True, "qualified"
+
+
+def _build_pre_breakout_paper_records(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    now: datetime,
+    execution: TemperatureExecutionConfig,
+    fee_rate_bps: Decimal = Decimal("0"),
+) -> tuple[list[TemperaturePreBreakoutPaperRecord], dict[str, int]]:
+    counts: dict[str, int] = {}
+    _increment_same_day_no_skip(counts, "pre_breakout_paper_input")
+    if not _is_same_local_day(event=event, now=now):
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_not_same_local_day")
+        return [], counts
+    observation_data_block_reason = _same_day_observation_buy_no_data_block_reason(
+        forecast_snapshot=forecast_snapshot,
+    )
+    if observation_data_block_reason is not None:
+        _increment_same_day_no_skip(
+            counts,
+            f"pre_breakout_paper_skip_{observation_data_block_reason}",
+        )
+        return [], counts
+    observation = forecast_snapshot.official_observation
+    if observation is None:
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_official_observation_missing")
+        return [], counts
+
+    market_unit = _market_reference_unit(event)
+    observed_high_bucket = observed_high_bucket_for_unit(observation, unit=market_unit)
+    if observed_high_bucket is None:
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_observed_high_bucket_missing")
+        return [], counts
+
+    trend_signal = _observation_trend_signal(forecast_snapshot)
+    trend_direction = None if trend_signal is None else str(trend_signal.get("direction") or "")
+    if not trend_direction:
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_trend_signal_missing")
+        return [], counts
+    if trend_direction != "warming":
+        _increment_same_day_no_skip(counts, f"pre_breakout_paper_skip_trend_{trend_direction}")
+        return [], counts
+
+    current_bucket, target_bucket = _next_bucket_above_observed_high(
+        event=event,
+        observed_high_bucket=observed_high_bucket,
+        unit=market_unit,
+    )
+    if target_bucket is None:
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_target_bucket_missing")
+        return [], counts
+    no_bucket = target_bucket.as_no_bucket()
+    if no_bucket is None:
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_no_token_missing")
+        return [], counts
+
+    taker_price, taker_fee, taker_ev, taker_qualified, taker_reason = (
+        _pre_breakout_taker_evaluation(
+            no_bucket=no_bucket,
+            execution=execution,
+            fee_rate_bps=fee_rate_bps,
+        )
+    )
+    maker_price, maker_fee, maker_ev, maker_qualified, maker_reason = (
+        _pre_breakout_maker_evaluation(
+            no_bucket=no_bucket,
+            execution=execution,
+            fee_rate_bps=fee_rate_bps,
+        )
+    )
+    qualified = taker_qualified or maker_qualified
+    if qualified:
+        reason = "qualified"
+    elif taker_reason != "qualified":
+        reason = f"taker_{taker_reason}"
+    else:
+        reason = f"maker_{maker_reason}"
+
+    target_lower, target_upper = target_bucket.integer_bounds(unit=market_unit)
+    weather_context = _latest_observation_weather_context(forecast_snapshot)
+    record = TemperaturePreBreakoutPaperRecord(
+        record_id=(
+            f"pre-breakout-paper:{event.market_event_id}:"
+            f"{no_bucket.token_id}:{now.isoformat()}"
+        ),
+        market_event_id=event.market_event_id,
+        city_key=event.city_key,
+        target_date=event.target_date,
+        forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+        created_at=now,
+        reference_unit=market_unit,
+        observed_high_bucket=observed_high_bucket,
+        observed_high_c=observation.observed_high_c,
+        latest_observed_temp_c=observation.latest_observed_temp_c,
+        latest_observed_at=observation.latest_observed_at,
+        current_bucket_label=None if current_bucket is None else current_bucket.bucket_label,
+        target_bucket_label=target_bucket.bucket_label,
+        target_bucket_lower=target_lower,
+        target_bucket_upper=target_upper,
+        yes_token_id=target_bucket.primary_yes_token_id,
+        no_token_id=no_bucket.token_id,
+        yes_best_bid=target_bucket.best_bid,
+        yes_best_ask=target_bucket.best_ask,
+        no_best_bid=no_bucket.best_bid,
+        no_best_ask=no_bucket.best_ask,
+        taker_entry_price=taker_price,
+        taker_fee_cost=taker_fee,
+        taker_ev_net_entry=taker_ev,
+        taker_qualified=taker_qualified,
+        taker_reason=taker_reason,
+        maker_entry_price=maker_price,
+        maker_fee_cost=maker_fee,
+        maker_ev_net_entry=maker_ev,
+        maker_qualified=maker_qualified,
+        maker_reason=maker_reason,
+        qualified=qualified,
+        reason=reason,
+        trend_direction=trend_direction,
+        warming_evidence_count=int(trend_signal.get("warming_evidence_count") or 0),
+        cooling_evidence_count=int(trend_signal.get("cooling_evidence_count") or 0),
+        trend_evidence_names=_trend_evidence_names(trend_signal),
+        latest_raw_report=(
+            None
+            if weather_context.get("latest_raw_report") is None
+            else str(weather_context.get("latest_raw_report"))
+        ),
+        latest_cloud_cover_text=(
+            None
+            if weather_context.get("latest_cloud_cover_text") is None
+            else str(weather_context.get("latest_cloud_cover_text"))
+        ),
+        latest_wind_speed_kt=weather_context.get("latest_wind_speed_kt"),
+        latest_pressure_hpa=weather_context.get("latest_pressure_hpa"),
+    )
+    _increment_same_day_no_skip(counts, "pre_breakout_paper_record")
+    _increment_same_day_no_skip(counts, f"pre_breakout_paper_taker_{taker_reason}")
+    _increment_same_day_no_skip(counts, f"pre_breakout_paper_maker_{maker_reason}")
+    if qualified:
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_qualified")
+    return [record], counts
 
 
 def _same_day_buy_no_forecast_window_block_reason(
@@ -1257,6 +1559,8 @@ class TemperatureEntryCycleResult(TemperatureBaseModel):
     same_day_no_skip_counts: dict[str, int] = Field(default_factory=dict)
     yes_band_paper_counts: dict[str, int] = Field(default_factory=dict)
     yes_band_paper_records: list[TemperatureYesBandPaperRecord] = Field(default_factory=list)
+    pre_breakout_paper_counts: dict[str, int] = Field(default_factory=dict)
+    pre_breakout_paper_records: list[TemperaturePreBreakoutPaperRecord] = Field(default_factory=list)
 
 
 class TemperatureEntryCycleService:
@@ -1318,6 +1622,20 @@ class TemperatureEntryCycleService:
             _increment_same_day_no_skip(same_day_no_skip_counts, "cycle_allow_buy_no_false")
         elif breakout_only:
             _increment_same_day_no_skip(same_day_no_skip_counts, "breakout_only")
+        pre_breakout_paper_records, pre_breakout_paper_counts = (
+            _build_pre_breakout_paper_records(
+                event=event,
+                forecast_snapshot=forecast_snapshot,
+                now=now,
+                execution=execution,
+                fee_rate_bps=fee_rate_bps,
+            )
+            if allow_buy_no
+            and execution.buy_no
+            and not breakout_only
+            and execution.pre_breakout_paper_enabled
+            else ([], {})
+        )
         if _official_forecast_timeout_blocks_market(forecast_snapshot):
             if allow_buy_no and not breakout_only:
                 _increment_same_day_no_skip(same_day_no_skip_counts, "official_forecast_timeout")
@@ -1325,6 +1643,8 @@ class TemperatureEntryCycleService:
                 risk_batch=RiskEvaluationBatch(),
                 same_day_no_anchor_state=same_day_no_anchor_state,
                 same_day_no_skip_counts=same_day_no_skip_counts,
+                pre_breakout_paper_counts=pre_breakout_paper_counts,
+                pre_breakout_paper_records=pre_breakout_paper_records,
             )
 
         included_provider_ids = [
@@ -1546,4 +1866,6 @@ class TemperatureEntryCycleService:
             same_day_no_skip_counts=same_day_no_skip_counts,
             yes_band_paper_counts=yes_band_paper_counts,
             yes_band_paper_records=yes_band_paper_records,
+            pre_breakout_paper_counts=pre_breakout_paper_counts,
+            pre_breakout_paper_records=pre_breakout_paper_records,
         )

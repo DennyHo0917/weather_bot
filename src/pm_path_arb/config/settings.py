@@ -155,6 +155,9 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_buy_no_min_entry_price: Decimal = Decimal("0.60")
     polymarket_temperature_buy_no_max_entry_price: Decimal = Decimal("0.95")
     polymarket_temperature_breakout_buy_no_max_entry_price: Decimal = Decimal("0.95")
+    polymarket_temperature_pre_breakout_paper_enabled: bool = True
+    polymarket_temperature_pre_breakout_taker_buy_no_max_entry_price: Decimal = Decimal("0.80")
+    polymarket_temperature_pre_breakout_maker_buy_no_max_entry_price: Decimal = Decimal("0.70")
     polymarket_temperature_order_shares: Decimal | None = None
     polymarket_temperature_breakout_order_shares: Decimal | None = None
     polymarket_temperature_pullback_order_shares: Decimal | None = None

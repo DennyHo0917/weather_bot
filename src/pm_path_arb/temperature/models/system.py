@@ -59,6 +59,50 @@ class TemperatureYesBandPaperRecord(TemperatureBaseModel):
     predicted_high_c: Decimal | None = None
 
 
+class TemperaturePreBreakoutPaperRecord(TemperatureBaseModel):
+    record_id: str
+    market_event_id: str
+    city_key: str
+    target_date: date
+    forecast_snapshot_id: str
+    created_at: datetime
+    reference_unit: str = "C"
+    observed_high_bucket: int
+    observed_high_c: Decimal | None = None
+    latest_observed_temp_c: Decimal | None = None
+    latest_observed_at: datetime | None = None
+    current_bucket_label: str | None = None
+    target_bucket_label: str
+    target_bucket_lower: int | None = None
+    target_bucket_upper: int | None = None
+    yes_token_id: str | None = None
+    no_token_id: str
+    yes_best_bid: Decimal | None = None
+    yes_best_ask: Decimal | None = None
+    no_best_bid: Decimal | None = None
+    no_best_ask: Decimal | None = None
+    taker_entry_price: Decimal | None = None
+    taker_fee_cost: Decimal | None = None
+    taker_ev_net_entry: Decimal | None = None
+    taker_qualified: bool = False
+    taker_reason: str
+    maker_entry_price: Decimal | None = None
+    maker_fee_cost: Decimal | None = None
+    maker_ev_net_entry: Decimal | None = None
+    maker_qualified: bool = False
+    maker_reason: str
+    qualified: bool = False
+    reason: str
+    trend_direction: str | None = None
+    warming_evidence_count: int = 0
+    cooling_evidence_count: int = 0
+    trend_evidence_names: list[str] = Field(default_factory=list)
+    latest_raw_report: str | None = None
+    latest_cloud_cover_text: str | None = None
+    latest_wind_speed_kt: Decimal | None = None
+    latest_pressure_hpa: Decimal | None = None
+
+
 class PricingSnapshot(TemperatureBaseModel):
     snapshot_id: str
     market_event_id: str
@@ -86,6 +130,8 @@ class CycleSummaryRecord(TemperatureBaseModel):
     same_day_no_skip_counts: dict[str, int] = Field(default_factory=dict)
     yes_band_paper_counts: dict[str, int] = Field(default_factory=dict)
     yes_band_paper_records: list[TemperatureYesBandPaperRecord] = Field(default_factory=list)
+    pre_breakout_paper_counts: dict[str, int] = Field(default_factory=dict)
+    pre_breakout_paper_records: list[TemperaturePreBreakoutPaperRecord] = Field(default_factory=list)
     planned_candidate_ids: list[str] = Field(default_factory=list)
     expired_candidate_ids: list[str] = Field(default_factory=list)
     alpha_status: TemperatureAlphaStatus | None = None

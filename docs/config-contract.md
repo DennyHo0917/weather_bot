@@ -76,6 +76,9 @@ active environment override for this fee rate.
 - `POLYMARKET_TEMPERATURE_BUY_NO_MIN_ENTRY_PRICE`
 - `POLYMARKET_TEMPERATURE_BUY_NO_MAX_ENTRY_PRICE`
 - `POLYMARKET_TEMPERATURE_BREAKOUT_BUY_NO_MAX_ENTRY_PRICE`
+- `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_PAPER_ENABLED`
+- `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_TAKER_BUY_NO_MAX_ENTRY_PRICE`
+- `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_MAKER_BUY_NO_MAX_ENTRY_PRICE`
 - `POLYMARKET_TEMPERATURE_MAKER_TICK_IMPROVEMENT`
 - `POLYMARKET_TEMPERATURE_ENTRY_BUFFER_TICKS`
 - `POLYMARKET_TEMPERATURE_EXIT_BUFFER_TICKS`
@@ -97,6 +100,12 @@ observed bucket, the runtime treats an exact observed hit as possible
 warming-through until the observed high has stalled for the confirmation window;
 clear cloud signals extend that wait and blocked cloud / rain / fog signals
 shorten it.
+
+Pre-breakout paper logging is observation-driven and does not submit live
+orders. When enabled, it records the single adjacent bucket above the current
+official observed-high bucket when the observation trend signal is warming. The
+taker and maker max-entry settings are paper qualification caps only; they do
+not create execution intents.
 
 The previous next-day re-anchor controls have been removed from the runtime and no longer belong in the active contract.
 
