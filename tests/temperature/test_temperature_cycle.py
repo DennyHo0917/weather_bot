@@ -1529,7 +1529,7 @@ def test_temperature_entry_cycle_yes_band_paper_requires_top_ask_depth() -> None
     assert "yes_band_paper_qualified" not in result.yes_band_paper_counts
 
 
-def test_temperature_entry_cycle_yes_band_paper_rejects_basket_cost_at_fee_buffer() -> None:
+def test_temperature_entry_cycle_yes_band_paper_accepts_basket_cost_at_fee_buffer() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
     event = _same_day_buy_no_event(
@@ -1589,10 +1589,76 @@ def test_temperature_entry_cycle_yes_band_paper_rejects_basket_cost_at_fee_buffe
 
     assert len(result.yes_band_paper_records) == 1
     record = result.yes_band_paper_records[0]
-    assert record.qualified is False
-    assert record.reason == "basket_cost_at_or_above_max"
+    assert record.qualified is True
+    assert record.reason == "basket_cost_below_max"
     assert record.basket_cost == Decimal("0.96")
     assert record.basket_executable_shares == Decimal("50")
+    assert result.yes_band_paper_counts["yes_band_paper_qualified"] == 1
+
+
+def test_temperature_entry_cycle_yes_band_paper_rejects_basket_cost_above_fee_buffer() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+    event = event.model_copy(
+        update={
+            "buckets": [
+                bucket.model_copy(
+                    update={
+                        "best_ask": Decimal("0.321"),
+                        "ask_levels": (
+                            PriceLevel(price=Decimal("0.321"), quantity=Decimal("50")),
+                        ),
+                    }
+                )
+                if bucket.bucket_label in {"34C", "35C", "36C"}
+                else bucket
+                for bucket in event.buckets
+            ]
+        }
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=_same_day_buy_no_forecast_snapshot(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            built_at=now,
+        ),
+        allow_buy_yes=False,
+        allowed_token_ids=(),
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        fee_rate_bps=Decimal("500"),
+    )
+
+    assert len(result.yes_band_paper_records) == 1
+    record = result.yes_band_paper_records[0]
+    assert record.qualified is False
+    assert record.reason == "basket_cost_above_max"
+    assert record.basket_cost == Decimal("0.963")
     assert "yes_band_paper_qualified" not in result.yes_band_paper_counts
 
 

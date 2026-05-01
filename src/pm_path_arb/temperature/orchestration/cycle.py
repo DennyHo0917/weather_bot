@@ -439,7 +439,7 @@ def _build_same_day_yes_band_paper_records(
             basket_cost is not None
             and basket_executable_shares is not None
             and basket_executable_shares > 0
-            and basket_cost < _YES_BAND_PAPER_MAX_BASKET_COST
+            and basket_cost <= _YES_BAND_PAPER_MAX_BASKET_COST
         )
         if missing_ask:
             reason = "yes_ask_depth_missing"
@@ -448,7 +448,7 @@ def _build_same_day_yes_band_paper_records(
         elif qualified:
             reason = "basket_cost_below_max"
         else:
-            reason = "basket_cost_at_or_above_max"
+            reason = "basket_cost_above_max"
 
         record = TemperatureYesBandPaperRecord(
             record_id=(
