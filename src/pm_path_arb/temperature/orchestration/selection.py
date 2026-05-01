@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from pm_path_arb.temperature.alpha import ScoredTemperatureOpportunity
 from pm_path_arb.temperature.config import (
@@ -21,11 +22,45 @@ _FORCED_BUY_NO_DECISION_REASONS = {
 }
 
 
+def _increment_count(counts: dict[str, int], key: str, amount: int = 1) -> None:
+    if amount <= 0:
+        return
+    counts[key] = counts.get(key, 0) + amount
+
+
+def _merge_prefixed_counts(
+    target: dict[str, int],
+    *,
+    prefix: str,
+    counts: dict[str, int],
+) -> None:
+    for key, amount in counts.items():
+        _increment_count(target, f"{prefix}{key}", amount)
+
+
 def _should_force_keep_buy_no(candidate: object) -> bool:
     return (
         getattr(candidate, "side", None) == "buy_no"
         and getattr(candidate, "decision_reason", None) in _FORCED_BUY_NO_DECISION_REASONS
     )
+
+
+def _is_ordinary_buy_no_input(cycle_input: TemperaturePaperCycleInput) -> bool:
+    return bool(cycle_input.allow_buy_no and not cycle_input.breakout_only)
+
+
+def _buy_no_disabled_selection_reason(
+    *,
+    cycle_input: TemperaturePaperCycleInput,
+    execution: TemperatureExecutionConfig,
+    now: datetime,
+) -> str:
+    if not execution.buy_no:
+        return "selection_config_buy_no_disabled"
+    local_today = now.astimezone(ZoneInfo(cycle_input.event.timezone)).date()
+    if cycle_input.event.target_date != local_today:
+        return "selection_not_same_local_day"
+    return "selection_allow_buy_no_false"
 
 
 class TemperatureTopKSelectionService:
@@ -50,12 +85,59 @@ class TemperatureTopKSelectionService:
         forecast: TemperatureForecastConfig,
         now: datetime,
     ) -> tuple[list[TemperaturePaperCycleInput], list[ScoredTemperatureOpportunity]]:
+        filtered_inputs, selected_scores, _diagnostics = self.filter_cycle_inputs_with_diagnostics(
+            cycle_inputs=cycle_inputs,
+            top_k=top_k,
+            exposure=exposure,
+            kill_switch=kill_switch,
+            alpha=alpha,
+            pricing=pricing,
+            execution=execution,
+            risk=risk,
+            forecast=forecast,
+            now=now,
+        )
+        return filtered_inputs, selected_scores
+
+    def filter_cycle_inputs_with_diagnostics(
+        self,
+        *,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+        top_k: int,
+        exposure: TemperatureExposureSnapshot,
+        kill_switch: TemperatureKillSwitchState,
+        alpha: TemperatureAlphaConfig | None,
+        pricing: TemperaturePricingConfig,
+        execution: TemperatureExecutionConfig,
+        risk: TemperatureRiskConfig,
+        forecast: TemperatureForecastConfig,
+        now: datetime,
+    ) -> tuple[list[TemperaturePaperCycleInput], list[ScoredTemperatureOpportunity], dict[str, int]]:
+        diagnostics: dict[str, int] = {}
         if top_k < 1 or not cycle_inputs:
-            return [], []
+            if top_k < 1:
+                _increment_count(diagnostics, "selection_top_k_disabled")
+            if not cycle_inputs:
+                _increment_count(diagnostics, "selection_input_empty")
+            return [], [], diagnostics
 
         scored_candidates: list[ScoredTemperatureOpportunity] = []
         forced_token_ids_by_event: dict[str, list[str]] = {}
         for cycle_input in cycle_inputs:
+            _increment_count(diagnostics, "selection_input")
+            if cycle_input.breakout_only:
+                _increment_count(diagnostics, "selection_breakout_only_input")
+            elif cycle_input.allow_buy_no:
+                _increment_count(diagnostics, "selection_ordinary_buy_no_input")
+            else:
+                _increment_count(
+                    diagnostics,
+                    _buy_no_disabled_selection_reason(
+                        cycle_input=cycle_input,
+                        execution=execution,
+                        now=now,
+                    ),
+                )
             preview = self._preview_cycle_service.evaluate_event(
                 event=cycle_input.event,
                 distribution=cycle_input.distribution,
@@ -77,20 +159,49 @@ class TemperatureTopKSelectionService:
                 breakout_only=cycle_input.breakout_only,
                 breakout_signal_types=cycle_input.breakout_signal_types,
             )
+            preview_skip_counts = getattr(preview, "same_day_no_skip_counts", {}) or {}
+            _merge_prefixed_counts(
+                diagnostics,
+                prefix="selection_preview_skip_",
+                counts=preview_skip_counts,
+            )
             approved_token_ids = {
                 approved.envelope.candidate.token_id
                 for approved in preview.risk_batch.approved
             }
+            candidate_envelopes = getattr(preview, "candidate_envelopes", []) or []
+            buy_no_candidate_count = sum(
+                1
+                for envelope in candidate_envelopes
+                if getattr(envelope.candidate, "side", None) == "buy_no"
+            )
+            buy_no_approved_count = sum(
+                1
+                for approved in preview.risk_batch.approved
+                if getattr(approved.envelope.candidate, "side", None) == "buy_no"
+            )
+            _increment_count(diagnostics, "selection_preview_candidate", len(candidate_envelopes))
+            _increment_count(diagnostics, "selection_preview_buy_no_candidate", buy_no_candidate_count)
+            _increment_count(diagnostics, "selection_preview_risk_approved", len(preview.risk_batch.approved))
+            _increment_count(diagnostics, "selection_preview_buy_no_approved", buy_no_approved_count)
+            if (
+                _is_ordinary_buy_no_input(cycle_input)
+                and buy_no_candidate_count == 0
+                and not preview_skip_counts
+            ):
+                _increment_count(diagnostics, "selection_preview_no_buy_no_candidate_without_skip")
             for approved in preview.risk_batch.approved:
                 candidate = approved.envelope.candidate
                 if _should_force_keep_buy_no(candidate):
                     forced_token_ids_by_event.setdefault(
                         cycle_input.event.market_event_id, []
                     ).append(candidate.token_id)
+                    _increment_count(diagnostics, "selection_forced_buy_no_token")
             for score in preview.scored_opportunities:
                 if score.token_id not in approved_token_ids:
                     continue
                 if score.entry_ev_net <= 0:
+                    _increment_count(diagnostics, "selection_score_non_positive_ev")
                     continue
                 scored_candidates.append(score)
 
@@ -109,6 +220,8 @@ class TemperatureTopKSelectionService:
             score.model_copy(update={"global_rank": index})
             for index, score in enumerate(ranked[:top_k], start=1)
         ]
+        _increment_count(diagnostics, "selection_scored_candidate", len(scored_candidates))
+        _increment_count(diagnostics, "selection_selected_score", len(selected_scores))
 
         allowed_token_ids_by_event: dict[str, list[str]] = {}
         for score in selected_scores:
@@ -126,6 +239,9 @@ class TemperatureTopKSelectionService:
                 event_token_ids & (exposure.open_order_token_ids | exposure.open_position_token_ids)
             )
             if cycle_input.event.market_event_id in allowed_token_ids_by_event:
+                _increment_count(diagnostics, "selection_selected_input")
+                if _is_ordinary_buy_no_input(cycle_input):
+                    _increment_count(diagnostics, "selection_selected_ordinary_buy_no_input")
                 filtered_cycle_inputs.append(
                     cycle_input.model_copy(
                         update={
@@ -137,7 +253,13 @@ class TemperatureTopKSelectionService:
                 )
                 continue
             if has_existing_inventory:
+                _increment_count(diagnostics, "selection_kept_inventory_input")
+                if _is_ordinary_buy_no_input(cycle_input):
+                    _increment_count(diagnostics, "selection_kept_inventory_ordinary_buy_no_input")
                 filtered_cycle_inputs.append(
                     cycle_input.model_copy(update={"allowed_token_ids": ()})
                 )
-        return filtered_cycle_inputs, selected_scores
+                continue
+            if _is_ordinary_buy_no_input(cycle_input):
+                _increment_count(diagnostics, "selection_top_k_filtered_ordinary_buy_no_input")
+        return filtered_cycle_inputs, selected_scores, diagnostics

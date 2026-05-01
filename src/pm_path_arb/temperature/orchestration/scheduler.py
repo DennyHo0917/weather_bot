@@ -52,6 +52,12 @@ from pm_path_arb.temperature.types import ExecutionIntentAction, TemperatureEntr
 _BREAKOUT_CONVERSION_CANCEL_REASON = "ordinary_position_converted_to_breakout"
 
 
+def _increment_count(counts: dict[str, int], key: str, amount: int = 1) -> None:
+    if amount <= 0:
+        return
+    counts[key] = counts.get(key, 0) + amount
+
+
 def _is_position_maintenance_intent(intent: ExecutionIntent) -> bool:
     return intent.position_id is not None and (
         intent.order_id is not None
@@ -213,6 +219,7 @@ class TemperaturePaperBatchResult(TemperatureBaseModel):
     outputs: list[TemperaturePaperCycleOutput] = Field(default_factory=list)
     ledger: PaperExecutionLedger = Field(default_factory=PaperExecutionLedger)
     exposure: TemperatureExposureSnapshot
+    ordinary_buy_no_path_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class TemperaturePaperScheduler:
@@ -250,6 +257,7 @@ class TemperaturePaperScheduler:
         working_ledger = ledger.model_copy(deep=True) if ledger is not None else PaperExecutionLedger()
         working_exposure = exposure.model_copy(deep=True)
         outputs: list[TemperaturePaperCycleOutput] = []
+        ordinary_buy_no_path_counts: dict[str, int] = {}
         ordered_inputs = sorted(
             cycle_inputs,
             key=lambda item: (
@@ -263,6 +271,22 @@ class TemperaturePaperScheduler:
             for cycle_input in ordered_inputs
         }
         for cycle_input in ordered_inputs:
+            _increment_count(ordinary_buy_no_path_counts, "scheduler_input")
+            if cycle_input.breakout_only:
+                _increment_count(ordinary_buy_no_path_counts, "scheduler_breakout_only_input")
+            elif cycle_input.allow_buy_no:
+                _increment_count(ordinary_buy_no_path_counts, "scheduler_ordinary_buy_no_input")
+                if cycle_input.maintenance_only:
+                    if cycle_input.allow_ordinary_buy_no_entry_during_maintenance:
+                        _increment_count(
+                            ordinary_buy_no_path_counts,
+                            "scheduler_maintenance_ordinary_entry_allowed",
+                        )
+                    else:
+                        _increment_count(
+                            ordinary_buy_no_path_counts,
+                            "scheduler_maintenance_ordinary_entry_disabled",
+                        )
             pre_cycle_ledger = working_ledger.model_copy(deep=True)
             cycle_result, pricing_snapshot, cycle_summary = self._runtime.run_entry_cycle(
                 run=run,
@@ -318,24 +342,35 @@ class TemperaturePaperScheduler:
                     or intent.action is ExecutionIntentAction.EXIT
                 )
             }
-            executable_entry_intents = (
-                [
-                    intent
-                    for intent in cycle_result.execution_intents
-                    if approved_side_by_candidate_id.get(intent.candidate_id or "") == "buy_no"
-                    and (
-                        not is_ordinary_entry_reason(intent.reason)
-                        or intent.token_id not in maintenance_position_activity_tokens
+            executable_entry_intents: list[ExecutionIntent] = []
+            for intent in cycle_result.execution_intents:
+                if approved_side_by_candidate_id.get(intent.candidate_id or "") != "buy_no":
+                    continue
+                is_ordinary_intent = is_ordinary_entry_reason(intent.reason)
+                if is_ordinary_intent:
+                    _increment_count(ordinary_buy_no_path_counts, "scheduler_ordinary_intent")
+                if is_ordinary_intent and intent.token_id in maintenance_position_activity_tokens:
+                    _increment_count(
+                        ordinary_buy_no_path_counts,
+                        "scheduler_ordinary_intent_blocked_by_maintenance_activity",
                     )
-                    and (
-                        not cycle_input.maintenance_only
-                        or (
-                            cycle_input.allow_ordinary_buy_no_entry_during_maintenance
-                            and is_ordinary_entry_reason(intent.reason)
+                    continue
+                if cycle_input.maintenance_only and not (
+                    cycle_input.allow_ordinary_buy_no_entry_during_maintenance
+                    and is_ordinary_intent
+                ):
+                    if is_ordinary_intent:
+                        _increment_count(
+                            ordinary_buy_no_path_counts,
+                            "scheduler_ordinary_intent_blocked_by_maintenance_mode",
                         )
+                    continue
+                if is_ordinary_intent:
+                    _increment_count(
+                        ordinary_buy_no_path_counts,
+                        "scheduler_ordinary_intent_executable",
                     )
-                ]
-            )
+                executable_entry_intents.append(intent)
             reconciled_maintenance_intents, executable_entry_intents, ledger_reclassified_for_breakout = (
                 _reconcile_breakout_entry_against_maintenance_exit(
                     maintenance_intents=list(maintenance_result.execution_intents),
@@ -396,4 +431,5 @@ class TemperaturePaperScheduler:
             outputs=outputs,
             ledger=working_ledger,
             exposure=working_exposure,
+            ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
         )

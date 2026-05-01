@@ -36,12 +36,25 @@ from pm_path_arb.temperature.types import TemperatureRuntimeMode
 _LIVE_FORECAST_BUILD_MAX_WORKERS = 8
 
 
+def _merge_count_maps(*count_maps: dict[str, int] | None) -> dict[str, int]:
+    merged: dict[str, int] = {}
+    for count_map in count_maps:
+        if not count_map:
+            continue
+        for key, value in count_map.items():
+            if value <= 0:
+                continue
+            merged[key] = merged.get(key, 0) + value
+    return merged
+
+
 class TemperaturePaperSessionResult(TemperatureBaseModel):
     run: TemperatureRun
     batch_result: TemperaturePaperBatchResult
     step_results: list[TemperaturePaperBatchResult] = Field(default_factory=list)
     replay_dataset_path: Path | None = None
     same_day_no_anchor_states: dict[str, TemperatureSameDayNoAnchorState] = Field(default_factory=dict)
+    ordinary_buy_no_path_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class TemperaturePaperSessionStep(TemperatureBaseModel):
@@ -325,6 +338,7 @@ class TemperaturePaperSessionService:
             for market_event_id, state in (initial_same_day_no_anchor_states or {}).items()
         }
         step_results: list[TemperaturePaperBatchResult] = []
+        ordinary_buy_no_path_counts: dict[str, int] = {}
         for step in ordered_steps:
             effective_cycle_inputs = [
                 self._annotate_cycle_input_strategy(
@@ -338,7 +352,11 @@ class TemperaturePaperSessionService:
                 for cycle_input in step.cycle_inputs
             ]
             if apply_top_k_selection:
-                selected_cycle_inputs, _selected_scores = self._top_k_selection_service.filter_cycle_inputs(
+                (
+                    selected_cycle_inputs,
+                    _selected_scores,
+                    selection_diagnostics,
+                ) = self._top_k_selection_service.filter_cycle_inputs_with_diagnostics(
                     cycle_inputs=effective_cycle_inputs,
                     top_k=strategy_config.universe.global_top_k_buckets,
                     exposure=working_exposure,
@@ -350,8 +368,18 @@ class TemperaturePaperSessionService:
                     forecast=strategy_config.forecast,
                     now=step.at,
                 )
+                ordinary_buy_no_path_counts = _merge_count_maps(
+                    ordinary_buy_no_path_counts,
+                    selection_diagnostics,
+                )
             else:
                 selected_cycle_inputs = effective_cycle_inputs
+                ordinary_buy_no_path_counts = _merge_count_maps(
+                    ordinary_buy_no_path_counts,
+                    self._build_unfiltered_selection_diagnostics(
+                        cycle_inputs=effective_cycle_inputs,
+                    ),
+                )
             batch_result = self._scheduler.run_batch(
                 run=run,
                 cycle_inputs=selected_cycle_inputs,
@@ -366,6 +394,10 @@ class TemperaturePaperSessionService:
                 ledger=working_ledger,
             )
             step_results.append(batch_result)
+            ordinary_buy_no_path_counts = _merge_count_maps(
+                ordinary_buy_no_path_counts,
+                batch_result.ordinary_buy_no_path_counts,
+            )
             working_exposure = batch_result.exposure
             working_ledger = batch_result.ledger
             working_same_day_no_anchor_states = self._merge_same_day_no_anchor_states(
@@ -377,6 +409,7 @@ class TemperaturePaperSessionService:
             outputs=[output for result in step_results for output in result.outputs],
             ledger=working_ledger or PaperExecutionLedger(),
             exposure=working_exposure,
+            ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
         )
 
         replay_dataset_path = None
@@ -395,6 +428,7 @@ class TemperaturePaperSessionService:
             step_results=step_results,
             replay_dataset_path=replay_dataset_path,
             same_day_no_anchor_states=working_same_day_no_anchor_states,
+            ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
         )
 
     @staticmethod
@@ -440,6 +474,30 @@ class TemperaturePaperSessionService:
                 "same_day_no_anchor_state": anchor_states.get(cycle_input.event.market_event_id)
             }
         )
+
+    @staticmethod
+    def _build_unfiltered_selection_diagnostics(
+        *,
+        cycle_inputs: list[TemperaturePaperCycleInput],
+    ) -> dict[str, int]:
+        diagnostics: dict[str, int] = {}
+        for cycle_input in cycle_inputs:
+            diagnostics["selection_input"] = diagnostics.get("selection_input", 0) + 1
+            diagnostics["selection_selected_input"] = (
+                diagnostics.get("selection_selected_input", 0) + 1
+            )
+            if cycle_input.breakout_only:
+                diagnostics["selection_breakout_only_input"] = (
+                    diagnostics.get("selection_breakout_only_input", 0) + 1
+                )
+            elif cycle_input.allow_buy_no:
+                diagnostics["selection_ordinary_buy_no_input"] = (
+                    diagnostics.get("selection_ordinary_buy_no_input", 0) + 1
+                )
+                diagnostics["selection_selected_ordinary_buy_no_input"] = (
+                    diagnostics.get("selection_selected_ordinary_buy_no_input", 0) + 1
+                )
+        return diagnostics
 
     @staticmethod
     def _merge_same_day_no_anchor_states(

@@ -139,6 +139,46 @@ def _same_day_no_skip_counts_from_session_result(session_result) -> dict[str, in
     return merged
 
 
+def _ordinary_buy_no_path_counts_from_session_result(session_result) -> dict[str, int]:
+    if session_result is None:
+        return {}
+    count_map = getattr(session_result, "ordinary_buy_no_path_counts", None)
+    if not count_map:
+        batch_result = getattr(session_result, "batch_result", None)
+        count_map = getattr(batch_result, "ordinary_buy_no_path_counts", None)
+    return _merge_same_day_no_skip_counts(count_map)
+
+
+def _ordinary_buy_no_path_counts_from_forecast_steps(
+    *,
+    steps,
+    eligible_event_count: int,
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if eligible_event_count > 0:
+        counts["forecast_eligible_event"] = eligible_event_count
+    step_list = list(steps or [])
+    if not step_list:
+        if eligible_event_count > 0:
+            counts["forecast_cycle_input_not_built"] = eligible_event_count
+        return counts
+    cycle_input_count = sum(len(getattr(step, "cycle_inputs", []) or []) for step in step_list)
+    expected_input_count = eligible_event_count * len(step_list)
+    if cycle_input_count > 0:
+        counts["forecast_cycle_input_built"] = cycle_input_count
+    if expected_input_count > cycle_input_count:
+        counts["forecast_cycle_input_not_built"] = expected_input_count - cycle_input_count
+    for step in step_list:
+        for cycle_input in getattr(step, "cycle_inputs", []) or []:
+            if getattr(cycle_input, "breakout_only", False):
+                counts["forecast_breakout_only_input"] = counts.get("forecast_breakout_only_input", 0) + 1
+            elif getattr(cycle_input, "allow_buy_no", False):
+                counts["forecast_ordinary_buy_no_input"] = (
+                    counts.get("forecast_ordinary_buy_no_input", 0) + 1
+                )
+    return counts
+
+
 def _format_same_day_no_skip_counts(counts: Mapping[str, int]) -> str:
     filtered = {reason: count for reason, count in counts.items() if count}
     if not filtered:
@@ -156,18 +196,24 @@ def _log_live_cycle_stage_telemetry(
     maintenance_input_count: int,
     breakout_watch_count: int,
     same_day_no_skip_counts: Mapping[str, int] | None = None,
+    ordinary_buy_no_path_counts: Mapping[str, int] | None = None,
     total_elapsed_ms: float,
     stages: list[tuple[str, float]],
 ) -> None:
     skip_counts = _merge_same_day_no_skip_counts(same_day_no_skip_counts)
+    path_counts = _merge_same_day_no_skip_counts(ordinary_buy_no_path_counts)
     if (
         logger is None
-        or (total_elapsed_ms < _LIVE_CYCLE_TELEMETRY_SLOW_MS and not skip_counts)
+        or (
+            total_elapsed_ms < _LIVE_CYCLE_TELEMETRY_SLOW_MS
+            and not skip_counts
+            and not path_counts
+        )
     ):
         return
     logger.info(
         "live cycle 埋点：mode=%s cycle=%s eligible=%s steps=%s maintenance_inputs=%s "
-        "breakout_watch=%s same_day_no_skips=%s total_ms=%.1f stages[%s]",
+        "breakout_watch=%s same_day_no_skips=%s ordinary_no_path=%s total_ms=%.1f stages[%s]",
         mode,
         cycle_number,
         eligible_event_count,
@@ -175,6 +221,7 @@ def _log_live_cycle_stage_telemetry(
         maintenance_input_count,
         breakout_watch_count,
         _format_same_day_no_skip_counts(skip_counts),
+        _format_same_day_no_skip_counts(path_counts),
         total_elapsed_ms,
         _format_stage_timings(stages),
     )
@@ -396,6 +443,7 @@ class TemperatureLiveCycleReport(BaseModel):
     screened_buy_yes_count: int = 0
     approved_buy_no_count: int = 0
     same_day_no_skip_counts: dict[str, int] = Field(default_factory=dict)
+    ordinary_buy_no_path_counts: dict[str, int] = Field(default_factory=dict)
     submitted_entry_count: int = 0
     filled_entry_count: int = 0
     submitted_exit_count: int = 0
@@ -1101,6 +1149,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
             self._persist_same_day_no_anchor_states()
             self._persist_maintenance_state()
             stage_timer.mark("persist")
+            ordinary_buy_no_path_counts = _merge_same_day_no_skip_counts(
+                _ordinary_buy_no_path_counts_from_forecast_steps(
+                    steps=prepared_steps or [],
+                    eligible_event_count=result.eligible_event_count,
+                ),
+                _ordinary_buy_no_path_counts_from_session_result(result.session_result),
+            )
             _log_live_cycle_stage_telemetry(
                 getattr(self._context, "logger", None),
                 mode="global_scan",
@@ -1112,6 +1167,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 same_day_no_skip_counts=_same_day_no_skip_counts_from_session_result(
                     result.session_result
                 ),
+                ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
                 total_elapsed_ms=stage_timer.total_ms,
                 stages=stage_timer.stages,
             )
@@ -1129,6 +1185,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 reconciliation_actions=reconciliation_actions,
                 reconciliation_mismatch_count=reconciliation_mismatch_count,
                 settlement=settlement,
+                ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
             )
         finally:
             with self._state_lock:
@@ -1232,6 +1289,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
         self._persist_same_day_no_anchor_states()
         self._persist_maintenance_state()
         stage_timer.mark("persist")
+        ordinary_buy_no_path_counts = _ordinary_buy_no_path_counts_from_session_result(
+            session_result
+        )
         _log_live_cycle_stage_telemetry(
             getattr(self._context, "logger", None),
             mode="t1_maintenance",
@@ -1243,6 +1303,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             same_day_no_skip_counts=_same_day_no_skip_counts_from_session_result(
                 session_result
             ),
+            ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
             total_elapsed_ms=stage_timer.total_ms,
             stages=stage_timer.stages,
         )
@@ -1260,6 +1321,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             reconciliation_actions=reconciliation_actions,
             reconciliation_mismatch_count=reconciliation_mismatch_count,
             settlement=None,
+            ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
         )
 
     def _run_breakout_poll_only_cycle(
@@ -1408,6 +1470,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
         reconciliation_actions,
         reconciliation_mismatch_count: int,
         settlement,
+        ordinary_buy_no_path_counts: Mapping[str, int] | None = None,
     ) -> TemperatureLiveCycleReport:
         warnings = list(catalog_warnings)
         warnings.extend(
@@ -1422,6 +1485,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
         )
         same_day_no_skip_counts = _same_day_no_skip_counts_from_session_result(
             session_result
+        )
+        ordinary_buy_no_path_counts = _merge_same_day_no_skip_counts(
+            ordinary_buy_no_path_counts,
+            _ordinary_buy_no_path_counts_from_session_result(session_result),
         )
         if settlement is not None:
             warnings.extend(settlement.warnings)
@@ -1444,6 +1511,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
             screened_buy_yes_count=execution_summary.screened_buy_yes_count,
             approved_buy_no_count=execution_summary.approved_buy_no_count,
             same_day_no_skip_counts=same_day_no_skip_counts,
+            ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
             submitted_entry_count=execution_summary.submitted_entry_count,
             filled_entry_count=execution_summary.filled_entry_count,
             submitted_exit_count=execution_summary.submitted_exit_count,
@@ -3319,6 +3387,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
             report.same_day_no_skip_counts,
             _same_day_no_skip_counts_from_session_result(session_result),
         )
+        ordinary_buy_no_path_counts = _merge_same_day_no_skip_counts(
+            report.ordinary_buy_no_path_counts,
+            _ordinary_buy_no_path_counts_from_session_result(session_result),
+        )
         return report.model_copy(
             update={
                 "finished_at": utc_now().isoformat(),
@@ -3338,6 +3410,7 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     report.filled_exit_count + execution_summary.filled_exit_count
                 ),
                 "same_day_no_skip_counts": same_day_no_skip_counts,
+                "ordinary_buy_no_path_counts": ordinary_buy_no_path_counts,
                 "intent_rows": list(report.intent_rows) + execution_summary.intent_rows,
             }
         )
