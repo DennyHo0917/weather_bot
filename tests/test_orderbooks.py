@@ -37,7 +37,7 @@ class _RecordingPublicClient:
         return _orderbook_payload(token_id)
 
     def get_fee_rate(self, token_id: str) -> dict:
-        return {"base_fee": "200"}
+        return {"base_fee": "1000"}
 
 
 def test_local_orderbook_cache_prefetch_batches_bulk_requests() -> None:
@@ -96,8 +96,8 @@ def test_local_orderbook_cache_export_payloads_include_local_timestamp() -> None
     ]
 
 
-def test_local_orderbook_cache_accepts_v2_base_fee_payload() -> None:
+def test_local_orderbook_cache_converts_clob_base_fee_to_ev_fee_rate() -> None:
     client = _RecordingPublicClient()
     cache = LocalOrderBookCache(client)
 
-    assert cache.ensure_fee_rate_bps("token-1") == 200
+    assert cache.ensure_fee_rate_bps("token-1") == 500

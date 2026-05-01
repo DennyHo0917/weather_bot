@@ -12,7 +12,6 @@ from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExpla
 from pm_path_arb.temperature.pricing.bucket_mapping import bucket_probability
 from pm_path_arb.temperature.pricing.ev import (
     entry_fill_penalty,
-    estimate_fee_cost,
     exit_fill_penalty,
     max_entry_price,
     min_exit_price,
@@ -75,14 +74,8 @@ class TemperatureFairValueService:
             pricing.stale_data_penalty if effective_context.degraded_freshness else Decimal("0")
         )
 
-        entry_fee_cost = estimate_fee_cost(
-            p_entry,
-            fee_rate_bps=effective_context.fee_rate_bps,
-        )
-        exit_fee_cost = estimate_fee_cost(
-            p_exit,
-            fee_rate_bps=effective_context.fee_rate_bps,
-        )
+        entry_fee_cost = Decimal("0")
+        exit_fee_cost = Decimal("0")
         entry_penalty = entry_fill_penalty(
             base_fill_penalty=pricing.fill_penalty,
             best_bid=bucket.best_bid,

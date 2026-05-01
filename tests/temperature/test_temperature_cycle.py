@@ -1425,6 +1425,7 @@ def test_temperature_entry_cycle_records_same_day_yes_band_paper_basket_without_
         ),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
+        fee_rate_bps=Decimal("500"),
     )
 
     assert result.execution_intents == []
@@ -1437,8 +1438,9 @@ def test_temperature_entry_cycle_records_same_day_yes_band_paper_basket_without_
     assert record.bucket_token_ids == ["yes-token-34", "yes-token-35", "yes-token-36"]
     assert record.yes_asks == [Decimal("0.05"), Decimal("0.05"), Decimal("0.05")]
     assert record.basket_cost == Decimal("0.15")
+    assert record.fee_cost == Decimal("0.007125")
     assert record.in_band_probability == Decimal("0.50")
-    assert record.ev_net_entry == Decimal("0.35")
+    assert record.ev_net_entry == Decimal("0.342875")
     assert result.yes_band_paper_counts["yes_band_paper_qualified"] == 1
 
 
@@ -1514,6 +1516,7 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_adjacent_bucket_
         ),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
+        fee_rate_bps=Decimal("500"),
     )
 
     assert result.execution_intents == []
@@ -1523,9 +1526,12 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_adjacent_bucket_
     assert record.target_bucket_label == "32C"
     assert record.no_token_id == "no-token-32"
     assert record.taker_qualified is False
+    assert record.taker_fee_cost == Decimal("0.004500")
     assert record.taker_reason == "no_ask_above_max"
     assert record.maker_qualified is True
     assert record.maker_entry_price == Decimal("0.70")
+    assert record.maker_fee_cost == Decimal("0")
+    assert record.maker_ev_net_entry == Decimal("0.29")
     assert result.pre_breakout_paper_counts["pre_breakout_paper_record"] == 1
     assert result.pre_breakout_paper_counts["pre_breakout_paper_qualified"] == 1
 

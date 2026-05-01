@@ -14,6 +14,15 @@ from pm_path_arb.infra.polymarket.parsing import parse_datetime, parse_decimal
 from pm_path_arb.infra.polymarket.ws_messages import parse_book_message, parse_price_change_level, parse_timestamp
 
 _ORDERBOOK_PREFETCH_BATCH_SIZE = 100
+# CLOB base_fee/feeRateBps is the signed base-fee value; EV uses the
+# formula fee rate from fee = shares * rate * p * (1 - p).
+_CLOB_BASE_FEE_TO_EV_FEE_RATE_DIVISOR = Decimal("2")
+
+
+def _clob_base_fee_bps_to_ev_fee_rate_bps(base_fee_bps: Decimal) -> Decimal:
+    if base_fee_bps <= 0:
+        return Decimal("0")
+    return base_fee_bps / _CLOB_BASE_FEE_TO_EV_FEE_RATE_DIVISOR
 
 
 @dataclass(slots=True)
@@ -282,9 +291,17 @@ class LocalOrderBookCache:
         except Exception:
             return Decimal("0")
         if "fee_rate_bps" in payload:
-            return parse_decimal(payload.get("fee_rate_bps"), default="0")
+            return _clob_base_fee_bps_to_ev_fee_rate_bps(
+                parse_decimal(payload.get("fee_rate_bps"), default="0")
+            )
+        if "feeRateBps" in payload:
+            return _clob_base_fee_bps_to_ev_fee_rate_bps(
+                parse_decimal(payload.get("feeRateBps"), default="0")
+            )
         if "base_fee" in payload:
-            return parse_decimal(payload.get("base_fee"), default="0")
+            return _clob_base_fee_bps_to_ev_fee_rate_bps(
+                parse_decimal(payload.get("base_fee"), default="0")
+            )
         return Decimal("0")
 
     @staticmethod

@@ -615,7 +615,6 @@ def _pre_breakout_maker_evaluation(
     *,
     no_bucket: TemperatureBucketMarket,
     execution: TemperatureExecutionConfig,
-    fee_rate_bps: Decimal,
 ) -> tuple[Decimal | None, Decimal | None, Decimal | None, bool, str]:
     entry_price = _pre_breakout_maker_entry_price(
         no_bucket=no_bucket,
@@ -623,7 +622,7 @@ def _pre_breakout_maker_evaluation(
     )
     if entry_price is None:
         return None, None, None, False, "maker_quote_unavailable"
-    fee_cost = estimate_fee_cost(entry_price, fee_rate_bps=fee_rate_bps)
+    fee_cost = Decimal("0")
     ev_net_entry = _BUY_NO_EXIT_PRICE - entry_price - fee_cost
     if ev_net_entry <= 0:
         return entry_price, fee_cost, ev_net_entry, False, "profit_room_non_positive"
@@ -696,7 +695,6 @@ def _build_pre_breakout_paper_records(
         _pre_breakout_maker_evaluation(
             no_bucket=no_bucket,
             execution=execution,
-            fee_rate_bps=fee_rate_bps,
         )
     )
     qualified = taker_qualified or maker_qualified

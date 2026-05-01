@@ -246,10 +246,12 @@ def test_temperature_fair_value_service_computes_entry_and_exit_targets() -> Non
         context=BucketPricingContext(
             degraded_freshness=ensemble.degraded_freshness,
             provider_ids=tuple(ensemble.included_provider_ids),
+            fee_rate_bps=Decimal("500"),
         ),
     )
 
     assert fair_value.fair_value == fair_value.bucket_probability
     assert fair_value.entry_price_target >= Decimal("0")
     assert fair_value.exit_price_target >= fair_value.entry_price_target
+    assert fair_value.explanation.fee_cost == Decimal("0")
     assert fair_value.explanation.provider_ids == ["icon", "noaa_gfs", "open_meteo"]
