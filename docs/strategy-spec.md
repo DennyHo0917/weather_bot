@@ -22,7 +22,12 @@ Price each temperature bucket from the internal forecast distribution and trade 
 ## Candidate Families
 
 - Ordinary same-day `buy_no`
-  - driven by forecast band exclusion against the event bucket set.
+  - driven by forecast band exclusion against the event bucket set, using a
+    one-bucket protected band on each side of the official predicted high.
+  - requires same-day official observation to show tail cooling or pullback
+    confirmation before ordinary candidates are generated.
+  - when the latest observation is still near the predicted high, the first
+    unprotected bucket above the forecast band is skipped.
   - when a same-day official observation is available after the local nowcast
     guard time, near-observed buckets are excluded if the official forecast high
     is still far above the observed high.

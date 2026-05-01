@@ -59,12 +59,13 @@ from pm_path_arb.temperature.types import (
 )
 
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
-_BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 2
+_BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 1
 _DIRECTIONAL_PROTECTED_BAND_EXTRA_C = 1
 _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
 _SAME_DAY_WARMING_SHIFT_CUTOFF_LOCAL_TIME = time(hour=15, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
+_SAME_DAY_TAIL_PULLBACK_CONFIRMATION_C = Decimal("0.2")
 _SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME = timedelta(hours=2)
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
@@ -387,6 +388,52 @@ def _trend_signal_direction(forecast_snapshot: ForecastSnapshot) -> str | None:
     return direction.casefold()
 
 
+def _same_day_tail_observation_allows_buy_no(
+    *,
+    forecast_snapshot: ForecastSnapshot,
+) -> bool:
+    observation = forecast_snapshot.official_observation
+    if (
+        observation is None
+        or observation.status != "success"
+        or observation.latest_observed_temp_c is None
+        or observation.observed_high_c is None
+    ):
+        return False
+    if observation.latest_observed_temp_c >= observation.observed_high_c:
+        return False
+
+    trend_direction = _trend_signal_direction(forecast_snapshot)
+    if trend_direction == "warming":
+        return False
+
+    evidence = _trend_signal_evidence(forecast_snapshot)
+    latest_at_high = any(
+        item.get("name") == "latest_observation_at_observed_high"
+        and item.get("direction") == "warming"
+        for item in evidence
+    )
+    if latest_at_high:
+        return False
+
+    pullback_confirmed = (
+        observation.observed_high_c - observation.latest_observed_temp_c
+        >= _SAME_DAY_TAIL_PULLBACK_CONFIRMATION_C
+    )
+    cooling_evidence = any(
+        item.get("direction") == "cooling"
+        and item.get("name")
+        in {
+            "latest_observation_change",
+            "latest_observation_below_observed_high",
+            "latest_cloud_signal",
+            "supplementary_latest_vs_official",
+        }
+        for item in evidence
+    )
+    return pullback_confirmed or trend_direction == "cooling" or cooling_evidence
+
+
 def _same_day_warming_shift_expected(
     *,
     event: TemperatureMarketEvent,
@@ -611,6 +658,40 @@ def _same_day_forecast_bust_risk_blocks_bucket(
         unit=unit,
     )
     return Decimal(bucket_lower) - Decimal(observed_bucket) <= near_observed_delta
+
+
+def _same_day_tail_near_predicted_high_blocks_upper_bucket(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    bucket: TemperatureBucketMarket,
+    protected_predicted_buckets: tuple[int, ...],
+    unit: str,
+    lower_extra_extension: int,
+    upper_extra_extension: int,
+) -> bool:
+    latest_observed_bucket = _latest_observed_bucket_for_unit(forecast_snapshot, unit=unit)
+    if latest_observed_bucket is None:
+        return False
+    bucket_lower, _bucket_upper = bucket.integer_bounds(unit=unit)
+    if bucket_lower is None:
+        return False
+    typical_span = _typical_bucket_span(event=event, unit=unit)
+    for protected_bucket in protected_predicted_buckets:
+        _protected_lower, protected_upper = _protected_band_bounds(
+            event=event,
+            predicted_bucket=protected_bucket,
+            unit=unit,
+            lower_extra_extension=lower_extra_extension,
+            upper_extra_extension=upper_extra_extension,
+        )
+        if latest_observed_bucket < protected_bucket - typical_span:
+            continue
+        if bucket_lower <= protected_upper:
+            continue
+        if Decimal(bucket_lower) - Decimal(protected_upper) <= Decimal(typical_span):
+            return True
+    return False
 
 
 def _predicted_high_bucket(
@@ -985,6 +1066,10 @@ def _build_predicted_no_band_candidates(
         return [], [], []
     if not protected_predicted_buckets:
         return [], [], []
+    if not _same_day_tail_observation_allows_buy_no(
+        forecast_snapshot=forecast_snapshot,
+    ):
+        return [], [], []
 
     fair_values: list[BucketFairValue] = []
     envelopes: list[CandidateEnvelope] = []
@@ -1031,6 +1116,16 @@ def _build_predicted_no_band_candidates(
                 lower_extra_extension=lower_extra_extension,
                 upper_extra_extension=upper_extra_extension,
             ),)
+        ):
+            continue
+        if _same_day_tail_near_predicted_high_blocks_upper_bucket(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            bucket=bucket,
+            protected_predicted_buckets=bucket_protected_buckets,
+            unit=band_unit,
+            lower_extra_extension=lower_extra_extension,
+            upper_extra_extension=upper_extra_extension,
         ):
             continue
         no_bucket = bucket.as_no_bucket()

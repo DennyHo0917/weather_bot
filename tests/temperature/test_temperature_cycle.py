@@ -200,23 +200,20 @@ def _same_day_buy_no_forecast_snapshot(
     city_key: str,
     target_date: date,
     built_at: datetime,
+    include_tail_observation: bool = True,
     include_breakout_signal: bool = False,
 ) -> ForecastSnapshot:
     official_observation = None
-    if include_breakout_signal:
-        official_observation = OfficialObservationSnapshot(
+    if include_tail_observation or include_breakout_signal:
+        official_observation = _tail_cooling_observation(
             observation_id=f"obs-{city_key}-same-day-no",
-            source_name="wunderground.com",
-            status="success",
             target_date=target_date,
             fetched_at=built_at,
             observed_high_c=Decimal("31"),
-            observed_high_bucket_c=31,
-            latest_observed_temp_c=Decimal("31"),
-            latest_observed_bucket_c=31,
+            latest_observed_temp_c=Decimal("30.6"),
             prior_observed_high_bucket_c=30,
-            new_high_detected=True,
-            new_high_at=built_at,
+            new_high_detected=include_breakout_signal,
+            new_high_at=built_at if include_breakout_signal else None,
         )
 
     return ForecastSnapshot(
@@ -252,6 +249,72 @@ def _same_day_buy_no_forecast_snapshot(
         built_at=built_at,
         freshness_ok=True,
         provider_disagreement_score=Decimal("0.5"),
+    )
+
+
+def _tail_cooling_observation(
+    *,
+    observation_id: str,
+    target_date: date,
+    fetched_at: datetime,
+    observed_high_c: Decimal,
+    latest_observed_temp_c: Decimal,
+    source_name: str = "wunderground.com",
+    reference_unit: str = "C",
+    observed_high_ref: Decimal | None = None,
+    latest_observed_temp_ref: Decimal | None = None,
+    observed_high_bucket_c: int | None = None,
+    latest_observed_bucket_c: int | None = None,
+    prior_observed_high_bucket_c: int | None = None,
+    hourly_points: list[HourlyTemperaturePoint] | None = None,
+    new_high_detected: bool = False,
+    new_high_at: datetime | None = None,
+) -> OfficialObservationSnapshot:
+    return OfficialObservationSnapshot(
+        observation_id=observation_id,
+        source_name=source_name,
+        status="success",
+        target_date=target_date,
+        fetched_at=fetched_at,
+        reference_unit=reference_unit,
+        observed_high_c=observed_high_c,
+        observed_high_ref=observed_high_ref,
+        observed_high_bucket_c=observed_high_bucket_c
+        if observed_high_bucket_c is not None
+        else int(observed_high_c),
+        latest_observed_temp_c=latest_observed_temp_c,
+        latest_observed_temp_ref=latest_observed_temp_ref,
+        latest_observed_bucket_c=latest_observed_bucket_c
+        if latest_observed_bucket_c is not None
+        else int(latest_observed_temp_c),
+        latest_observed_at=fetched_at,
+        hourly_points=hourly_points
+        or [
+            HourlyTemperaturePoint(
+                ts_utc=fetched_at,
+                temp_c=latest_observed_temp_c,
+                temp_ref=latest_observed_temp_ref,
+                reference_unit=reference_unit,
+            )
+        ],
+        metadata={
+            "temperature_trend_signal": {
+                "basis": "audit_only",
+                "direction": "cooling",
+                "warming_evidence_count": 0,
+                "cooling_evidence_count": 1,
+                "evidence": [
+                    {
+                        "name": "latest_observation_below_observed_high",
+                        "direction": "cooling",
+                        "source_name": source_name,
+                    }
+                ],
+            }
+        },
+        prior_observed_high_bucket_c=prior_observed_high_bucket_c,
+        new_high_detected=new_high_detected,
+        new_high_at=new_high_at,
     )
 
 
@@ -1197,16 +1260,12 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_after_lo
                 metadata={"contract_alignment_mode": "city_coordinates_fallback"},
             )
         ],
-        official_observation=OfficialObservationSnapshot(
+        official_observation=_tail_cooling_observation(
             observation_id="obs-same-day-no",
-            source_name="wunderground.com",
-            status="success",
             target_date=date(2026, 4, 2),
             fetched_at=now,
             observed_high_c=Decimal("31"),
-            observed_high_bucket_c=31,
-            latest_observed_temp_c=Decimal("31"),
-            latest_observed_bucket_c=31,
+            latest_observed_temp_c=Decimal("30.6"),
         ),
         official_forecast=OfficialForecastSnapshot(
             forecast_id="official-forecast-same-day-no",
@@ -1324,6 +1383,163 @@ def test_temperature_entry_cycle_same_day_buy_no_subtracts_taker_fee() -> None:
     assert envelope.candidate.edge == Decimal("0.095500")
     assert envelope.candidate.ev_net == Decimal("0.085500")
     assert envelope.fair_value.ev_net_entry == Decimal("0.085500")
+
+
+def test_temperature_entry_cycle_same_day_buy_no_requires_tail_cooling_observation() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=_same_day_buy_no_forecast_snapshot(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            built_at=now,
+            include_tail_observation=False,
+        ),
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=10,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert not {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+
+
+def test_temperature_entry_cycle_same_day_buy_no_skips_upper_adjacent_when_latest_near_predicted_high() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    base_event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+    template_bucket = base_event.buckets[0]
+    event = base_event.model_copy(
+        update={
+            "buckets": [
+                template_bucket.model_copy(
+                    update={
+                        "bucket_market_id": f"london-bucket-{temp_c}",
+                        "token_id": f"yes-token-{temp_c}",
+                        "yes_token_id": f"yes-token-{temp_c}",
+                        "no_token_id": f"no-token-{temp_c}",
+                        "condition_id": f"london-condition-{temp_c}",
+                        "raw_label": f"{temp_c}C",
+                        "bucket_label": f"{temp_c}C",
+                        "lower_bound_c": Decimal(temp_c),
+                        "upper_bound_c": Decimal(temp_c),
+                    }
+                )
+                for temp_c in range(33, 39)
+            ]
+        }
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-london-near-predicted-high",
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-london-near-predicted-high",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("35"),
+                metadata={"contract_alignment_mode": "city_coordinates_fallback"},
+            )
+        ],
+        official_observation=_tail_cooling_observation(
+            observation_id="obs-london-near-predicted-high",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            observed_high_c=Decimal("35"),
+            latest_observed_temp_c=Decimal("34.6"),
+            observed_high_bucket_c=35,
+            latest_observed_bucket_c=34,
+        ),
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-london-near-predicted-high",
+            source_name="wunderground.com",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            predicted_high_c=Decimal("35"),
+            predicted_high_ref=Decimal("35"),
+            reference_unit="C",
+            metadata={"predicted_peak_local_time": "05:00"},
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=10,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+
+    assert "no-token-33" in same_day_no_tokens
+    assert "no-token-37" not in same_day_no_tokens
+    assert "no-token-38" in same_day_no_tokens
 
 
 def test_temperature_entry_cycle_breakout_buy_no_subtracts_taker_fee() -> None:
@@ -1562,10 +1778,10 @@ def test_temperature_entry_cycle_shifts_same_day_hot_bias_band_up_by_one_bucket(
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
 
-    assert "no-token-33" not in baseline_tokens
-    assert "no-token-38" in baseline_tokens
-    assert "no-token-33" in hot_bias_tokens
-    assert "no-token-38" not in hot_bias_tokens
+    assert "no-token-34" not in baseline_tokens
+    assert "no-token-37" in baseline_tokens
+    assert "no-token-34" in hot_bias_tokens
+    assert "no-token-37" not in hot_bias_tokens
 
 
 def test_temperature_entry_cycle_shifts_same_day_band_up_when_warming_expected() -> None:
@@ -1810,8 +2026,8 @@ def test_temperature_entry_cycle_widens_same_day_cold_bias_lower_band_by_one_deg
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
 
-    assert "no-token-32" in baseline_tokens
-    assert "no-token-32" not in cold_bias_tokens
+    assert "no-token-33" in baseline_tokens
+    assert "no-token-33" not in cold_bias_tokens
 
 
 def test_temperature_entry_cycle_same_day_buy_no_opens_at_3am_for_non_seoul_cities() -> None:
@@ -2038,19 +2254,27 @@ def test_temperature_entry_cycle_same_day_buy_no_anchors_to_higher_observed_high
                 metadata={"contract_alignment_mode": "city_coordinates_fallback"},
             )
         ],
-        official_observation=OfficialObservationSnapshot(
+        official_observation=_tail_cooling_observation(
             observation_id="obs-same-day-no-observed-anchor",
-            source_name="wunderground.com",
-            status="success",
             target_date=date(2026, 4, 2),
             fetched_at=now,
             reference_unit="C",
             observed_high_c=Decimal("34"),
             observed_high_ref=Decimal("34"),
             observed_high_bucket_c=34,
-            latest_observed_temp_c=Decimal("34"),
-            latest_observed_temp_ref=Decimal("34"),
+            latest_observed_temp_c=Decimal("33.6"),
+            latest_observed_temp_ref=Decimal("33.6"),
             latest_observed_bucket_c=34,
+            hourly_points=[
+                HourlyTemperaturePoint(
+                    ts_utc=datetime(2026, 4, 2, 0, 15, tzinfo=UTC),
+                    temp_c=Decimal("34"),
+                ),
+                HourlyTemperaturePoint(
+                    ts_utc=now,
+                    temp_c=Decimal("33.6"),
+                ),
+            ],
         ),
         official_forecast=OfficialForecastSnapshot(
             forecast_id="official-forecast-same-day-no-observed-anchor",
@@ -2097,8 +2321,16 @@ def test_temperature_entry_cycle_same_day_buy_no_anchors_to_higher_observed_high
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
 
-    assert {"no-token-29", "no-token-30", "no-token-31", "no-token-37"} <= same_day_no_tokens
-    assert not {"no-token-32", "no-token-33", "no-token-34", "no-token-35", "no-token-36"} & same_day_no_tokens
+    assert {"no-token-29", "no-token-37"} <= same_day_no_tokens
+    assert not {
+        "no-token-30",
+        "no-token-31",
+        "no-token-32",
+        "no-token-33",
+        "no-token-34",
+        "no-token-35",
+        "no-token-36",
+    } & same_day_no_tokens
 
 
 def test_temperature_entry_cycle_same_day_buy_no_keeps_predicted_band_after_observed_reanchor() -> None:
@@ -2173,18 +2405,16 @@ def test_temperature_entry_cycle_same_day_buy_no_keeps_predicted_band_after_obse
                 metadata={"contract_alignment_mode": "city_coordinates_fallback"},
             )
         ],
-        official_observation=OfficialObservationSnapshot(
+        official_observation=_tail_cooling_observation(
             observation_id="obs-same-day-no-cumulative-band",
-            source_name="wunderground.com",
-            status="success",
             target_date=date(2026, 4, 2),
             fetched_at=now,
             reference_unit="C",
             observed_high_c=Decimal("34"),
             observed_high_ref=Decimal("34"),
             observed_high_bucket_c=34,
-            latest_observed_temp_c=Decimal("34"),
-            latest_observed_temp_ref=Decimal("34"),
+            latest_observed_temp_c=Decimal("33.6"),
+            latest_observed_temp_ref=Decimal("33.6"),
             latest_observed_bucket_c=34,
             hourly_points=[
                 HourlyTemperaturePoint(
@@ -2194,6 +2424,10 @@ def test_temperature_entry_cycle_same_day_buy_no_keeps_predicted_band_after_obse
                 HourlyTemperaturePoint(
                     ts_utc=datetime(2026, 4, 2, 0, 45, tzinfo=UTC),
                     temp_c=Decimal("34"),
+                ),
+                HourlyTemperaturePoint(
+                    ts_utc=now,
+                    temp_c=Decimal("33.6"),
                 ),
             ],
         ),
@@ -2242,9 +2476,8 @@ def test_temperature_entry_cycle_same_day_buy_no_keeps_predicted_band_after_obse
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
 
-    assert {"no-token-28", "no-token-37", "no-token-38"} <= same_day_no_tokens
+    assert {"no-token-28", "no-token-29", "no-token-37", "no-token-38"} <= same_day_no_tokens
     assert not {
-        "no-token-29",
         "no-token-30",
         "no-token-31",
         "no-token-32",
@@ -2327,19 +2560,27 @@ def test_temperature_entry_cycle_same_day_buy_no_preserves_prior_predicted_band(
                 metadata={"contract_alignment_mode": "station_name_aligned"},
             )
         ],
-        official_observation=OfficialObservationSnapshot(
+        official_observation=_tail_cooling_observation(
             observation_id="obs-same-day-no-prior-band",
-            source_name="wunderground.com",
-            status="success",
             target_date=date(2026, 4, 14),
             fetched_at=now,
             reference_unit="C",
             observed_high_c=Decimal("13"),
             observed_high_ref=Decimal("13"),
             observed_high_bucket_c=13,
-            latest_observed_temp_c=Decimal("13"),
-            latest_observed_temp_ref=Decimal("13"),
+            latest_observed_temp_c=Decimal("12.6"),
+            latest_observed_temp_ref=Decimal("12.6"),
             latest_observed_bucket_c=13,
+            hourly_points=[
+                HourlyTemperaturePoint(
+                    ts_utc=datetime(2026, 4, 13, 23, 30, tzinfo=UTC),
+                    temp_c=Decimal("13"),
+                ),
+                HourlyTemperaturePoint(
+                    ts_utc=now,
+                    temp_c=Decimal("12.6"),
+                ),
+            ],
         ),
         official_forecast=OfficialForecastSnapshot(
             forecast_id="official-forecast-same-day-no-prior-band",
@@ -2400,8 +2641,8 @@ def test_temperature_entry_cycle_same_day_buy_no_preserves_prior_predicted_band(
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
 
-    assert "no-token-21" not in same_day_no_tokens
-    assert {"no-token-22", "no-token-23", "no-token-24"} <= same_day_no_tokens
+    assert "no-token-20" not in same_day_no_tokens
+    assert {"no-token-21", "no-token-22", "no-token-23", "no-token-24"} <= same_day_no_tokens
     assert result.same_day_no_anchor_state is not None
     assert result.same_day_no_anchor_state.protected_predicted_buckets == (19, 18)
 
@@ -2607,30 +2848,28 @@ def test_temperature_entry_cycle_same_day_buy_no_uses_raw_fahrenheit_points_for_
                 metadata={"contract_alignment_mode": "station_name_aligned"},
             )
         ],
-        official_observation=OfficialObservationSnapshot(
+        official_observation=_tail_cooling_observation(
             observation_id="obs-same-day-no-f-raw-hourly",
-            source_name="wunderground.com",
-            status="success",
             target_date=date(2026, 4, 2),
             fetched_at=now,
             reference_unit="F",
             observed_high_c=Decimal("15"),
             observed_high_ref=Decimal("59"),
             observed_high_bucket_c=15,
-            latest_observed_temp_c=Decimal("15"),
-            latest_observed_temp_ref=Decimal("59"),
+            latest_observed_temp_c=Decimal("14.444"),
+            latest_observed_temp_ref=Decimal("58"),
             latest_observed_bucket_c=15,
             hourly_points=[
                 HourlyTemperaturePoint(
                     ts_utc=datetime(2026, 4, 2, 18, 0, tzinfo=UTC),
-                    temp_c=Decimal("14"),
-                    temp_ref=Decimal("56"),
+                    temp_c=Decimal("15"),
+                    temp_ref=Decimal("59"),
                     reference_unit="F",
                 ),
                 HourlyTemperaturePoint(
                     ts_utc=datetime(2026, 4, 2, 19, 0, tzinfo=UTC),
-                    temp_c=Decimal("14"),
-                    temp_ref=Decimal("59"),
+                    temp_c=Decimal("14.444"),
+                    temp_ref=Decimal("58"),
                     reference_unit="F",
                 ),
             ],
@@ -2679,9 +2918,8 @@ def test_temperature_entry_cycle_same_day_buy_no_uses_raw_fahrenheit_points_for_
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
 
-    assert same_day_no_tokens == {"no-token-64-65"}
+    assert same_day_no_tokens == {"no-token-52-53", "no-token-64-65"}
     assert not {
-        "no-token-52-53",
         "no-token-54-55",
         "no-token-56-57",
         "no-token-58-59",
@@ -3531,6 +3769,13 @@ def test_temperature_entry_cycle_allows_same_day_band_buy_no_after_local_three_a
                 metadata={"contract_alignment_mode": "city_coordinates_fallback"},
             )
         ],
+        official_observation=_tail_cooling_observation(
+            observation_id="obs-same-day-pre4am",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            observed_high_c=Decimal("31"),
+            latest_observed_temp_c=Decimal("30.6"),
+        ),
         official_forecast=OfficialForecastSnapshot(
             forecast_id="official-forecast-same-day-pre4am",
             source_name="wunderground.com",
@@ -4277,6 +4522,18 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_by_bucke
                 metadata={"contract_alignment_mode": "station_name_aligned"},
             )
         ],
+        official_observation=_tail_cooling_observation(
+            observation_id="obs-same-day-no-f",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            reference_unit="F",
+            observed_high_c=Decimal("8.333"),
+            observed_high_ref=Decimal("47"),
+            observed_high_bucket_c=8,
+            latest_observed_temp_c=Decimal("7.778"),
+            latest_observed_temp_ref=Decimal("46"),
+            latest_observed_bucket_c=8,
+        ),
         official_forecast=OfficialForecastSnapshot(
             forecast_id="official-forecast-same-day-no-f",
             source_name="wunderground.com",
@@ -4320,12 +4577,12 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_by_bucke
         if envelope.candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
     assert "no-token-44-45" in same_day_no_tokens
+    assert "no-token-46-47" in same_day_no_tokens
+    assert "no-token-54-55" in same_day_no_tokens
     assert "no-token-56-57" in same_day_no_tokens
-    assert "no-token-46-47" not in same_day_no_tokens
     assert "no-token-48-49" not in same_day_no_tokens
     assert "no-token-50-51" not in same_day_no_tokens
     assert "no-token-52-53" not in same_day_no_tokens
-    assert "no-token-54-55" not in same_day_no_tokens
 
 
 def test_temperature_entry_cycle_requires_official_same_day_forecast_for_buy_no() -> None:
