@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -68,6 +68,7 @@ _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
 _SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME = timedelta(hours=2)
 _SAME_DAY_WARMING_NEAR_HIGH_C = Decimal("0.3")
+_SAME_DAY_UPPER_TAIL_RISK_CLEAR_MINUTES = 90
 _SAME_DAY_SUPPRESSIVE_CLOUD_BASE_FT = 6000
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
@@ -1012,6 +1013,136 @@ def _same_day_tail_near_predicted_high_blocks_upper_bucket(
     return False
 
 
+def _same_day_minutes_since_observed_peak(
+    *,
+    forecast_snapshot: ForecastSnapshot,
+    now: datetime,
+) -> int | None:
+    observation = forecast_snapshot.official_observation
+    if observation is None or observation.status != "success":
+        return None
+    if observation.minutes_since_peak is not None:
+        return observation.minutes_since_peak
+    if observation.peak_observed_at is None:
+        return None
+    peak_observed_at = observation.peak_observed_at
+    if peak_observed_at.tzinfo is None:
+        peak_observed_at = peak_observed_at.replace(tzinfo=UTC)
+    return int((now.astimezone(UTC) - peak_observed_at.astimezone(UTC)).total_seconds() // 60)
+
+
+def _same_day_recent_points_confirm_pullback(
+    *,
+    forecast_snapshot: ForecastSnapshot,
+    observed_high_bucket: int,
+    unit: str,
+    typical_span: int,
+) -> bool:
+    observation = forecast_snapshot.official_observation
+    if observation is None or observation.status != "success":
+        return False
+    if len(observation.hourly_points) < 2:
+        return False
+    pullback_threshold = observed_high_bucket - typical_span
+    recent_points = sorted(
+        observation.hourly_points,
+        key=lambda point: point.ts_utc,
+    )[-2:]
+    return all(
+        _temperature_point_bucket(point, unit=unit) <= pullback_threshold
+        for point in recent_points
+    )
+
+
+def _same_day_upper_tail_risk_not_cleared(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    now: datetime,
+    unit: str,
+) -> bool:
+    observation = forecast_snapshot.official_observation
+    if observation is None or observation.status != "success":
+        return False
+    if observation.observation_finalized:
+        return False
+
+    minutes_to_peak = _minutes_until_official_predicted_peak(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        now=now,
+    )
+    if minutes_to_peak is not None and minutes_to_peak > 0:
+        return True
+
+    trend_signal = _observation_trend_signal(forecast_snapshot)
+    trend_direction = "" if trend_signal is None else str(trend_signal.get("direction") or "")
+    if trend_direction == "warming":
+        return True
+
+    observed_high_bucket = observed_high_bucket_for_unit(observation, unit=unit)
+    latest_observed_bucket = _latest_observed_bucket_for_unit(forecast_snapshot, unit=unit)
+    if observed_high_bucket is None or latest_observed_bucket is None:
+        return True
+
+    typical_span = _typical_bucket_span(event=event, unit=unit)
+    if latest_observed_bucket > observed_high_bucket - typical_span:
+        return True
+
+    minutes_since_peak = _same_day_minutes_since_observed_peak(
+        forecast_snapshot=forecast_snapshot,
+        now=now,
+    )
+    if (
+        minutes_since_peak is None
+        or minutes_since_peak < _SAME_DAY_UPPER_TAIL_RISK_CLEAR_MINUTES
+    ):
+        return True
+
+    return not _same_day_recent_points_confirm_pullback(
+        forecast_snapshot=forecast_snapshot,
+        observed_high_bucket=observed_high_bucket,
+        unit=unit,
+        typical_span=typical_span,
+    )
+
+
+def _same_day_uncleared_upper_tail_risk_blocks_bucket(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    bucket: TemperatureBucketMarket,
+    protected_predicted_buckets: tuple[int, ...],
+    unit: str,
+    now: datetime,
+) -> bool:
+    if not protected_predicted_buckets:
+        return False
+    if not _same_day_upper_tail_risk_not_cleared(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        now=now,
+        unit=unit,
+    ):
+        return False
+
+    typical_span = _typical_bucket_span(event=event, unit=unit)
+    protected_upper = max(
+        _protected_band_bounds(
+            event=event,
+            predicted_bucket=protected_bucket,
+            unit=unit,
+        )[1]
+        for protected_bucket in protected_predicted_buckets
+    )
+    return _bucket_intersects_band(
+        bucket=bucket,
+        lower_bound=protected_upper + 1,
+        upper_bound=protected_upper + typical_span,
+        unit=unit,
+    )
+
+
 def _predicted_high_bucket(
     distribution: TemperatureDistribution,
     *,
@@ -1673,6 +1804,16 @@ def _build_predicted_no_band_candidates(
             unit=band_unit,
         ):
             _increment_same_day_no_skip(skip_counts, "tail_near_predicted_high_upper_bucket")
+            continue
+        if _same_day_uncleared_upper_tail_risk_blocks_bucket(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            bucket=bucket,
+            protected_predicted_buckets=bucket_protected_buckets,
+            unit=band_unit,
+            now=created_at,
+        ):
+            _increment_same_day_no_skip(skip_counts, "upper_tail_risk_not_cleared")
             continue
         no_bucket = bucket.as_no_bucket()
         if no_bucket is None:

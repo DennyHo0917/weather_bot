@@ -2509,9 +2509,213 @@ def test_temperature_entry_cycle_same_day_buy_no_raises_anchor_for_clear_warming
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
     assert "no-token-33" not in same_day_no_tokens
-    assert "no-token-34" in same_day_no_tokens
+    assert "no-token-34" not in same_day_no_tokens
+    assert "no-token-35" in same_day_no_tokens
+    assert result.same_day_no_skip_counts["upper_tail_risk_not_cleared"] == 1
     assert result.same_day_no_anchor_state is not None
     assert result.same_day_no_anchor_state.protected_predicted_buckets == (31, 32)
+
+
+def test_temperature_entry_cycle_same_day_buy_no_blocks_upper_second_bucket_before_real_high_clears() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 5, 2, 0, 30, tzinfo=UTC)
+    target_date = date(2026, 5, 2)
+    event = _same_day_buy_no_event(
+        city_key="singapore",
+        display_name="Singapore",
+        timezone="Asia/Singapore",
+        target_date=target_date,
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="singapore",
+        target_date=target_date,
+        built_at=now,
+    )
+    assert forecast_snapshot.official_forecast is not None
+    forecast_snapshot = forecast_snapshot.model_copy(
+        update={
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={
+                    "predicted_high_c": Decimal("31"),
+                    "predicted_high_ref": Decimal("31"),
+                    "metadata": {"predicted_peak_local_time": "10:00"},
+                }
+            ),
+            "official_observation": _tail_cooling_observation(
+                observation_id="obs-singapore-upper-tail-risk",
+                target_date=target_date,
+                fetched_at=now,
+                observed_high_c=Decimal("27.2"),
+                latest_observed_temp_c=Decimal("26.1"),
+                observed_high_bucket_c=27,
+                latest_observed_bucket_c=26,
+                trend_signal={
+                    "basis": "audit_only",
+                    "direction": "cooling",
+                    "warming_evidence_count": 1,
+                    "cooling_evidence_count": 2,
+                    "evidence": [
+                        {
+                            "name": "latest_observation_below_observed_high",
+                            "direction": "cooling",
+                            "source_name": "wunderground.com",
+                        }
+                    ],
+                },
+                hourly_points=[
+                    HourlyTemperaturePoint(
+                        ts_utc=datetime(2026, 5, 1, 23, 30, tzinfo=UTC),
+                        temp_c=Decimal("26.1"),
+                    ),
+                    HourlyTemperaturePoint(
+                        ts_utc=datetime(2026, 5, 2, 0, 0, tzinfo=UTC),
+                        temp_c=Decimal("26.1"),
+                    ),
+                ],
+            ),
+        }
+    )
+
+    assert (
+        _same_day_effective_high_bucket(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            now=now,
+        )
+        == 31
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="singapore",
+            target_date=target_date,
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=10,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+    assert "no-token-33" not in same_day_no_tokens
+    assert "no-token-34" in same_day_no_tokens
+    assert result.same_day_no_skip_counts["upper_tail_risk_not_cleared"] == 1
+    assert result.same_day_no_anchor_state is not None
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (31,)
+
+
+def test_temperature_entry_cycle_same_day_buy_no_allows_upper_second_bucket_after_real_high_clears() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 5, 2, 4, 30, tzinfo=UTC)
+    target_date = date(2026, 5, 2)
+    event = _same_day_buy_no_event(
+        city_key="singapore",
+        display_name="Singapore",
+        timezone="Asia/Singapore",
+        target_date=target_date,
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="singapore",
+        target_date=target_date,
+        built_at=now,
+    )
+    assert forecast_snapshot.official_forecast is not None
+    forecast_snapshot = forecast_snapshot.model_copy(
+        update={
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={
+                    "predicted_high_c": Decimal("31"),
+                    "predicted_high_ref": Decimal("31"),
+                    "metadata": {"predicted_peak_local_time": "10:00"},
+                }
+            ),
+            "official_observation": _tail_cooling_observation(
+                observation_id="obs-singapore-upper-tail-cleared",
+                target_date=target_date,
+                fetched_at=now,
+                observed_high_c=Decimal("31"),
+                latest_observed_temp_c=Decimal("29.1"),
+                observed_high_bucket_c=31,
+                latest_observed_bucket_c=29,
+                trend_signal={
+                    "basis": "audit_only",
+                    "direction": "cooling",
+                    "warming_evidence_count": 0,
+                    "cooling_evidence_count": 2,
+                    "evidence": [
+                        {
+                            "name": "latest_observation_below_observed_high",
+                            "direction": "cooling",
+                            "source_name": "wunderground.com",
+                        }
+                    ],
+                },
+                hourly_points=[
+                    HourlyTemperaturePoint(
+                        ts_utc=datetime(2026, 5, 2, 3, 30, tzinfo=UTC),
+                        temp_c=Decimal("29.1"),
+                    ),
+                    HourlyTemperaturePoint(
+                        ts_utc=datetime(2026, 5, 2, 4, 0, tzinfo=UTC),
+                        temp_c=Decimal("29.1"),
+                    ),
+                ],
+            ).model_copy(update={"minutes_since_peak": 150}),
+        }
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="singapore",
+            target_date=target_date,
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=10,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+    assert "no-token-33" in same_day_no_tokens
+    assert "upper_tail_risk_not_cleared" not in result.same_day_no_skip_counts
 
 
 def test_temperature_entry_cycle_same_day_buy_no_lowers_anchor_for_suppressive_weather() -> None:
@@ -3567,7 +3771,9 @@ def test_temperature_entry_cycle_same_day_buy_no_preserves_prior_predicted_band(
     }
 
     assert "no-token-20" not in same_day_no_tokens
-    assert {"no-token-21", "no-token-22", "no-token-23", "no-token-24"} <= same_day_no_tokens
+    assert "no-token-21" not in same_day_no_tokens
+    assert {"no-token-22", "no-token-23", "no-token-24"} <= same_day_no_tokens
+    assert result.same_day_no_skip_counts["upper_tail_risk_not_cleared"] == 1
     assert result.same_day_no_anchor_state is not None
     assert result.same_day_no_anchor_state.protected_predicted_buckets == (19, 18)
 
@@ -5503,11 +5709,12 @@ def test_temperature_entry_cycle_builds_same_day_band_buy_no_candidates_by_bucke
     }
     assert "no-token-44-45" in same_day_no_tokens
     assert "no-token-46-47" in same_day_no_tokens
-    assert "no-token-54-55" in same_day_no_tokens
+    assert "no-token-54-55" not in same_day_no_tokens
     assert "no-token-56-57" in same_day_no_tokens
     assert "no-token-48-49" not in same_day_no_tokens
     assert "no-token-50-51" not in same_day_no_tokens
     assert "no-token-52-53" not in same_day_no_tokens
+    assert result.same_day_no_skip_counts["upper_tail_risk_not_cleared"] == 1
 
 
 def test_temperature_entry_cycle_requires_official_same_day_forecast_for_buy_no() -> None:

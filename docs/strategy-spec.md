@@ -38,6 +38,10 @@ Price each temperature bucket from the internal forecast distribution and trade 
     thunder, low visibility, suppressive cloud, or near-saturated air.
   - when the latest observation is still near the predicted high, the first
     unprotected bucket above the forecast band is skipped.
+  - when the real observed high has not been confirmed as cleared, the first
+    unprotected bucket above the effective protected band is also skipped. This
+    dynamic upper-tail guard does not persist into the protected anchor state or
+    protected-band YES basket paper records.
   - when a same-day official observation is available after the local nowcast
     guard time, near-observed buckets are excluded if the official forecast high
     is still far above the observed high.
