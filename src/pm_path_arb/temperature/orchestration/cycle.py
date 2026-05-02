@@ -585,6 +585,7 @@ def _latest_observation_weather_context(forecast_snapshot: ForecastSnapshot) -> 
 def _pre_breakout_taker_evaluation(
     *,
     no_bucket: TemperatureBucketMarket,
+    breakout_probability: Decimal,
     execution: TemperatureExecutionConfig,
     fee_rate_bps: Decimal,
 ) -> tuple[Decimal | None, Decimal | None, Decimal | None, bool, str]:
@@ -594,11 +595,11 @@ def _pre_breakout_taker_evaluation(
     if entry_price <= 0:
         return entry_price, None, None, False, "no_ask_non_positive"
     fee_cost = estimate_fee_cost(entry_price, fee_rate_bps=fee_rate_bps)
-    ev_net_entry = _BUY_NO_EXIT_PRICE - entry_price - fee_cost
+    ev_net_entry = (breakout_probability * _BUY_NO_EXIT_PRICE) - entry_price - fee_cost
     if entry_price > execution.pre_breakout_taker_buy_no_max_entry_price:
         return entry_price, fee_cost, ev_net_entry, False, "no_ask_above_max"
     if ev_net_entry <= 0:
-        return entry_price, fee_cost, ev_net_entry, False, "profit_room_non_positive"
+        return entry_price, fee_cost, ev_net_entry, False, "breakout_ev_non_positive"
     return entry_price, fee_cost, ev_net_entry, True, "qualified"
 
 
@@ -625,6 +626,7 @@ def _pre_breakout_maker_entry_price(
 def _pre_breakout_maker_evaluation(
     *,
     no_bucket: TemperatureBucketMarket,
+    breakout_probability: Decimal,
     execution: TemperatureExecutionConfig,
 ) -> tuple[Decimal | None, Decimal | None, Decimal | None, bool, str]:
     entry_price = _pre_breakout_maker_entry_price(
@@ -634,15 +636,64 @@ def _pre_breakout_maker_evaluation(
     if entry_price is None:
         return None, None, None, False, "maker_quote_unavailable"
     fee_cost = Decimal("0")
-    ev_net_entry = _BUY_NO_EXIT_PRICE - entry_price - fee_cost
+    ev_net_entry = (breakout_probability * _BUY_NO_EXIT_PRICE) - entry_price - fee_cost
     if ev_net_entry <= 0:
-        return entry_price, fee_cost, ev_net_entry, False, "profit_room_non_positive"
+        return entry_price, fee_cost, ev_net_entry, False, "breakout_ev_non_positive"
     return entry_price, fee_cost, ev_net_entry, True, "qualified"
+
+
+def _pre_breakout_current_finite_bucket(
+    *,
+    event: TemperatureMarketEvent,
+    observed_high_bucket: int,
+    unit: str,
+) -> TemperatureBucketMarket | None:
+    finite_buckets: list[TemperatureBucketMarket] = []
+    for bucket in event.buckets:
+        lower, upper = bucket.integer_bounds(unit=unit)
+        if lower is None or upper is None:
+            continue
+        if bucket.contains_integer_value(observed_high_bucket, unit=unit):
+            finite_buckets.append(bucket)
+    if not finite_buckets:
+        return None
+
+    def sort_key(bucket: TemperatureBucketMarket) -> tuple[int, int, str]:
+        lower, upper = bucket.integer_bounds(unit=unit)
+        span = 1_000_000 if lower is None or upper is None else upper - lower + 1
+        shape_priority = 0 if bucket.bucket_shape is TemperatureBucketShape.EXACT else 1
+        return (span, shape_priority, bucket.bucket_label)
+
+    return min(finite_buckets, key=sort_key)
+
+
+def _pre_breakout_breakout_probability(
+    *,
+    distribution: TemperatureDistribution,
+    breakout_threshold_bucket: int,
+    unit: str,
+) -> Decimal:
+    target_unit = unit.upper()
+    probability = Decimal("0")
+    for temp_c, temp_probability in distribution.probabilities_by_temp_c.items():
+        if temp_probability <= 0:
+            continue
+        if target_unit == "F":
+            temp_bucket = round_temperature_bucket_for_unit(
+                _to_fahrenheit(Decimal(temp_c)),
+                unit=target_unit,
+            )
+        else:
+            temp_bucket = temp_c
+        if temp_bucket >= breakout_threshold_bucket:
+            probability += temp_probability
+    return probability
 
 
 def _build_pre_breakout_paper_records(
     *,
     event: TemperatureMarketEvent,
+    distribution: TemperatureDistribution,
     forecast_snapshot: ForecastSnapshot,
     now: datetime,
     execution: TemperatureExecutionConfig,
@@ -699,22 +750,33 @@ def _build_pre_breakout_paper_records(
         _increment_same_day_no_skip(counts, f"pre_breakout_paper_skip_trend_{trend_direction}")
         return [], counts
 
-    target_bucket = _predicted_center_bucket(
+    target_bucket = _pre_breakout_current_finite_bucket(
         event=event,
-        predicted_bucket=observed_high_bucket,
+        observed_high_bucket=observed_high_bucket,
         unit=market_unit,
     )
     if target_bucket is None:
-        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_target_bucket_missing")
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_current_finite_bucket_missing")
         return [], counts
     no_bucket = target_bucket.as_no_bucket()
     if no_bucket is None:
         _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_no_token_missing")
         return [], counts
 
+    target_lower, target_upper = target_bucket.integer_bounds(unit=market_unit)
+    if target_upper is None:
+        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_current_finite_bucket_missing")
+        return [], counts
+    breakout_threshold_bucket = target_upper + 1
+    breakout_probability = _pre_breakout_breakout_probability(
+        distribution=distribution,
+        breakout_threshold_bucket=breakout_threshold_bucket,
+        unit=market_unit,
+    )
     taker_price, taker_fee, taker_ev, taker_qualified, taker_reason = (
         _pre_breakout_taker_evaluation(
             no_bucket=no_bucket,
+            breakout_probability=breakout_probability,
             execution=execution,
             fee_rate_bps=fee_rate_bps,
         )
@@ -722,6 +784,7 @@ def _build_pre_breakout_paper_records(
     maker_price, maker_fee, maker_ev, maker_qualified, maker_reason = (
         _pre_breakout_maker_evaluation(
             no_bucket=no_bucket,
+            breakout_probability=breakout_probability,
             execution=execution,
         )
     )
@@ -733,7 +796,6 @@ def _build_pre_breakout_paper_records(
     else:
         reason = f"maker_{maker_reason}"
 
-    target_lower, target_upper = target_bucket.integer_bounds(unit=market_unit)
     weather_context = _latest_observation_weather_context(forecast_snapshot)
     record = TemperaturePreBreakoutPaperRecord(
         record_id=(
@@ -747,6 +809,8 @@ def _build_pre_breakout_paper_records(
         created_at=now,
         reference_unit=market_unit,
         observed_high_bucket=observed_high_bucket,
+        breakout_threshold_bucket=breakout_threshold_bucket,
+        breakout_probability=breakout_probability,
         observed_high_c=observation.observed_high_c,
         latest_observed_temp_c=observation.latest_observed_temp_c,
         latest_observed_at=observation.latest_observed_at,
@@ -1883,6 +1947,7 @@ class TemperatureEntryCycleService:
         pre_breakout_paper_records, pre_breakout_paper_counts = (
             _build_pre_breakout_paper_records(
                 event=event,
+                distribution=distribution,
                 forecast_snapshot=forecast_snapshot,
                 now=now,
                 execution=execution,

@@ -103,9 +103,12 @@ clear cloud signals extend that wait and blocked cloud / rain / fog signals
 shorten it.
 
 Pre-breakout paper logging is observation-driven and does not submit live
-orders. When enabled, it records the current official observed-high bucket when
-the observation trend signal is warming and before the official forecast
-predicted peak local time. It does not wait for the ordinary `buy_no`
+orders. When enabled, it records the current finite bucket containing the
+official observed high when the observation trend signal is warming and before
+the official forecast predicted peak local time. Breakout qualification uses the
+probability of reaching the next integer threshold above that bucket, for
+example 28C-or-higher from a 27C bucket or 62F-or-higher from a 60-61F bucket.
+Open-ended wide buckets are skipped. It does not wait for the ordinary `buy_no`
 forecast-peak window. The taker and maker max-entry settings are paper
 qualification caps only; they do not create execution intents.
 

@@ -73,6 +73,8 @@ class TemperaturePreBreakoutPaperRecord(TemperatureBaseModel):
     created_at: datetime
     reference_unit: str = "C"
     observed_high_bucket: int
+    breakout_threshold_bucket: int | None = None
+    breakout_probability: Decimal | None = None
     observed_high_c: Decimal | None = None
     latest_observed_temp_c: Decimal | None = None
     latest_observed_at: datetime | None = None
