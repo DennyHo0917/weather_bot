@@ -110,7 +110,8 @@ probability of reaching the next integer threshold above that bucket, for
 example 28C-or-higher from a 27C bucket or 62F-or-higher from a 60-61F bucket.
 Open-ended wide buckets are skipped. It does not wait for the ordinary `buy_no`
 forecast-peak window. The taker and maker max-entry settings are paper
-qualification caps only; they do not create execution intents. Qualified taker
+qualification caps only; they do not create execution intents. The default
+paper caps are 0.80 for taker entries and 0.70 for maker entries. Qualified taker
 and maker paper entries are also written to
 `execution/pre_breakout_paper_journal.jsonl` as `opened` lifecycle records. Once
 a finalized official observation is available for the event, the journal appends

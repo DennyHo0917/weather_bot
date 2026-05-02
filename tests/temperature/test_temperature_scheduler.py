@@ -425,8 +425,8 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
             pricing=TemperaturePricingConfig(),
             execution=TemperatureExecutionConfig(
                 buy_no=True,
-                pre_breakout_taker_buy_no_max_entry_price=Decimal("0.90"),
-                pre_breakout_maker_buy_no_max_entry_price=Decimal("0.80"),
+                pre_breakout_taker_buy_no_max_entry_price=Decimal("0.80"),
+                pre_breakout_maker_buy_no_max_entry_price=Decimal("0.70"),
             ),
             risk=TemperatureRiskConfig(
                 order_shares=Decimal("10"),

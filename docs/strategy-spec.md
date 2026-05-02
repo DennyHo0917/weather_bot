@@ -62,7 +62,8 @@ Price each temperature bucket from the internal forecast distribution and trade 
     range bucket checks 62F-or-higher. Open-ended wide buckets are skipped.
   - do not wait for the ordinary `buy_no` forecast-peak window.
   - record separate taker and maker qualification fields so the two alpha ideas
-    can be evaluated independently.
+    can be evaluated independently; default paper entry caps are 0.80 for taker
+    and 0.70 for maker.
   - qualified taker and maker entries are tracked in an append-only paper
     journal from `opened` through finalized-observation `settled` records with
     simulated PnL.
