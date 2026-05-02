@@ -21,7 +21,7 @@ This file documents the temperature runtime knobs that matter for current behavi
   - retained compatibility field; current runtime still only participates in same-day local events.
 
 Ordinary same-day `buy_no` entries no longer use a configured local activation
-time. The entry window opens automatically at three hours before the official
+time. The entry window opens automatically at two hours before the official
 forecast's predicted local peak temperature time for each event.
 
 ## Forecast
