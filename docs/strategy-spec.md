@@ -23,10 +23,16 @@ Price each temperature bucket from the internal forecast distribution and trade 
 
 - Ordinary same-day `buy_no`
   - driven by forecast band exclusion against the event bucket set, using a
-    one-bucket protected band on each side of the official predicted high.
+    one-bucket protected band on each side of the effective same-day high
+    anchor. The anchor starts from the Wunderground official predicted high and
+    is adjusted by current official observations plus METAR trend context.
   - requires a successful same-day official observation with latest and observed
     high values, but tail cooling or pullback confirmation is not a hard
     pre-generation gate.
+  - clear or partly clear warming conditions before the predicted peak keep the
+    raw Wunderground anchor protected and add a higher tail-risk anchor. Rain,
+    thunder, fog, or suppressive cloud after the local nowcast guard can replace
+    the raw Wunderground anchor with the observed-high anchor.
   - AviationWeather METAR supplements provide tail-risk context for audit and
     stop-loss decisions when they show strong blockers such as rain, fog,
     thunder, low visibility, suppressive cloud, or near-saturated air.

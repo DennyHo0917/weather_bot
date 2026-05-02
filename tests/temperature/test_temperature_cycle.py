@@ -26,6 +26,7 @@ from pm_path_arb.temperature.models import (
 from pm_path_arb.temperature.orchestration.cycle import (
     _official_predicted_high_bucket,
     _same_day_buy_no_forecast_window_open,
+    _same_day_effective_high_bucket,
 )
 from pm_path_arb.temperature.orchestration import TemperatureEntryCycleService
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
@@ -269,9 +270,28 @@ def _tail_cooling_observation(
     prior_observed_high_bucket_c: int | None = None,
     hourly_points: list[HourlyTemperaturePoint] | None = None,
     trend_signal: dict[str, object] | None = None,
+    supplementary_observations: list[dict[str, object]] | None = None,
     new_high_detected: bool = False,
     new_high_at: datetime | None = None,
 ) -> OfficialObservationSnapshot:
+    metadata: dict[str, object] = {
+        "temperature_trend_signal": trend_signal
+        or {
+            "basis": "audit_only",
+            "direction": "cooling",
+            "warming_evidence_count": 0,
+            "cooling_evidence_count": 1,
+            "evidence": [
+                {
+                    "name": "latest_observation_below_observed_high",
+                    "direction": "cooling",
+                    "source_name": source_name,
+                }
+            ],
+        }
+    }
+    if supplementary_observations is not None:
+        metadata["supplementary_observations"] = supplementary_observations
     return OfficialObservationSnapshot(
         observation_id=observation_id,
         source_name=source_name,
@@ -299,22 +319,7 @@ def _tail_cooling_observation(
                 reference_unit=reference_unit,
             )
         ],
-        metadata={
-            "temperature_trend_signal": trend_signal
-            or {
-                "basis": "audit_only",
-                "direction": "cooling",
-                "warming_evidence_count": 0,
-                "cooling_evidence_count": 1,
-                "evidence": [
-                    {
-                        "name": "latest_observation_below_observed_high",
-                        "direction": "cooling",
-                        "source_name": source_name,
-                    }
-                ],
-            }
-        },
+        metadata=metadata,
         prior_observed_high_bucket_c=prior_observed_high_bucket_c,
         new_high_detected=new_high_detected,
         new_high_at=new_high_at,
@@ -2282,6 +2287,301 @@ def test_temperature_entry_cycle_same_day_buy_no_does_not_require_tail_cooling_c
         assert "latest_observation_at_observed_high" not in result.same_day_no_skip_counts
         assert "trend_signal_warming" not in result.same_day_no_skip_counts
         assert "tail_cooling_not_confirmed" not in result.same_day_no_skip_counts
+
+
+def test_temperature_entry_cycle_same_day_buy_no_raises_anchor_for_clear_warming() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 9, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="panama",
+        display_name="Panama City",
+        timezone="UTC",
+        target_date=date(2026, 4, 2),
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="panama",
+        target_date=date(2026, 4, 2),
+        built_at=now,
+    )
+    assert forecast_snapshot.official_forecast is not None
+    forecast_snapshot = forecast_snapshot.model_copy(
+        update={
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={
+                    "predicted_high_c": Decimal("31"),
+                    "predicted_high_ref": Decimal("31"),
+                    "metadata": {"predicted_peak_local_time": "11:00"},
+                }
+            ),
+            "official_observation": _tail_cooling_observation(
+                observation_id="obs-panama-clear-warming",
+                target_date=date(2026, 4, 2),
+                fetched_at=now,
+                observed_high_c=Decimal("27.2"),
+                latest_observed_temp_c=Decimal("27.2"),
+                trend_signal={
+                    "basis": "audit_only",
+                    "direction": "warming",
+                    "warming_evidence_count": 3,
+                    "cooling_evidence_count": 0,
+                    "evidence": [
+                        {
+                            "name": "latest_observation_at_observed_high",
+                            "direction": "warming",
+                            "source_name": "wunderground.com",
+                        }
+                    ],
+                },
+                supplementary_observations=[
+                    {
+                        "source_name": "aviationweather.gov",
+                        "status": "success",
+                        "latest_raw_report": (
+                            "METAR MPMG 020930Z 29010KT 9000 FEW010 SCT080 27/25 Q1008"
+                        ),
+                        "latest_cloud_cover_text": "FEW010 SCT080",
+                        "latest_cloud_base_ft": 1000,
+                    }
+                ],
+            ),
+        }
+    )
+
+    assert (
+        _same_day_effective_high_bucket(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            now=now,
+        )
+        == 32
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="panama",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=10,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+    assert "no-token-33" not in same_day_no_tokens
+    assert "no-token-34" in same_day_no_tokens
+    assert result.same_day_no_anchor_state is not None
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (31, 32)
+
+
+def test_temperature_entry_cycle_same_day_buy_no_lowers_anchor_for_suppressive_weather() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 16, 30, tzinfo=UTC)
+    target_date = date(2026, 4, 2)
+
+    def f_bucket(lower_f: str, upper_f: str) -> TemperatureBucketMarket:
+        lower = Decimal(lower_f)
+        upper = Decimal(upper_f)
+        return TemperatureBucketMarket(
+            bucket_market_id=f"atlanta-bucket-{lower_f}-{upper_f}",
+            token_id=f"yes-token-{lower_f}-{upper_f}",
+            yes_token_id=f"yes-token-{lower_f}-{upper_f}",
+            no_token_id=f"no-token-{lower_f}-{upper_f}",
+            condition_id=f"atlanta-condition-{lower_f}-{upper_f}",
+            raw_label=f"{lower_f}-{upper_f}F",
+            bucket_label=f"{lower_f}-{upper_f}F",
+            bucket_shape=TemperatureBucketShape.BOUNDED,
+            reference_unit="F",
+            lower_bound_ref=lower,
+            upper_bound_ref=upper,
+            lower_bound_c=(lower - Decimal("32")) * Decimal("5") / Decimal("9"),
+            upper_bound_c=(upper - Decimal("32")) * Decimal("5") / Decimal("9"),
+            best_bid=Decimal("0.02"),
+            best_ask=Decimal("0.03"),
+            no_best_bid=Decimal("0.89"),
+            no_best_ask=Decimal("0.90"),
+            tick_size=Decimal("0.01"),
+            min_order_size=Decimal("1"),
+        )
+
+    event = TemperatureMarketEvent(
+        market_event_id="event-atlanta-suppressive-nowcast",
+        city_key="atlanta",
+        display_name="Atlanta",
+        timezone="UTC",
+        target_date=target_date,
+        event_id="evt-atlanta-suppressive-nowcast",
+        event_slug="evt-atlanta-suppressive-nowcast",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="UTC",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            f_bucket("62", "63"),
+            f_bucket("64", "65"),
+            f_bucket("66", "67"),
+            f_bucket("68", "69"),
+            f_bucket("70", "71"),
+        ],
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-atlanta-suppressive-nowcast",
+        city_key="atlanta",
+        target_date=target_date,
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-atlanta-suppressive-nowcast",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("20"),
+                metadata={"contract_alignment_mode": "station_name_aligned"},
+            )
+        ],
+        official_observation=_tail_cooling_observation(
+            observation_id="obs-atlanta-suppressive-nowcast",
+            target_date=target_date,
+            fetched_at=now,
+            reference_unit="F",
+            observed_high_c=Decimal("17.778"),
+            observed_high_ref=Decimal("64"),
+            observed_high_bucket_c=18,
+            latest_observed_temp_c=Decimal("17.778"),
+            latest_observed_temp_ref=Decimal("64"),
+            latest_observed_bucket_c=18,
+            trend_signal={
+                "basis": "audit_only",
+                "direction": "warming",
+                "warming_evidence_count": 2,
+                "cooling_evidence_count": 1,
+                "evidence": [
+                    {
+                        "name": "latest_observation_at_observed_high",
+                        "direction": "warming",
+                        "source_name": "wunderground.com",
+                    }
+                ],
+            },
+            supplementary_observations=[
+                {
+                    "source_name": "aviationweather.gov",
+                    "status": "success",
+                    "latest_raw_report": (
+                        "METAR KATL 021630Z 16003KT 10SM -RA SCT110 OVC150 "
+                        "18/07 A2994"
+                    ),
+                    "latest_cloud_cover_text": "SCT110 OVC150",
+                    "latest_cloud_base_ft": 11000,
+                }
+            ],
+        ),
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-atlanta-suppressive-nowcast",
+            source_name="wunderground.com",
+            target_date=target_date,
+            fetched_at=now,
+            predicted_high_c=Decimal("20"),
+            predicted_high_ref=Decimal("68"),
+            reference_unit="F",
+            metadata={"predicted_peak_local_time": "18:00"},
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0.5"),
+    )
+
+    assert (
+        _same_day_effective_high_bucket(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            now=now,
+            unit="F",
+        )
+        == 64
+    )
+
+    prior_anchor = TemperatureSameDayNoAnchorState(
+        market_event_id=event.market_event_id,
+        city_key=event.city_key,
+        timezone=event.timezone,
+        target_date=event.target_date,
+        reference_unit="F",
+        protected_predicted_buckets=(68,),
+        anchored_at=datetime(2026, 4, 2, 16, 0, tzinfo=UTC),
+        source_name="wunderground.com",
+        forecast_id="prior-raw-forecast",
+        last_seen_predicted_bucket=68,
+        last_seen_at=datetime(2026, 4, 2, 16, 0, tzinfo=UTC),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=TemperatureDistribution(
+            distribution_id="dist-atlanta-suppressive-nowcast",
+            city_key="atlanta",
+            target_date=target_date,
+            probabilities_by_temp_c={20: Decimal("1")},
+            support_min_c=20,
+            support_max_c=20,
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+            max_buckets_per_event=10,
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        same_day_no_anchor_state=prior_anchor,
+    )
+
+    same_day_no_tokens = {
+        candidate.token_id
+        for candidate in result.planned_candidates
+        if candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+    assert "no-token-64-65" not in same_day_no_tokens
+    assert "no-token-66-67" not in same_day_no_tokens
+    assert "no-token-68-69" not in same_day_no_tokens
+    assert "no-token-70-71" in same_day_no_tokens
+    assert result.same_day_no_anchor_state is not None
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (64,)
 
 
 def test_temperature_entry_cycle_same_day_buy_no_skips_upper_adjacent_when_latest_near_predicted_high() -> None:
