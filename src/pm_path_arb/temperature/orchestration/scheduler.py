@@ -5,7 +5,6 @@ from decimal import Decimal
 
 from pydantic import Field
 
-from pm_path_arb.common.city_policy import city_size_multiplier
 from pm_path_arb.temperature.entry_sources import (
     entry_source_from_intent_reason,
     is_ordinary_entry_reason,
@@ -246,20 +245,11 @@ def _is_position_maintenance_intent(intent: ExecutionIntent) -> bool:
 
 def _effective_ordinary_order_shares_for_event(
     *,
-    event: TemperatureMarketEvent,
     risk: TemperatureRiskConfig,
 ) -> Decimal | None:
     if risk.order_shares is None:
         return None
-    multiplier = city_size_multiplier(
-        city_key=event.city_key,
-        display_name=event.display_name,
-        high_accuracy_multiplier=risk.city_high_accuracy_multiplier,
-        conservative_multiplier=risk.city_conservative_multiplier,
-        high_accuracy_city_keys=risk.city_high_accuracy_cities,
-        conservative_city_keys=risk.city_conservative_cities,
-    )
-    return (risk.order_shares * multiplier).quantize(Decimal("1.000000"))
+    return risk.order_shares.quantize(Decimal("1.000000"))
 
 
 def _rewrite_maintenance_intents_for_breakout_conversion(
@@ -518,7 +508,6 @@ class TemperaturePaperScheduler:
                     execution=execution,
                     now=now,
                     configured_order_shares=_effective_ordinary_order_shares_for_event(
-                        event=cycle_input.event,
                         risk=risk,
                     ),
                     remaining_t1_cycles=cycle_input.remaining_t1_cycles,

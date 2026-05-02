@@ -3982,7 +3982,7 @@ def test_temperature_scheduler_executes_breakout_only_entries_without_inventory_
     assert backend.seen_actions == ["create"]
 
 
-def test_temperature_scheduler_passes_city_scaled_order_shares_to_maintenance() -> None:
+def test_temperature_scheduler_passes_fixed_order_shares_to_maintenance() -> None:
     now = datetime.now(UTC)
     maintenance = _CaptureMaintenanceService()
     scheduler = TemperaturePaperScheduler(
@@ -3990,7 +3990,7 @@ def test_temperature_scheduler_passes_city_scaled_order_shares_to_maintenance() 
         maintenance_service=maintenance,
     )
     run = TemperatureRun(
-        run_id="scheduler-city-sized-maintenance",
+        run_id="scheduler-fixed-sized-maintenance",
         mode=TemperatureRuntimeMode.PAPER,
         status=TemperatureRunState.READY,
         started_at=now,
@@ -4010,12 +4010,9 @@ def test_temperature_scheduler_passes_city_scaled_order_shares_to_maintenance() 
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(),
-        risk=TemperatureRiskConfig(
-            order_shares=Decimal("10"),
-            city_conservative_multiplier=Decimal("0.90"),
-        ),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
         forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
         now=now,
     )
 
-    assert maintenance.seen_configured_order_shares == Decimal("9.000000")
+    assert maintenance.seen_configured_order_shares == Decimal("10.000000")

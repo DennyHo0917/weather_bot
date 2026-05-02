@@ -4,7 +4,6 @@ from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from pm_path_arb.common.city_policy import city_size_multiplier
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
@@ -156,7 +155,6 @@ def _buy_no_source_slot_occupied(
 def _proposed_entry_size(
     *,
     candidate: TradeCandidate,
-    event: TemperatureMarketEvent,
     bucket: TemperatureBucketMarket,
     buy_no_size_cap: Decimal | None,
     risk: TemperatureRiskConfig,
@@ -165,14 +163,10 @@ def _proposed_entry_size(
         candidate.side == "buy_no"
         and entry_source_from_candidate(candidate) is TemperatureEntrySource.ORDINARY
     ):
-        multiplier = _city_size_multiplier(event=event, risk=risk) * _ordinary_price_band_multiplier(
-            entry_price=candidate.market_price,
-            risk=risk,
-        )
         if buy_no_size_cap is not None:
-            return (buy_no_size_cap * multiplier).quantize(Decimal("1.000000"))
+            return buy_no_size_cap.quantize(Decimal("1.000000"))
         if risk.order_shares is not None:
-            return (risk.order_shares * multiplier).quantize(Decimal("1.000000"))
+            return risk.order_shares.quantize(Decimal("1.000000"))
     if buy_no_size_cap is not None:
         return buy_no_size_cap.quantize(Decimal("1.000000"))
 
@@ -181,37 +175,6 @@ def _proposed_entry_size(
         return requested_size.quantize(Decimal("1.000000"))
 
     return bucket.min_order_size.quantize(Decimal("1.000000"))
-
-
-def _city_size_multiplier(
-    *,
-    event: TemperatureMarketEvent,
-    risk: TemperatureRiskConfig,
-) -> Decimal:
-    return city_size_multiplier(
-        city_key=event.city_key,
-        display_name=event.display_name,
-        high_accuracy_multiplier=risk.city_high_accuracy_multiplier,
-        conservative_multiplier=risk.city_conservative_multiplier,
-        high_accuracy_city_keys=risk.city_high_accuracy_cities,
-        conservative_city_keys=risk.city_conservative_cities,
-    )
-
-
-def _ordinary_price_band_multiplier(
-    *,
-    entry_price: Decimal,
-    risk: TemperatureRiskConfig,
-) -> Decimal:
-    if entry_price <= Decimal("0.90"):
-        return risk.ordinary_price_band_le_090_multiplier
-    if entry_price <= Decimal("0.93"):
-        return risk.ordinary_price_band_le_093_multiplier
-    if entry_price <= Decimal("0.95"):
-        return risk.ordinary_price_band_le_095_multiplier
-    if entry_price <= Decimal("0.96"):
-        return risk.ordinary_price_band_le_096_multiplier
-    return Decimal("0")
 
 
 class TemperatureCandidateSelector:
@@ -571,7 +534,6 @@ class TemperatureRiskPolicyService:
 
         size = _proposed_entry_size(
             candidate=candidate,
-            event=event,
             bucket=bucket,
             buy_no_size_cap=buy_no_size_cap,
             risk=risk,

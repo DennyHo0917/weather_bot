@@ -193,14 +193,6 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
     order_shares: Decimal | None = None
     breakout_order_shares: Decimal | None = None
     pullback_order_shares: Decimal | None = None
-    city_high_accuracy_cities: list[str] = Field(default_factory=list)
-    city_high_accuracy_multiplier: Decimal = Decimal("1.0")
-    city_conservative_cities: list[str] = Field(default_factory=list)
-    city_conservative_multiplier: Decimal = Decimal("1.0")
-    ordinary_price_band_le_090_multiplier: Decimal = Decimal("1.25")
-    ordinary_price_band_le_093_multiplier: Decimal = Decimal("1.00")
-    ordinary_price_band_le_095_multiplier: Decimal = Decimal("0.75")
-    ordinary_price_band_le_096_multiplier: Decimal = Decimal("0.50")
     max_order_notional_usd: Decimal = Decimal("20")
     max_bucket_notional_usd: Decimal = Decimal("40")
     max_event_notional_usd: Decimal = Decimal("60")
@@ -217,21 +209,10 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
             "order_shares",
             "breakout_order_shares",
             "pullback_order_shares",
-            "city_high_accuracy_multiplier",
-            "city_conservative_multiplier",
         ):
             value = getattr(self, field_name)
             if value is not None and value <= 0:
                 raise ConfigurationError(f"{field_name} must be > 0 when configured")
-        for field_name in (
-            "ordinary_price_band_le_090_multiplier",
-            "ordinary_price_band_le_093_multiplier",
-            "ordinary_price_band_le_095_multiplier",
-            "ordinary_price_band_le_096_multiplier",
-        ):
-            value = getattr(self, field_name)
-            if value is not None and value < 0:
-                raise ConfigurationError(f"{field_name} must be >= 0 when configured")
         return self
 
 
@@ -346,30 +327,6 @@ def load_temperature_strategy_config(
             order_shares=settings.polymarket_temperature_order_shares,
             breakout_order_shares=settings.polymarket_temperature_breakout_order_shares,
             pullback_order_shares=settings.polymarket_temperature_pullback_order_shares,
-            city_high_accuracy_cities=(
-                settings.polymarket_temperature_city_high_accuracy_city_keys
-            ),
-            city_high_accuracy_multiplier=(
-                settings.polymarket_temperature_city_high_accuracy_multiplier
-            ),
-            city_conservative_cities=(
-                settings.polymarket_temperature_city_conservative_city_keys
-            ),
-            city_conservative_multiplier=(
-                settings.polymarket_temperature_city_conservative_multiplier
-            ),
-            ordinary_price_band_le_090_multiplier=(
-                settings.polymarket_temperature_ordinary_price_band_le_090_multiplier
-            ),
-            ordinary_price_band_le_093_multiplier=(
-                settings.polymarket_temperature_ordinary_price_band_le_093_multiplier
-            ),
-            ordinary_price_band_le_095_multiplier=(
-                settings.polymarket_temperature_ordinary_price_band_le_095_multiplier
-            ),
-            ordinary_price_band_le_096_multiplier=(
-                settings.polymarket_temperature_ordinary_price_band_le_096_multiplier
-            ),
             max_order_notional_usd=settings.polymarket_temperature_max_order_notional_usd,
             max_bucket_notional_usd=settings.polymarket_temperature_max_bucket_notional_usd,
             max_event_notional_usd=settings.polymarket_temperature_max_event_notional_usd,

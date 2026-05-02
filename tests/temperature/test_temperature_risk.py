@@ -271,100 +271,6 @@ def test_temperature_risk_policy_uses_venue_minimum_when_order_shares_are_unset(
     assert result.approved[0].decision.proposed_size == Decimal("1.000000")
 
 
-def test_temperature_risk_policy_applies_high_accuracy_city_multiplier() -> None:
-    event = _event(city_key="nyc", display_name="New York, New York, United States")
-    bucket = event.buckets[1]
-    fair_value = _fair_value("token-2", "0.98", "0.08", "0.92")
-    envelope = CandidateEnvelope(
-        candidate=TradeCandidate(
-            candidate_id="cand-high-accuracy",
-            city_key=event.city_key,
-            target_date=event.target_date,
-            token_id=bucket.token_id,
-            side="buy_no",
-            fair_value=fair_value.fair_value,
-            market_price=Decimal("0.92"),
-            edge=Decimal("0.06"),
-            ev_net=Decimal("0.08"),
-            forecast_snapshot_id="forecast-1",
-            risk_status=CandidateRiskStatus.PENDING,
-            state=CandidateState.PRICED,
-            decision_reason="same_day_prediction_outside_range_no",
-        ),
-        event=event,
-        bucket=bucket,
-        fair_value=fair_value,
-        bucket_index=1,
-        bucket_width_c=1,
-        expected_entry_price=Decimal("0.92"),
-    )
-
-    result = TemperatureRiskPolicyService().evaluate_candidates(
-        candidates=[envelope],
-        exposure=TemperatureExposureSnapshot(),
-        risk=TemperatureRiskConfig(
-            order_shares=Decimal("10"),
-            city_high_accuracy_multiplier=Decimal("1.10"),
-        ),
-        execution=TemperatureExecutionConfig(),
-        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
-        forecast_snapshot=_snapshot(),
-        kill_switch=TemperatureKillSwitchState(),
-        now=datetime.now(UTC),
-    )
-
-    assert len(result.approved) == 1
-    assert result.approved[0].decision.proposed_size == Decimal("11.000000")
-
-
-def test_temperature_risk_policy_applies_env_configured_high_accuracy_city_multiplier() -> None:
-    event = _event(city_key="seattle", display_name="Seattle, Washington, United States")
-    bucket = event.buckets[1]
-    fair_value = _fair_value("token-2", "0.98", "0.08", "0.92")
-    envelope = CandidateEnvelope(
-        candidate=TradeCandidate(
-            candidate_id="cand-high-accuracy-configured",
-            city_key=event.city_key,
-            target_date=event.target_date,
-            token_id=bucket.token_id,
-            side="buy_no",
-            fair_value=fair_value.fair_value,
-            market_price=Decimal("0.92"),
-            edge=Decimal("0.06"),
-            ev_net=Decimal("0.08"),
-            forecast_snapshot_id="forecast-1",
-            risk_status=CandidateRiskStatus.PENDING,
-            state=CandidateState.PRICED,
-            decision_reason="same_day_prediction_outside_range_no",
-        ),
-        event=event,
-        bucket=bucket,
-        fair_value=fair_value,
-        bucket_index=1,
-        bucket_width_c=1,
-        expected_entry_price=Decimal("0.92"),
-    )
-
-    result = TemperatureRiskPolicyService().evaluate_candidates(
-        candidates=[envelope],
-        exposure=TemperatureExposureSnapshot(),
-        risk=TemperatureRiskConfig(
-            order_shares=Decimal("10"),
-            city_high_accuracy_cities=["seattle"],
-            city_high_accuracy_multiplier=Decimal("1.10"),
-            city_conservative_cities=[],
-        ),
-        execution=TemperatureExecutionConfig(),
-        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
-        forecast_snapshot=_snapshot(),
-        kill_switch=TemperatureKillSwitchState(),
-        now=datetime.now(UTC),
-    )
-
-    assert len(result.approved) == 1
-    assert result.approved[0].decision.proposed_size == Decimal("11.000000")
-
-
 def test_temperature_risk_policy_allows_ordinary_buy_no_when_observed_at_or_above_forecast_high() -> None:
     event = _event()
     bucket = event.buckets[1]
@@ -512,13 +418,13 @@ def test_temperature_risk_policy_approves_breakout_buy_no_when_observed_at_forec
     assert result.rejected == []
 
 
-def test_temperature_risk_policy_applies_conservative_city_multiplier() -> None:
+def test_temperature_risk_policy_uses_fixed_order_shares_for_ordinary_buy_no() -> None:
     event = _event(city_key="jakarta", display_name="Jakarta Pusat, Jakarta, Indonesia")
     bucket = event.buckets[1]
     fair_value = _fair_value("token-2", "0.98", "0.08", "0.92")
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
-            candidate_id="cand-conservative",
+            candidate_id="cand-fixed-ordinary-buy-no",
             city_key=event.city_key,
             target_date=event.target_date,
             token_id=bucket.token_id,
@@ -543,10 +449,7 @@ def test_temperature_risk_policy_applies_conservative_city_multiplier() -> None:
     result = TemperatureRiskPolicyService().evaluate_candidates(
         candidates=[envelope],
         exposure=TemperatureExposureSnapshot(),
-        risk=TemperatureRiskConfig(
-            order_shares=Decimal("10"),
-            city_conservative_multiplier=Decimal("0.90"),
-        ),
+        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
         execution=TemperatureExecutionConfig(),
         forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
         forecast_snapshot=_snapshot(),
@@ -555,21 +458,20 @@ def test_temperature_risk_policy_applies_conservative_city_multiplier() -> None:
     )
 
     assert len(result.approved) == 1
-    assert result.approved[0].decision.proposed_size == Decimal("9.000000")
+    assert result.approved[0].decision.proposed_size == Decimal("10.000000")
 
 
 @pytest.mark.parametrize(
-    ("market_price", "expected_size"),
+    "market_price",
     [
-        (Decimal("0.88"), Decimal("12.500000")),
-        (Decimal("0.92"), Decimal("10.000000")),
-        (Decimal("0.95"), Decimal("7.500000")),
-        (Decimal("0.96"), Decimal("5.000000")),
+        Decimal("0.88"),
+        Decimal("0.92"),
+        Decimal("0.95"),
+        Decimal("0.96"),
     ],
 )
-def test_temperature_risk_policy_applies_ordinary_price_band_multiplier(
+def test_temperature_risk_policy_does_not_scale_ordinary_buy_no_by_price_band(
     market_price: Decimal,
-    expected_size: Decimal,
 ) -> None:
     event = _event(city_key="berlin", display_name="Berlin, Germany")
     bucket = event.buckets[1]
@@ -610,62 +512,19 @@ def test_temperature_risk_policy_applies_ordinary_price_band_multiplier(
     )
 
     assert len(result.approved) == 1
-    assert result.approved[0].decision.proposed_size == expected_size
+    assert result.approved[0].decision.proposed_size == Decimal("10.000000")
 
 
-def test_temperature_risk_policy_rejects_ordinary_price_above_096_band() -> None:
-    event = _event(city_key="berlin", display_name="Berlin, Germany")
-    bucket = event.buckets[1]
-    fair_value = _fair_value("token-2", "0.99", "0.08", "0.97")
-    envelope = CandidateEnvelope(
-        candidate=TradeCandidate(
-            candidate_id="cand-price-band-097",
-            city_key=event.city_key,
-            target_date=event.target_date,
-            token_id=bucket.token_id,
-            side="buy_no",
-            fair_value=fair_value.fair_value,
-            market_price=Decimal("0.97"),
-            edge=Decimal("0.02"),
-            ev_net=Decimal("0.08"),
-            forecast_snapshot_id="forecast-1",
-            risk_status=CandidateRiskStatus.PENDING,
-            state=CandidateState.PRICED,
-            decision_reason="same_day_prediction_outside_range_no",
-        ),
-        event=event,
-        bucket=bucket,
-        fair_value=fair_value,
-        bucket_index=1,
-        bucket_width_c=1,
-        expected_entry_price=Decimal("0.97"),
-    )
-
-    result = TemperatureRiskPolicyService().evaluate_candidates(
-        candidates=[envelope],
-        exposure=TemperatureExposureSnapshot(),
-        risk=TemperatureRiskConfig(order_shares=Decimal("10")),
-        execution=TemperatureExecutionConfig(),
-        forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
-        forecast_snapshot=_snapshot(),
-        kill_switch=TemperatureKillSwitchState(),
-        now=datetime.now(UTC),
-    )
-
-    assert result.approved == []
-    assert result.rejected[0].reason == "below_min_order_size"
-
-
-def test_temperature_risk_policy_does_not_apply_city_multiplier_to_breakout_buy_no() -> None:
+def test_temperature_risk_policy_uses_breakout_order_shares_for_breakout_buy_no() -> None:
     event = _event(
         city_key="nyc",
         display_name="New York, New York, United States",
     ).model_copy(update={"target_date": date(2026, 4, 2)})
-    bucket = event.buckets[0].model_copy(update={"token_id": "no-token-breakout-city-multiplier"})
+    bucket = event.buckets[0].model_copy(update={"token_id": "no-token-breakout-fixed-size"})
     fair_value = _fair_value(bucket.token_id, "1", "0.06", "0.22")
     envelope = CandidateEnvelope(
         candidate=TradeCandidate(
-            candidate_id="cand-breakout-city-multiplier",
+            candidate_id="cand-breakout-fixed-size",
             city_key=event.city_key,
             target_date=event.target_date,
             token_id=bucket.token_id,
@@ -693,14 +552,13 @@ def test_temperature_risk_policy_does_not_apply_city_multiplier_to_breakout_buy_
         risk=TemperatureRiskConfig(
             order_shares=Decimal("10"),
             breakout_order_shares=Decimal("15"),
-            city_high_accuracy_multiplier=Decimal("1.10"),
         ),
         execution=TemperatureExecutionConfig(buy_no=True, buy_no_min_entry_price=Decimal("0.60")),
         forecast=TemperatureForecastConfig(providers=["open_meteo", "noaa_gfs", "icon"]),
         forecast_snapshot=_snapshot_with_provider_alignment("station_name_aligned").model_copy(
             update={
                 "official_observation": OfficialObservationSnapshot(
-                    observation_id="obs-breakout-city-multiplier",
+                    observation_id="obs-breakout-fixed-size",
                     source_name="wunderground.com",
                     status="success",
                     target_date=event.target_date,

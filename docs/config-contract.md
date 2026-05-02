@@ -125,22 +125,11 @@ The previous next-day re-anchor controls have been removed from the runtime and 
 - `POLYMARKET_TEMPERATURE_ORDER_SHARES`
 - `POLYMARKET_TEMPERATURE_BREAKOUT_ORDER_SHARES`
 - `POLYMARKET_TEMPERATURE_PULLBACK_ORDER_SHARES`
-- `POLYMARKET_TEMPERATURE_CITY_HIGH_ACCURACY_CITIES`
-- `POLYMARKET_TEMPERATURE_CITY_HIGH_ACCURACY_MULTIPLIER`
-- `POLYMARKET_TEMPERATURE_CITY_CONSERVATIVE_CITIES`
-- `POLYMARKET_TEMPERATURE_CITY_CONSERVATIVE_MULTIPLIER`
-- `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_090_MULTIPLIER`
-- `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_093_MULTIPLIER`
-- `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_095_MULTIPLIER`
-- `POLYMARKET_TEMPERATURE_ORDINARY_PRICE_BAND_LE_096_MULTIPLIER`
 
-These are the controls that currently determine entry size.
-The city multipliers and ordinary price-band multipliers only affect ordinary `buy_no`
-entry sizing. They do not affect breakout sizing. The runtime applies the high-accuracy
-multiplier to the configured city pool, the conservative multiplier to the configured
-conservative city pool, and then applies the ordinary price-band multiplier based on the
-proposed ordinary entry price. If the city lists are omitted, the runtime falls back to
-the current built-in defaults.
+These are the only controls that currently determine entry size. Ordinary
+`buy_no`, breakout `buy_no`, and pullback `buy_no` each use their configured
+fixed share count directly. City-based and ordinary price-band position
+multipliers are no longer part of the active runtime contract.
 
 ## Compatibility Risk Fields
 
