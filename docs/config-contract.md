@@ -113,10 +113,12 @@ forecast-peak window. The taker and maker max-entry settings are paper
 qualification caps only; they do not create execution intents. The default
 paper caps are 0.80 for taker entries and 0.70 for maker entries. Qualified taker
 and maker paper entries are also written to
-`execution/pre_breakout_paper_journal.jsonl` as `opened` lifecycle records. Once
-a finalized official observation is available for the event, the journal appends
-matching `settled` records with the final observed bucket, payout, and per-share
-and total simulated PnL. Paper entries are deduplicated by event, NO token, and
+`execution/pre_breakout_paper_journal.jsonl` as `opened` lifecycle records. A
+paper NO entry is settled as won immediately when the latest official observed
+high breaks above the target bucket upper bound. Entries that have not broken
+out remain open until a finalized official observation can settle the final
+outcome. Settled records include the observed bucket, payout, and per-share and
+total simulated PnL. Paper entries are deduplicated by event, NO token, and
 taker/maker channel.
 
 The previous next-day re-anchor controls have been removed from the runtime and no longer belong in the active contract.

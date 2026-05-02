@@ -184,7 +184,7 @@ def _settle_pre_breakout_paper_records(
     if journal_store is None:
         return
     observation = forecast_snapshot.official_observation
-    if observation is None or not observation.observation_finalized:
+    if observation is None:
         return
     latest_records = journal_store.load_latest_pre_breakout_paper_records()
     for opened in latest_records.values():
@@ -203,7 +203,14 @@ def _settle_pre_breakout_paper_records(
         ):
             continue
         bucket_wins = opened.target_bucket_lower <= final_bucket <= opened.target_bucket_upper
-        payout_per_share = Decimal("0") if bucket_wins else Decimal("1")
+        if final_bucket > opened.target_bucket_upper:
+            payout_per_share = Decimal("1")
+            reason = "official_observation_breakout_reached"
+        elif observation.observation_finalized:
+            payout_per_share = Decimal("0") if bucket_wins else Decimal("1")
+            reason = "official_observation_finalized"
+        else:
+            continue
         pnl_per_share = payout_per_share - opened.entry_price - opened.fee_cost
         pnl_total = pnl_per_share * opened.simulated_size
         journal_store.append_pre_breakout_paper_record(
@@ -223,7 +230,7 @@ def _settle_pre_breakout_paper_records(
                     "pnl_per_share": pnl_per_share,
                     "pnl_total": pnl_total,
                     "outcome": "won" if payout_per_share > 0 else "lost",
-                    "reason": "official_observation_finalized",
+                    "reason": reason,
                     "payload": {
                         **opened.payload,
                         "opened_journal_id": opened.journal_id,

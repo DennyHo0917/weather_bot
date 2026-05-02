@@ -460,7 +460,7 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
                     target_date=target_date,
                     fetched_at=settle_at,
                     observed_high_bucket=22,
-                    finalized=True,
+                    finalized=False,
                 ),
                 official_forecast=_pre_breakout_forecast(
                     forecast_id="official-pre-breakout-settled",
@@ -482,6 +482,10 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
     settled_records = [record for record in records if record.state is PreBreakoutPaperState.SETTLED]
     assert {record.channel for record in settled_records} == {"maker", "taker"}
     assert {record.outcome for record in settled_records} == {"won"}
+    assert {record.reason for record in settled_records} == {
+        "official_observation_breakout_reached"
+    }
+    assert {record.observation_finalized for record in settled_records} == {False}
     assert {record.final_observed_high_bucket for record in settled_records} == {22}
     assert {record.pnl_per_share for record in settled_records} == {
         Decimal("0.50"),
