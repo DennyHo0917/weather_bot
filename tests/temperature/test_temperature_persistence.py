@@ -7,6 +7,7 @@ from pm_path_arb.temperature.models import (
     DecisionLogRecord,
     FillJournalRecord,
     OrderJournalRecord,
+    PreBreakoutPaperJournalRecord,
     PortfolioPerformanceSnapshot,
     PortfolioPositionPerformanceRecord,
     PortfolioReconciliationSnapshot,
@@ -20,7 +21,12 @@ from pm_path_arb.temperature.persistence import (
     FileExecutionJournalStore,
     FileTemperatureRunStateStore,
 )
-from pm_path_arb.temperature.types import ResolutionState, TemperatureEntrySource, TemperatureOrderState
+from pm_path_arb.temperature.types import (
+    PreBreakoutPaperState,
+    ResolutionState,
+    TemperatureEntrySource,
+    TemperatureOrderState,
+)
 
 
 def test_file_decision_log_store_round_trips_records(tmp_path) -> None:
@@ -148,18 +154,47 @@ def test_file_execution_journal_store_round_trips_records(tmp_path) -> None:
         payload={"source_name": "wunderground.com"},
         created_at=now,
     )
+    pre_breakout_paper = PreBreakoutPaperJournalRecord(
+        journal_id="pre-breakout-paper:event-1:no-token-1:taker:opened",
+        paper_id="pre-breakout-paper:event-1:no-token-1:taker",
+        state=PreBreakoutPaperState.OPENED,
+        channel="taker",
+        market_event_id="event-1",
+        event_id="evt-1",
+        event_slug="event-1",
+        city_key="london",
+        target_date=now.date(),
+        forecast_snapshot_id="forecast-1",
+        observed_high_bucket=21,
+        breakout_threshold_bucket=22,
+        breakout_probability=Decimal("0.75"),
+        target_bucket_label="21C",
+        target_bucket_lower=21,
+        target_bucket_upper=21,
+        no_token_id="no-token-1",
+        entry_price=Decimal("0.50"),
+        fee_cost=Decimal("0.01"),
+        ev_net_entry=Decimal("0.2325"),
+        opened_at=now,
+        created_at=now,
+    )
 
     store.append_order_record(order_record)
     store.append_fill_record(fill_record)
     store.append_reconciliation_snapshot(reconciliation)
     store.append_performance_snapshot(performance)
     store.append_resolution_record(resolution)
+    store.append_pre_breakout_paper_record(pre_breakout_paper)
 
     assert store.load_order_records() == [order_record]
     assert store.load_fill_records() == [fill_record]
     assert store.load_reconciliation_snapshots() == [reconciliation]
     assert store.load_performance_snapshots() == [performance]
     assert store.load_resolution_records() == [resolution]
+    assert store.load_pre_breakout_paper_records() == [pre_breakout_paper]
+    assert store.load_latest_pre_breakout_paper_records() == {
+        pre_breakout_paper.paper_id: pre_breakout_paper
+    }
 
 
 def test_file_execution_journal_store_generates_distinct_journal_ids_per_transition(tmp_path) -> None:

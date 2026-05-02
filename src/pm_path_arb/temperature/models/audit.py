@@ -11,6 +11,7 @@ from pm_path_arb.common.types import Side
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.types import (
     PositionState,
+    PreBreakoutPaperState,
     ResolutionState,
     TemperatureEntrySource,
     TemperatureOrderState,
@@ -52,6 +53,47 @@ class FillJournalRecord(TemperatureBaseModel):
     size: Decimal
     remaining_order_size: Decimal | None = None
     resulting_position_size: Decimal | None = None
+    created_at: datetime
+
+
+class PreBreakoutPaperJournalRecord(TemperatureBaseModel):
+    journal_id: str
+    paper_id: str
+    state: PreBreakoutPaperState
+    channel: str
+    record_id: str | None = None
+    market_event_id: str
+    event_id: str | None = None
+    event_slug: str | None = None
+    city_key: str
+    target_date: date
+    forecast_snapshot_id: str | None = None
+    reference_unit: str = "C"
+    observed_high_bucket: int
+    breakout_threshold_bucket: int | None = None
+    breakout_probability: Decimal | None = None
+    current_bucket_label: str | None = None
+    target_bucket_label: str
+    target_bucket_lower: int | None = None
+    target_bucket_upper: int | None = None
+    yes_token_id: str | None = None
+    no_token_id: str
+    entry_price: Decimal
+    fee_cost: Decimal = Decimal("0")
+    ev_net_entry: Decimal | None = None
+    simulated_size: Decimal = Decimal("1")
+    opened_at: datetime
+    settled_at: datetime | None = None
+    observation_id: str | None = None
+    observation_finalized: bool | None = None
+    final_observed_high_bucket: int | None = None
+    final_observed_high_c: Decimal | None = None
+    payout_per_share: Decimal | None = None
+    pnl_per_share: Decimal | None = None
+    pnl_total: Decimal | None = None
+    outcome: str | None = None
+    reason: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
 
 

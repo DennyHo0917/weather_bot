@@ -54,6 +54,9 @@ Price each temperature bucket from the internal forecast distribution and trade 
   - do not wait for the ordinary `buy_no` forecast-peak window.
   - record separate taker and maker qualification fields so the two alpha ideas
     can be evaluated independently.
+  - qualified taker and maker entries are tracked in an append-only paper
+    journal from `opened` through finalized-observation `settled` records with
+    simulated PnL.
 - Pullback `buy_no`
   - triggered from the first official pullback that invalidates higher buckets.
 - `buy_yes`

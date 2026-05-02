@@ -20,6 +20,7 @@ from pm_path_arb.temperature.models import (
     FillJournalRecord,
     ForecastSnapshot,
     OrderJournalRecord,
+    PreBreakoutPaperJournalRecord,
     PortfolioReconciliationSnapshot,
     PricingSnapshot,
     TemperatureDistribution,
@@ -68,6 +69,7 @@ class TemperatureReplayDatasetBundle(TemperatureBaseModel):
     decision_logs: list[DecisionLogRecord]
     order_records: list[OrderJournalRecord]
     fill_records: list[FillJournalRecord]
+    pre_breakout_paper_records: list[PreBreakoutPaperJournalRecord] = Field(default_factory=list)
     reconciliation_records: list[PortfolioReconciliationSnapshot]
     candidates: list[dict[str, Any]]
     risk_records: list[dict[str, Any]]
@@ -220,6 +222,11 @@ class FileTemperatureReplayDataset:
 
         order_records = execution_journal_store.load_order_records() if execution_journal_store is not None else []
         fill_records = execution_journal_store.load_fill_records() if execution_journal_store is not None else []
+        pre_breakout_paper_records = (
+            execution_journal_store.load_pre_breakout_paper_records()
+            if execution_journal_store is not None
+            else []
+        )
         reconciliation_records = (
             execution_journal_store.load_reconciliation_snapshots() if execution_journal_store is not None else []
         )
@@ -241,6 +248,10 @@ class FileTemperatureReplayDataset:
         self._write_jsonl(
             dataset_dir / "fills.jsonl",
             (record.model_dump(mode="json") for record in fill_records),
+        )
+        self._write_jsonl(
+            dataset_dir / "pre_breakout_paper_journal.jsonl",
+            (record.model_dump(mode="json") for record in pre_breakout_paper_records),
         )
         self._write_jsonl(
             dataset_dir / "positions.jsonl",
@@ -303,6 +314,11 @@ class FileTemperatureReplayDataset:
             decision_logs=self._read_jsonl(dataset_dir / "decision_log.jsonl", DecisionLogRecord, optional=True),
             order_records=self._read_jsonl(dataset_dir / "orders.jsonl", OrderJournalRecord),
             fill_records=self._read_jsonl(dataset_dir / "fills.jsonl", FillJournalRecord),
+            pre_breakout_paper_records=self._read_jsonl(
+                dataset_dir / "pre_breakout_paper_journal.jsonl",
+                PreBreakoutPaperJournalRecord,
+                optional=True,
+            ),
             reconciliation_records=self._read_jsonl(
                 dataset_dir / "reconciliation.jsonl",
                 PortfolioReconciliationSnapshot,

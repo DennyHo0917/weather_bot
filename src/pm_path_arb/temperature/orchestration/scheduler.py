@@ -17,6 +17,7 @@ from pm_path_arb.temperature.config import (
     TemperaturePricingConfig,
     TemperatureRiskConfig,
 )
+from pm_path_arb.temperature.market_semantics import observed_high_bucket_for_unit
 from pm_path_arb.temperature.execution import (
     PaperExecutionBatchResult,
     PaperExecutionLedger,
@@ -25,11 +26,13 @@ from pm_path_arb.temperature.execution import (
 from pm_path_arb.temperature.models.decisions import ExecutionIntent
 from pm_path_arb.temperature.models import (
     ForecastSnapshot,
+    PreBreakoutPaperJournalRecord,
     PricingSnapshot,
     TemperatureSameDayNoAnchorState,
     TemperatureCityProfile,
     TemperatureDistribution,
     TemperatureMarketEvent,
+    TemperaturePreBreakoutPaperRecord,
     TemperatureRun,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
@@ -47,7 +50,11 @@ from pm_path_arb.temperature.risk import (
     TemperatureExposureSnapshot,
     TemperatureKillSwitchState,
 )
-from pm_path_arb.temperature.types import ExecutionIntentAction, TemperatureEntrySource
+from pm_path_arb.temperature.types import (
+    ExecutionIntentAction,
+    PreBreakoutPaperState,
+    TemperatureEntrySource,
+)
 
 _BREAKOUT_CONVERSION_CANCEL_REASON = "ordinary_position_converted_to_breakout"
 
@@ -68,6 +75,166 @@ def _merge_count_maps(*count_maps: dict[str, int] | None) -> dict[str, int]:
                 continue
             merged[key] = merged.get(key, 0) + value
     return merged
+
+
+def _pre_breakout_paper_id(record: TemperaturePreBreakoutPaperRecord, *, channel: str) -> str:
+    return ":".join(
+        [
+            "pre-breakout-paper",
+            record.market_event_id,
+            record.no_token_id,
+            channel,
+        ]
+    )
+
+
+def _pre_breakout_channel_entries(
+    record: TemperaturePreBreakoutPaperRecord,
+) -> list[tuple[str, Decimal, Decimal, Decimal | None, str]]:
+    entries: list[tuple[str, Decimal, Decimal, Decimal | None, str]] = []
+    if record.taker_qualified and record.taker_entry_price is not None:
+        entries.append(
+            (
+                "taker",
+                record.taker_entry_price,
+                record.taker_fee_cost or Decimal("0"),
+                record.taker_ev_net_entry,
+                record.taker_reason,
+            )
+        )
+    if record.maker_qualified and record.maker_entry_price is not None:
+        entries.append(
+            (
+                "maker",
+                record.maker_entry_price,
+                record.maker_fee_cost or Decimal("0"),
+                record.maker_ev_net_entry,
+                record.maker_reason,
+            )
+        )
+    return entries
+
+
+def _append_pre_breakout_paper_openings(
+    *,
+    records: list[TemperaturePreBreakoutPaperRecord],
+    event: TemperatureMarketEvent,
+    journal_store: FileExecutionJournalStore | None,
+) -> None:
+    if journal_store is None or not records:
+        return
+    existing_paper_ids = {
+        record.paper_id for record in journal_store.load_pre_breakout_paper_records()
+    }
+    for record in records:
+        for channel, entry_price, fee_cost, ev_net_entry, reason in _pre_breakout_channel_entries(record):
+            paper_id = _pre_breakout_paper_id(record, channel=channel)
+            if paper_id in existing_paper_ids:
+                continue
+            journal_store.append_pre_breakout_paper_record(
+                PreBreakoutPaperJournalRecord(
+                    journal_id=f"{paper_id}:opened:{record.created_at.isoformat()}",
+                    paper_id=paper_id,
+                    state=PreBreakoutPaperState.OPENED,
+                    channel=channel,
+                    record_id=record.record_id,
+                    market_event_id=record.market_event_id,
+                    event_id=event.event_id,
+                    event_slug=event.event_slug,
+                    city_key=record.city_key,
+                    target_date=record.target_date,
+                    forecast_snapshot_id=record.forecast_snapshot_id,
+                    reference_unit=record.reference_unit,
+                    observed_high_bucket=record.observed_high_bucket,
+                    breakout_threshold_bucket=record.breakout_threshold_bucket,
+                    breakout_probability=record.breakout_probability,
+                    current_bucket_label=record.current_bucket_label,
+                    target_bucket_label=record.target_bucket_label,
+                    target_bucket_lower=record.target_bucket_lower,
+                    target_bucket_upper=record.target_bucket_upper,
+                    yes_token_id=record.yes_token_id,
+                    no_token_id=record.no_token_id,
+                    entry_price=entry_price,
+                    fee_cost=fee_cost,
+                    ev_net_entry=ev_net_entry,
+                    opened_at=record.created_at,
+                    reason=reason,
+                    payload={
+                        "yes_best_bid": record.yes_best_bid,
+                        "yes_best_ask": record.yes_best_ask,
+                        "no_best_bid": record.no_best_bid,
+                        "no_best_ask": record.no_best_ask,
+                        "trend_direction": record.trend_direction,
+                        "warming_evidence_count": record.warming_evidence_count,
+                        "cooling_evidence_count": record.cooling_evidence_count,
+                        "trend_evidence_names": record.trend_evidence_names,
+                    },
+                    created_at=record.created_at,
+                )
+            )
+            existing_paper_ids.add(paper_id)
+
+
+def _settle_pre_breakout_paper_records(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    now: datetime,
+    journal_store: FileExecutionJournalStore | None,
+) -> None:
+    if journal_store is None:
+        return
+    observation = forecast_snapshot.official_observation
+    if observation is None or not observation.observation_finalized:
+        return
+    latest_records = journal_store.load_latest_pre_breakout_paper_records()
+    for opened in latest_records.values():
+        if opened.state is not PreBreakoutPaperState.OPENED:
+            continue
+        if opened.market_event_id != event.market_event_id:
+            continue
+        final_bucket = observed_high_bucket_for_unit(
+            observation,
+            unit=opened.reference_unit,
+        )
+        if (
+            final_bucket is None
+            or opened.target_bucket_lower is None
+            or opened.target_bucket_upper is None
+        ):
+            continue
+        bucket_wins = opened.target_bucket_lower <= final_bucket <= opened.target_bucket_upper
+        payout_per_share = Decimal("0") if bucket_wins else Decimal("1")
+        pnl_per_share = payout_per_share - opened.entry_price - opened.fee_cost
+        pnl_total = pnl_per_share * opened.simulated_size
+        journal_store.append_pre_breakout_paper_record(
+            opened.model_copy(
+                update={
+                    "journal_id": (
+                        f"{opened.paper_id}:settled:"
+                        f"{observation.observation_id}:{now.isoformat()}"
+                    ),
+                    "state": PreBreakoutPaperState.SETTLED,
+                    "settled_at": now,
+                    "observation_id": observation.observation_id,
+                    "observation_finalized": observation.observation_finalized,
+                    "final_observed_high_bucket": final_bucket,
+                    "final_observed_high_c": observation.observed_high_c,
+                    "payout_per_share": payout_per_share,
+                    "pnl_per_share": pnl_per_share,
+                    "pnl_total": pnl_total,
+                    "outcome": "won" if payout_per_share > 0 else "lost",
+                    "reason": "official_observation_finalized",
+                    "payload": {
+                        **opened.payload,
+                        "opened_journal_id": opened.journal_id,
+                        "source_name": observation.source_name,
+                        "source_url": observation.source_url,
+                    },
+                    "created_at": now,
+                }
+            )
+        )
 
 
 def _is_position_maintenance_intent(intent: ExecutionIntent) -> bool:
@@ -326,6 +493,17 @@ class TemperaturePaperScheduler:
                 remaining_t1_cycles=cycle_input.remaining_t1_cycles,
                 breakout_only=cycle_input.breakout_only,
                 breakout_signal_types=cycle_input.breakout_signal_types,
+            )
+            _append_pre_breakout_paper_openings(
+                records=cycle_result.pre_breakout_paper_records,
+                event=cycle_input.event,
+                journal_store=self._execution_journal_store,
+            )
+            _settle_pre_breakout_paper_records(
+                event=cycle_input.event,
+                forecast_snapshot=cycle_input.forecast_snapshot,
+                now=now,
+                journal_store=self._execution_journal_store,
             )
             maintenance_result = (
                 TemperatureMaintenanceCycleResult()

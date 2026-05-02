@@ -12,6 +12,7 @@ from pm_path_arb.temperature.models import (
     DecisionLogRecord,
     FillJournalRecord,
     OrderJournalRecord,
+    PreBreakoutPaperJournalRecord,
     PortfolioPerformanceSnapshot,
     PortfolioReconciliationSnapshot,
     PositionThesis,
@@ -90,6 +91,10 @@ class FileExecutionJournalStore:
             root / "resolution_journal.jsonl",
             ResolutionJournalRecord,
         )
+        self._pre_breakout_paper_store = JsonlModelStore(
+            root / "pre_breakout_paper_journal.jsonl",
+            PreBreakoutPaperJournalRecord,
+        )
 
     @property
     def order_journal_path(self) -> Path:
@@ -111,6 +116,10 @@ class FileExecutionJournalStore:
     def resolution_journal_path(self) -> Path:
         return self._resolution_store.path
 
+    @property
+    def pre_breakout_paper_journal_path(self) -> Path:
+        return self._pre_breakout_paper_store.path
+
     def append_order_record(self, record: OrderJournalRecord) -> None:
         self._order_store.append(record)
 
@@ -125,6 +134,9 @@ class FileExecutionJournalStore:
 
     def append_resolution_record(self, record: ResolutionJournalRecord) -> None:
         self._resolution_store.append(record)
+
+    def append_pre_breakout_paper_record(self, record: PreBreakoutPaperJournalRecord) -> None:
+        self._pre_breakout_paper_store.append(record)
 
     def load_order_records(self) -> list[OrderJournalRecord]:
         return self._order_store.load_all()
@@ -149,6 +161,18 @@ class FileExecutionJournalStore:
 
     def load_resolution_records(self) -> list[ResolutionJournalRecord]:
         return self._resolution_store.load_all()
+
+    def load_pre_breakout_paper_records(self) -> list[PreBreakoutPaperJournalRecord]:
+        return self._pre_breakout_paper_store.load_all()
+
+    def load_latest_pre_breakout_paper_records(self) -> dict[str, PreBreakoutPaperJournalRecord]:
+        latest: dict[str, PreBreakoutPaperJournalRecord] = {}
+        for record in sorted(
+            self._pre_breakout_paper_store.load_all(),
+            key=lambda item: (item.created_at, item.journal_id),
+        ):
+            latest[record.paper_id] = record
+        return latest
 
     def append_order_transition(
         self,

@@ -110,7 +110,13 @@ probability of reaching the next integer threshold above that bucket, for
 example 28C-or-higher from a 27C bucket or 62F-or-higher from a 60-61F bucket.
 Open-ended wide buckets are skipped. It does not wait for the ordinary `buy_no`
 forecast-peak window. The taker and maker max-entry settings are paper
-qualification caps only; they do not create execution intents.
+qualification caps only; they do not create execution intents. Qualified taker
+and maker paper entries are also written to
+`execution/pre_breakout_paper_journal.jsonl` as `opened` lifecycle records. Once
+a finalized official observation is available for the event, the journal appends
+matching `settled` records with the final observed bucket, payout, and per-share
+and total simulated PnL. Paper entries are deduplicated by event, NO token, and
+taker/maker channel.
 
 The previous next-day re-anchor controls have been removed from the runtime and no longer belong in the active contract.
 

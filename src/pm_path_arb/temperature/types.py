@@ -105,6 +105,11 @@ class TemperatureEntrySource(str, Enum):
     PULLBACK = "pullback"
 
 
+class PreBreakoutPaperState(str, Enum):
+    OPENED = "opened"
+    SETTLED = "settled"
+
+
 class PositionState(str, Enum):
     NONE = "none"
     OPENING = "opening"

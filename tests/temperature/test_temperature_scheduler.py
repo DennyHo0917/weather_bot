@@ -49,6 +49,7 @@ from pm_path_arb.temperature.types import (
     ExecutionIntentAction,
     ForecastLifecycleState,
     PositionState,
+    PreBreakoutPaperState,
     ProviderKind,
     ProviderStatus,
     ResolutionState,
@@ -260,6 +261,62 @@ def _forecast_snapshot(
     )
 
 
+def _pre_breakout_observation(
+    *,
+    observation_id: str,
+    target_date: date,
+    fetched_at: datetime,
+    observed_high_bucket: int,
+    finalized: bool,
+) -> OfficialObservationSnapshot:
+    return OfficialObservationSnapshot(
+        observation_id=observation_id,
+        source_name="wunderground.com",
+        status="success",
+        target_date=target_date,
+        fetched_at=fetched_at,
+        observed_high_c=Decimal(observed_high_bucket),
+        observed_high_ref=Decimal(observed_high_bucket),
+        observed_high_bucket_c=observed_high_bucket,
+        latest_observed_temp_c=Decimal(observed_high_bucket),
+        latest_observed_temp_ref=Decimal(observed_high_bucket),
+        latest_observed_bucket_c=observed_high_bucket,
+        latest_observed_at=fetched_at,
+        observation_finalized=finalized,
+        metadata={
+            "temperature_trend_signal": {
+                "basis": "audit_only",
+                "direction": "warming",
+                "warming_evidence_count": 2,
+                "cooling_evidence_count": 0,
+                "evidence": [
+                    {"name": "latest_observation_change", "direction": "warming"},
+                    {"name": "latest_observation_at_observed_high", "direction": "warming"},
+                ],
+            }
+        },
+    )
+
+
+def _pre_breakout_forecast(
+    *,
+    forecast_id: str,
+    target_date: date,
+    fetched_at: datetime,
+    peak_local_time: str = "15:00",
+) -> OfficialForecastSnapshot:
+    return OfficialForecastSnapshot(
+        forecast_id=forecast_id,
+        source_name="wunderground.com",
+        target_date=target_date,
+        fetched_at=fetched_at,
+        predicted_high_c=Decimal("22"),
+        predicted_high_ref=Decimal("22"),
+        reference_unit="C",
+        metadata={"predicted_peak_local_time": peak_local_time},
+    )
+
+
 def _distribution(distribution_id: str, city_key: str, temp_c: int) -> TemperatureDistribution:
     return TemperatureDistribution(
         distribution_id=distribution_id,
@@ -290,6 +347,146 @@ def _hourly_point(
         cloud_base_ft=cloud_base_ft,
         raw_report=raw_report,
     )
+
+
+def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -> None:
+    runtime = TemperaturePaperRuntime()
+    journal_store = FileExecutionJournalStore(tmp_path / "journals")
+    scheduler = TemperaturePaperScheduler(
+        runtime=runtime,
+        execution_journal_store=journal_store,
+    )
+    target_date = date(2026, 4, 1)
+    open_at = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
+    settle_at = datetime(2026, 4, 1, 16, 0, tzinfo=UTC)
+    run, _ = runtime.start(
+        active_city_keys=["london"],
+        now=open_at,
+        run_id="run-pre-breakout-paper",
+    )
+    event = _exact_no_event(
+        "event-pre-breakout-paper",
+        city_key="london",
+        timezone="Europe/London",
+        target_date=target_date,
+        buckets=[21, 22],
+    )
+    event = event.model_copy(
+        update={
+            "buckets": [
+                bucket.model_copy(
+                    update={
+                        "no_best_bid": Decimal("0.49"),
+                        "no_best_ask": Decimal("0.50"),
+                    }
+                )
+                if bucket.bucket_label == "21C"
+                else bucket
+                for bucket in event.buckets
+            ]
+        }
+    )
+    open_input = TemperaturePaperCycleInput(
+        event=event,
+        distribution=TemperatureDistribution(
+            distribution_id="dist-pre-breakout-open",
+            city_key="london",
+            target_date=target_date,
+            probabilities_by_temp_c={21: Decimal("0.20"), 22: Decimal("0.80")},
+            support_min_c=21,
+            support_max_c=22,
+            generated_at=open_at,
+        ),
+        forecast_snapshot=_forecast_snapshot(
+            "forecast-pre-breakout-open",
+            "london",
+            "22",
+            official_observation=_pre_breakout_observation(
+                observation_id="obs-pre-breakout-open",
+                target_date=target_date,
+                fetched_at=open_at,
+                observed_high_bucket=21,
+                finalized=False,
+            ),
+            official_forecast=_pre_breakout_forecast(
+                forecast_id="official-pre-breakout-open",
+                target_date=target_date,
+                fetched_at=open_at,
+            ),
+        ),
+    )
+
+    def run_pre_breakout_batch(cycle_input: TemperaturePaperCycleInput, *, at: datetime) -> None:
+        scheduler.run_batch(
+            run=run,
+            cycle_inputs=[cycle_input],
+            exposure=TemperatureExposureSnapshot(),
+            kill_switch=TemperatureKillSwitchState(),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(
+                buy_no=True,
+                pre_breakout_taker_buy_no_max_entry_price=Decimal("0.90"),
+                pre_breakout_maker_buy_no_max_entry_price=Decimal("0.80"),
+            ),
+            risk=TemperatureRiskConfig(
+                order_shares=Decimal("10"),
+                max_order_notional_usd=Decimal("100"),
+                max_bucket_notional_usd=Decimal("500"),
+                max_event_notional_usd=Decimal("500"),
+                max_city_day_notional_usd=Decimal("500"),
+                max_global_notional_usd=Decimal("500"),
+            ),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            now=at,
+        )
+
+    run_pre_breakout_batch(open_input, at=open_at)
+    run_pre_breakout_batch(open_input, at=open_at)
+
+    opened_records = journal_store.load_pre_breakout_paper_records()
+    assert [record.state for record in opened_records] == [
+        PreBreakoutPaperState.OPENED,
+        PreBreakoutPaperState.OPENED,
+    ]
+
+    settled_input = open_input.model_copy(
+        update={
+            "forecast_snapshot": _forecast_snapshot(
+                "forecast-pre-breakout-settled",
+                "london",
+                "22",
+                official_observation=_pre_breakout_observation(
+                    observation_id="obs-pre-breakout-settled",
+                    target_date=target_date,
+                    fetched_at=settle_at,
+                    observed_high_bucket=22,
+                    finalized=True,
+                ),
+                official_forecast=_pre_breakout_forecast(
+                    forecast_id="official-pre-breakout-settled",
+                    target_date=target_date,
+                    fetched_at=settle_at,
+                ),
+            )
+        }
+    )
+    run_pre_breakout_batch(settled_input, at=settle_at)
+
+    records = journal_store.load_pre_breakout_paper_records()
+    assert [record.state for record in records] == [
+        PreBreakoutPaperState.OPENED,
+        PreBreakoutPaperState.OPENED,
+        PreBreakoutPaperState.SETTLED,
+        PreBreakoutPaperState.SETTLED,
+    ]
+    settled_records = [record for record in records if record.state is PreBreakoutPaperState.SETTLED]
+    assert {record.channel for record in settled_records} == {"maker", "taker"}
+    assert {record.outcome for record in settled_records} == {"won"}
+    assert {record.final_observed_high_bucket for record in settled_records} == {22}
+    assert {record.pnl_per_share for record in settled_records} == {
+        Decimal("0.50"),
+        Decimal("0.51"),
+    }
 
 
 def test_temperature_paper_scheduler_runs_deterministic_batch_and_updates_ledger(tmp_path) -> None:
