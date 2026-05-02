@@ -110,6 +110,45 @@ class TemperaturePreBreakoutPaperRecord(TemperatureBaseModel):
     latest_pressure_hpa: Decimal | None = None
 
 
+class TemperatureHighAnchorCorrectionPaperRecord(TemperatureBaseModel):
+    record_id: str
+    market_event_id: str
+    city_key: str
+    target_date: date
+    forecast_snapshot_id: str
+    created_at: datetime
+    reference_unit: str = "C"
+    raw_wu_bucket: int | None = None
+    observed_high_bucket: int | None = None
+    latest_observed_bucket: int | None = None
+    runtime_effective_anchor_bucket: int | None = None
+    corrected_anchor_bucket: int | None = None
+    runtime_protected_anchor_buckets: list[int] = Field(default_factory=list)
+    simulated_protected_anchor_buckets: list[int] = Field(default_factory=list)
+    simulated_extra_protected_bucket_labels: list[str] = Field(default_factory=list)
+    upper_protection_extra_buckets: int = 0
+    provider_highs: list[dict[str, object]] = Field(default_factory=list)
+    provider_count: int = 0
+    provider_family_count: int = 0
+    provider_median_bucket: int | None = None
+    provider_max_bucket: int | None = None
+    provider_families_above_wu_plus_one: list[str] = Field(default_factory=list)
+    provider_families_above_wu_plus_two: list[str] = Field(default_factory=list)
+    minutes_to_official_peak: int | None = None
+    trend_direction: str | None = None
+    warming_evidence_count: int = 0
+    cooling_evidence_count: int = 0
+    weather_supports_heating: bool = False
+    weather_suppresses_heating: bool = False
+    latest_raw_report: str | None = None
+    latest_cloud_cover_text: str | None = None
+    latest_wind_speed_kt: Decimal | None = None
+    latest_pressure_hpa: Decimal | None = None
+    confidence: Decimal = Decimal("0")
+    would_extend_runtime_protection: bool = False
+    reason_codes: list[str] = Field(default_factory=list)
+
+
 class PricingSnapshot(TemperatureBaseModel):
     snapshot_id: str
     market_event_id: str
@@ -139,6 +178,8 @@ class CycleSummaryRecord(TemperatureBaseModel):
     yes_band_paper_records: list[TemperatureYesBandPaperRecord] = Field(default_factory=list)
     pre_breakout_paper_counts: dict[str, int] = Field(default_factory=dict)
     pre_breakout_paper_records: list[TemperaturePreBreakoutPaperRecord] = Field(default_factory=list)
+    high_anchor_correction_paper_counts: dict[str, int] = Field(default_factory=dict)
+    high_anchor_correction_paper_records: list[TemperatureHighAnchorCorrectionPaperRecord] = Field(default_factory=list)
     planned_candidate_ids: list[str] = Field(default_factory=list)
     expired_candidate_ids: list[str] = Field(default_factory=list)
     alpha_status: TemperatureAlphaStatus | None = None

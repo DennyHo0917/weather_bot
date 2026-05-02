@@ -193,6 +193,8 @@ class TemperaturePaperRuntime:
             yes_band_paper_records=list(result.yes_band_paper_records),
             pre_breakout_paper_counts=dict(result.pre_breakout_paper_counts),
             pre_breakout_paper_records=list(result.pre_breakout_paper_records),
+            high_anchor_correction_paper_counts=dict(result.high_anchor_correction_paper_counts),
+            high_anchor_correction_paper_records=list(result.high_anchor_correction_paper_records),
             planned_candidate_ids=[candidate.candidate_id for candidate in result.planned_candidates],
             expired_candidate_ids=[candidate.candidate_id for candidate in result.expired_candidates],
             alpha_status=(None if result.alpha_result is None else result.alpha_result.alpha_status),
@@ -326,6 +328,53 @@ class TemperaturePaperRuntime:
                 created_at=pricing_snapshot.created_at,
             )
             self._decision_log_store.append(record)
+        for record in result.high_anchor_correction_paper_records:
+            decision_record = build_decision_log_record(
+                run_id=run.run_id,
+                entity_type="paper_signal",
+                entity_id=record.record_id,
+                city_key=record.city_key,
+                target_date=record.target_date,
+                decision_type="same_day_high_anchor_correction_paper",
+                inputs={
+                    "forecast_snapshot_id": forecast_snapshot.forecast_snapshot_id,
+                    "distribution_id": distribution.distribution_id,
+                    "pricing_snapshot_id": pricing_snapshot.snapshot_id,
+                    "raw_wu_bucket": record.raw_wu_bucket,
+                    "observed_high_bucket": record.observed_high_bucket,
+                    "latest_observed_bucket": record.latest_observed_bucket,
+                    "provider_highs": record.provider_highs,
+                    "trend_direction": record.trend_direction,
+                    "weather_supports_heating": record.weather_supports_heating,
+                    "weather_suppresses_heating": record.weather_suppresses_heating,
+                    "latest_raw_report": record.latest_raw_report,
+                    "latest_cloud_cover_text": record.latest_cloud_cover_text,
+                    "latest_wind_speed_kt": (
+                        None if record.latest_wind_speed_kt is None else str(record.latest_wind_speed_kt)
+                    ),
+                    "latest_pressure_hpa": (
+                        None if record.latest_pressure_hpa is None else str(record.latest_pressure_hpa)
+                    ),
+                },
+                outputs={
+                    "paper_only": True,
+                    "runtime_effective_anchor_bucket": record.runtime_effective_anchor_bucket,
+                    "corrected_anchor_bucket": record.corrected_anchor_bucket,
+                    "runtime_protected_anchor_buckets": record.runtime_protected_anchor_buckets,
+                    "simulated_protected_anchor_buckets": record.simulated_protected_anchor_buckets,
+                    "simulated_extra_protected_bucket_labels": (
+                        record.simulated_extra_protected_bucket_labels
+                    ),
+                    "upper_protection_extra_buckets": record.upper_protection_extra_buckets,
+                    "would_extend_runtime_protection": record.would_extend_runtime_protection,
+                    "confidence": str(record.confidence),
+                },
+                reasons=list(record.reason_codes),
+                state_before={"live_order_gate": "unchanged"},
+                state_after={"paper_only": True},
+                created_at=pricing_snapshot.created_at,
+            )
+            self._decision_log_store.append(decision_record)
 
 
 class TemperatureLiveRuntime(TemperaturePaperRuntime):

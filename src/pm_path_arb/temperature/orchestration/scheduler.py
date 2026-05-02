@@ -401,6 +401,7 @@ class TemperaturePaperBatchResult(TemperatureBaseModel):
     ordinary_buy_no_path_counts: dict[str, int] = Field(default_factory=dict)
     yes_band_paper_counts: dict[str, int] = Field(default_factory=dict)
     pre_breakout_paper_counts: dict[str, int] = Field(default_factory=dict)
+    high_anchor_correction_paper_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class TemperaturePaperScheduler:
@@ -441,6 +442,7 @@ class TemperaturePaperScheduler:
         ordinary_buy_no_path_counts: dict[str, int] = {}
         yes_band_paper_counts: dict[str, int] = {}
         pre_breakout_paper_counts: dict[str, int] = {}
+        high_anchor_correction_paper_counts: dict[str, int] = {}
         ordered_inputs = sorted(
             cycle_inputs,
             key=lambda item: (
@@ -529,6 +531,10 @@ class TemperaturePaperScheduler:
             pre_breakout_paper_counts = _merge_count_maps(
                 pre_breakout_paper_counts,
                 cycle_result.pre_breakout_paper_counts,
+            )
+            high_anchor_correction_paper_counts = _merge_count_maps(
+                high_anchor_correction_paper_counts,
+                cycle_result.high_anchor_correction_paper_counts,
             )
             execution_result = None
             approved_side_by_candidate_id = {
@@ -636,4 +642,5 @@ class TemperaturePaperScheduler:
             ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
             yes_band_paper_counts=yes_band_paper_counts,
             pre_breakout_paper_counts=pre_breakout_paper_counts,
+            high_anchor_correction_paper_counts=high_anchor_correction_paper_counts,
         )

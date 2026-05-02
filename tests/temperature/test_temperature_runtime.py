@@ -176,6 +176,52 @@ def test_temperature_paper_runtime_persists_run_and_cycle_artifacts(tmp_path) ->
     assert decision_logs[0].entity_id == "event-1:token-1"
 
 
+def test_temperature_paper_runtime_logs_high_anchor_correction_paper_signal(tmp_path) -> None:
+    decision_log_store = FileDecisionLogStore(tmp_path / "decision_log.jsonl")
+    runtime = TemperaturePaperRuntime(decision_log_store=decision_log_store)
+    now = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
+    run, _ = runtime.start(active_city_keys=["london"], now=now, run_id="paper-anchor-log")
+    forecast_snapshot = _forecast_snapshot().model_copy(
+        update={
+            "built_at": now,
+            "providers": [
+                _forecast_snapshot().providers[0].model_copy(
+                    update={
+                        "provider_timestamp": now,
+                        "fetched_at": now,
+                    }
+                )
+            ],
+        }
+    )
+
+    result, _pricing_snapshot, cycle_summary = runtime.run_entry_cycle(
+        run=run,
+        event=_event(),
+        distribution=_distribution(),
+        forecast_snapshot=forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert len(result.high_anchor_correction_paper_records) == 1
+    assert len(cycle_summary.high_anchor_correction_paper_records) == 1
+    decision_logs = decision_log_store.load_all()
+    paper_logs = [
+        record
+        for record in decision_logs
+        if record.decision_type == "same_day_high_anchor_correction_paper"
+    ]
+    assert len(paper_logs) == 1
+    assert paper_logs[0].entity_type == "paper_signal"
+    assert paper_logs[0].decision_payload["outputs"]["paper_only"] is True
+
+
 def test_temperature_paper_runtime_persists_alpha_audit_when_enabled(tmp_path) -> None:
     runtime = TemperaturePaperRuntime(snapshot_store=FileTemperatureSnapshotStore(tmp_path / "snapshots"))
     now = datetime.now(UTC)

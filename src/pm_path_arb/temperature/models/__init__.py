@@ -28,6 +28,7 @@ from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExpla
 from pm_path_arb.temperature.models.system import (
     CycleSummaryRecord,
     PricingSnapshot,
+    TemperatureHighAnchorCorrectionPaperRecord,
     TemperatureSameDayNoAnchorState,
     TemperaturePreBreakoutPaperRecord,
     TemperatureRun,
@@ -62,6 +63,7 @@ __all__ = [
     "TemperatureBucketMarket",
     "TemperatureCityProfile",
     "TemperatureDistribution",
+    "TemperatureHighAnchorCorrectionPaperRecord",
     "TemperatureMarketEvent",
     "TemperatureOrder",
     "TemperaturePreBreakoutPaperRecord",

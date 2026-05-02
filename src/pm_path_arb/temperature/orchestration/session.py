@@ -57,6 +57,7 @@ class TemperaturePaperSessionResult(TemperatureBaseModel):
     ordinary_buy_no_path_counts: dict[str, int] = Field(default_factory=dict)
     yes_band_paper_counts: dict[str, int] = Field(default_factory=dict)
     pre_breakout_paper_counts: dict[str, int] = Field(default_factory=dict)
+    high_anchor_correction_paper_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class TemperaturePaperSessionStep(TemperatureBaseModel):
@@ -288,6 +289,10 @@ class TemperaturePaperSessionService:
                             now=step_at,
                             remaining_t1_cycles_by_event=step_remaining_cycles,
                             require_primary_ensemble=strategy_config.execution.buy_yes,
+                            include_primary_provider_audit=(
+                                strategy_config.execution.buy_no
+                                and not strategy_config.execution.buy_yes
+                            ),
                             max_workers=_forecast_build_max_workers(
                                 strategy_config=strategy_config,
                                 event_count=len(events),
@@ -343,6 +348,7 @@ class TemperaturePaperSessionService:
         ordinary_buy_no_path_counts: dict[str, int] = {}
         yes_band_paper_counts: dict[str, int] = {}
         pre_breakout_paper_counts: dict[str, int] = {}
+        high_anchor_correction_paper_counts: dict[str, int] = {}
         for step in ordered_steps:
             effective_cycle_inputs = [
                 self._annotate_cycle_input_strategy(
@@ -410,6 +416,10 @@ class TemperaturePaperSessionService:
                 pre_breakout_paper_counts,
                 batch_result.pre_breakout_paper_counts,
             )
+            high_anchor_correction_paper_counts = _merge_count_maps(
+                high_anchor_correction_paper_counts,
+                batch_result.high_anchor_correction_paper_counts,
+            )
             working_exposure = batch_result.exposure
             working_ledger = batch_result.ledger
             working_same_day_no_anchor_states = self._merge_same_day_no_anchor_states(
@@ -424,6 +434,7 @@ class TemperaturePaperSessionService:
             ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
             yes_band_paper_counts=yes_band_paper_counts,
             pre_breakout_paper_counts=pre_breakout_paper_counts,
+            high_anchor_correction_paper_counts=high_anchor_correction_paper_counts,
         )
 
         replay_dataset_path = None
@@ -445,6 +456,7 @@ class TemperaturePaperSessionService:
             ordinary_buy_no_path_counts=ordinary_buy_no_path_counts,
             yes_band_paper_counts=yes_band_paper_counts,
             pre_breakout_paper_counts=pre_breakout_paper_counts,
+            high_anchor_correction_paper_counts=high_anchor_correction_paper_counts,
         )
 
     @staticmethod

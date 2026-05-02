@@ -2623,6 +2623,131 @@ def test_temperature_entry_cycle_same_day_buy_no_blocks_upper_second_bucket_befo
     assert result.same_day_no_anchor_state.protected_predicted_buckets == (31,)
 
 
+def test_temperature_entry_cycle_records_multisource_anchor_correction_as_paper_only() -> None:
+    service = TemperatureEntryCycleService()
+    target_date = date(2026, 5, 2)
+    now = datetime(2026, 5, 2, 6, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="singapore",
+        display_name="Singapore",
+        timezone="Asia/Singapore",
+        target_date=target_date,
+    )
+    trend_signal = {
+        "basis": "audit_only",
+        "direction": "warming",
+        "warming_evidence_count": 2,
+        "cooling_evidence_count": 0,
+        "evidence": [
+            {"name": "latest_observation_at_observed_high", "direction": "warming"},
+            {"name": "latest_cloud_signal", "direction": "warming"},
+        ],
+    }
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="singapore",
+        target_date=target_date,
+        built_at=now,
+    ).model_copy(
+        update={
+            "providers": [
+                ProviderForecast(
+                    provider_forecast_id="pf-singapore-open-meteo",
+                    provider_id="open_meteo",
+                    provider_kind=ProviderKind.PRIMARY,
+                    provider_name="Open-Meteo",
+                    status=ProviderStatus.SUCCESS,
+                    lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                    provider_timestamp=now,
+                    fetched_at=now,
+                    high_c=Decimal("33"),
+                    metadata={"family": "aggregator_api"},
+                ),
+                ProviderForecast(
+                    provider_forecast_id="pf-singapore-ecmwf",
+                    provider_id="ecmwf",
+                    provider_kind=ProviderKind.PRIMARY,
+                    provider_name="ECMWF",
+                    status=ProviderStatus.SUCCESS,
+                    lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                    provider_timestamp=now,
+                    fetched_at=now,
+                    high_c=Decimal("33"),
+                    metadata={"family": "ecmwf_family"},
+                ),
+            ],
+            "official_observation": _tail_cooling_observation(
+                observation_id="obs-singapore-paper-correction",
+                target_date=target_date,
+                fetched_at=now,
+                observed_high_c=Decimal("31"),
+                latest_observed_temp_c=Decimal("31"),
+                trend_signal=trend_signal,
+                supplementary_observations=[
+                    {
+                        "source": "aviationweather",
+                        "status": "success",
+                        "latest_raw_report": "METAR WSSS 020630Z 09005KT CAVOK 31/24 Q1012",
+                        "latest_cloud_cover_text": "CAVOK",
+                        "latest_cloud_base_ft": None,
+                        "latest_metar": {
+                            "wind_speed_kt": "5",
+                            "pressure_hpa": "1012",
+                        },
+                    }
+                ],
+            ),
+            "official_forecast": OfficialForecastSnapshot(
+                forecast_id="official-forecast-singapore-paper-correction",
+                source_name="wunderground.com",
+                source_url="https://www.wunderground.com/history/daily/singapore",
+                target_date=target_date,
+                fetched_at=now,
+                predicted_high_c=Decimal("31"),
+                predicted_high_ref=Decimal("31"),
+                reference_unit="C",
+                metadata={"predicted_peak_local_time": "16:00"},
+            ),
+        }
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="singapore",
+            target_date=target_date,
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(),
+        forecast=TemperatureForecastConfig(providers=["open_meteo", "ecmwf"], min_quorum=1),
+        now=now,
+    )
+
+    record = result.high_anchor_correction_paper_records[0]
+    assert result.high_anchor_correction_paper_counts["high_anchor_correction_paper_record"] == 1
+    assert record.raw_wu_bucket == 31
+    assert record.provider_count == 2
+    assert record.provider_family_count == 2
+    assert record.provider_median_bucket == 33
+    assert record.corrected_anchor_bucket == 32
+    assert record.upper_protection_extra_buckets == 2
+    assert record.would_extend_runtime_protection is True
+    assert "provider_median_above_wu_plus_one" in record.reason_codes
+    assert "multiple_provider_families_above_wu_plus_two" in record.reason_codes
+    assert "35C" in record.simulated_extra_protected_bucket_labels
+
+    live_same_day_tokens = {
+        envelope.candidate.token_id
+        for envelope in result.candidate_envelopes
+        if envelope.candidate.decision_reason == "same_day_prediction_outside_range_no"
+    }
+    assert "no-token-35" in live_same_day_tokens
+
+
 def test_temperature_entry_cycle_same_day_buy_no_allows_upper_second_bucket_after_real_high_clears() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 5, 2, 4, 30, tzinfo=UTC)

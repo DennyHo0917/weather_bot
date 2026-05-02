@@ -396,6 +396,7 @@ class TemperatureForecastPipelineService:
         config: TemperatureForecastConfig,
         built_at: datetime | None = None,
         require_primary_ensemble: bool = True,
+        include_primary_provider_audit: bool = False,
         official_observation_only: bool = False,
         log_official_warnings: bool = True,
     ) -> EnsembleBuildResult:
@@ -557,65 +558,45 @@ class TemperatureForecastPipelineService:
                 log_official_warnings=log_official_warnings,
             )
         if not require_primary_ensemble:
+            result = self._build_official_only_result(
+                request=request,
+                built_at=fetched_at,
+                official_observation=official_observation,
+                official_forecast=official_forecast,
+            )
+            if include_primary_provider_audit:
+                audit_forecasts = self._fetch_provider_forecasts(
+                    request=request,
+                    config=config,
+                    fetched_at=fetched_at,
+                    fail_open=True,
+                )
+                result = result.model_copy(
+                    update={
+                        "forecast_snapshot": result.forecast_snapshot.model_copy(
+                            update={
+                                "providers": [
+                                    *audit_forecasts,
+                                    *result.forecast_snapshot.providers,
+                                ],
+                            }
+                        )
+                    }
+                )
             return self._apply_official_observation_trading_guard(
                 request=request,
                 config=config,
                 built_at=fetched_at,
                 official_observation=official_observation,
-                result=self._build_official_only_result(
-                    request=request,
-                    built_at=fetched_at,
-                    official_observation=official_observation,
-                    official_forecast=official_forecast,
-                ),
+                result=result,
                 log_official_warnings=log_official_warnings,
             )
-        forecasts: list[ProviderForecast] = []
-        for provider in self._registry.require(config.providers):
-            try:
-                forecasts.append(provider.fetch(request))
-            except ExternalApiUnavailableError as exc:
-                forecasts.append(
-                    ProviderForecast(
-                        provider_forecast_id=(
-                            f"{provider.provider_id}:{request.city_key}:{request.target_date.isoformat()}:"
-                            f"{fetched_at.isoformat()}:failed"
-                        ),
-                        provider_id=provider.provider_id,
-                        provider_kind=provider.provider_kind,
-                        provider_name=provider.__class__.__name__,
-                        status=ProviderStatus.FAILED,
-                        lifecycle_state=ForecastLifecycleState.INVALID,
-                        provider_timestamp=None,
-                        fetched_at=fetched_at,
-                        high_c=None,
-                        metadata={
-                            "error": str(exc),
-                            "resolution_contract_present": request.resolution_source is not None,
-                            "resolution_source_name": (
-                                None
-                                if request.resolution_source is None
-                                else request.resolution_source.source_name
-                            ),
-                            "resolution_source_url": (
-                                None if request.resolution_source is None else request.resolution_source.url
-                            ),
-                            "resolution_station_id": (
-                                None
-                                if request.resolution_source is None
-                                else request.resolution_source.station_id
-                            ),
-                            "resolution_station_name": (
-                                None
-                                if request.resolution_source is None
-                                else request.resolution_source.station_name
-                            ),
-                            "contract_alignment_mode": "fetch_failed_before_alignment",
-                            "requested_contract_alignment_mode": request.contract_alignment_mode,
-                            "alignment_metadata": request.alignment_metadata,
-                        },
-                    )
-                )
+        forecasts = self._fetch_provider_forecasts(
+            request=request,
+            config=config,
+            fetched_at=fetched_at,
+            fail_open=False,
+        )
 
         result = self._ensemble_service.build(
             city_key=request.city_key,
@@ -633,6 +614,92 @@ class TemperatureForecastPipelineService:
             official_observation=official_observation,
             result=result,
             log_official_warnings=log_official_warnings,
+        )
+
+    def _fetch_provider_forecasts(
+        self,
+        *,
+        request: ForecastRequest,
+        config: TemperatureForecastConfig,
+        fetched_at: datetime,
+        fail_open: bool,
+    ) -> list[ProviderForecast]:
+        forecasts: list[ProviderForecast] = []
+        for provider in self._registry.require(config.providers):
+            try:
+                forecasts.append(provider.fetch(request))
+            except ExternalApiUnavailableError as exc:
+                forecasts.append(
+                    self._failed_provider_forecast(
+                        provider=provider,
+                        request=request,
+                        fetched_at=fetched_at,
+                        exc=exc,
+                        audit_only=fail_open,
+                    )
+                )
+            except Exception as exc:
+                if not fail_open:
+                    raise
+                forecasts.append(
+                    self._failed_provider_forecast(
+                        provider=provider,
+                        request=request,
+                        fetched_at=fetched_at,
+                        exc=exc,
+                        audit_only=True,
+                    )
+                )
+        return forecasts
+
+    @staticmethod
+    def _failed_provider_forecast(
+        *,
+        provider,
+        request: ForecastRequest,
+        fetched_at: datetime,
+        exc: Exception,
+        audit_only: bool,
+    ) -> ProviderForecast:
+        return ProviderForecast(
+            provider_forecast_id=(
+                f"{provider.provider_id}:{request.city_key}:{request.target_date.isoformat()}:"
+                f"{fetched_at.isoformat()}:failed"
+            ),
+            provider_id=provider.provider_id,
+            provider_kind=provider.provider_kind,
+            provider_name=provider.__class__.__name__,
+            status=ProviderStatus.FAILED,
+            lifecycle_state=ForecastLifecycleState.INVALID,
+            provider_timestamp=None,
+            fetched_at=fetched_at,
+            high_c=None,
+            metadata={
+                "error": str(exc),
+                "audit_only": audit_only,
+                "resolution_contract_present": request.resolution_source is not None,
+                "resolution_source_name": (
+                    None
+                    if request.resolution_source is None
+                    else request.resolution_source.source_name
+                ),
+                "resolution_source_url": (
+                    None if request.resolution_source is None else request.resolution_source.url
+                ),
+                "resolution_station_id": (
+                    None
+                    if request.resolution_source is None
+                    else request.resolution_source.station_id
+                ),
+                "resolution_station_name": (
+                    None
+                    if request.resolution_source is None
+                    else request.resolution_source.station_name
+                ),
+                "contract_alignment_mode": "fetch_failed_before_alignment",
+                "requested_contract_alignment_mode": request.contract_alignment_mode,
+                "alignment_metadata": request.alignment_metadata,
+            },
         )
 
     def _build_official_only_result(

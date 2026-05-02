@@ -1439,6 +1439,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     remaining_t1_cycles=cycle_input.remaining_t1_cycles,
                     fee_rate_bps=cycle_input.fee_rate_bps,
                     require_primary_ensemble=False,
+                    include_primary_provider_audit=(
+                        self._stack.strategy_config.execution.buy_no
+                        and not self._stack.strategy_config.execution.buy_yes
+                    ),
                 )
             except Exception as exc:
                 if logger is not None:
@@ -1632,6 +1636,10 @@ class EnvDrivenTemperatureLiveCycleRunner:
                 forecast=strategy_config.forecast,
                 now=started_at,
                 require_primary_ensemble=strategy_config.execution.buy_yes,
+                include_primary_provider_audit=(
+                    strategy_config.execution.buy_no
+                    and not strategy_config.execution.buy_yes
+                ),
                 max_workers=_live_forecast_build_max_workers(len(watch_events)),
             )
         except Exception:

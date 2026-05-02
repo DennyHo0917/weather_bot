@@ -784,6 +784,42 @@ def test_forecast_pipeline_service_builds_distribution_and_keeps_failed_provider
     assert reference.metadata["contract_alignment_mode"] == "reference_surface_only"
 
 
+def test_forecast_pipeline_attaches_primary_provider_audit_without_requiring_ensemble() -> None:
+    registry = ForecastProviderRegistry(
+        [
+            OpenMeteoForecastProvider(
+                http_client=_client_for_open_meteo_path("/v1/forecast", _open_meteo_payload(max_temp="20.2"))
+            ),
+            FailingIconProvider(),
+        ]
+    )
+    service = TemperatureForecastPipelineService(
+        registry=registry,
+        observation_service=_SuccessfulObservationService(),
+        official_forecast_service=_FixedOfficialForecastService(predicted_high_c="18"),
+    )
+
+    result = service.fetch_and_build(
+        request=_request(),
+        config=TemperatureForecastConfig(
+            providers=["open_meteo", "icon"],
+            min_quorum=2,
+        ),
+        require_primary_ensemble=False,
+        include_primary_provider_audit=True,
+    )
+
+    assert result.distribution.distribution_id.startswith("official_only:")
+    providers_by_id = {
+        provider.provider_id: provider for provider in result.forecast_snapshot.providers
+    }
+    assert set(providers_by_id) == {"open_meteo", "icon", "official_only"}
+    assert providers_by_id["open_meteo"].high_c == Decimal("20.2")
+    assert providers_by_id["icon"].status is ProviderStatus.FAILED
+    assert "icon unavailable" in str(providers_by_id["icon"].metadata["error"])
+    assert providers_by_id["official_only"].metadata["counts_toward_quorum"] is False
+
+
 def test_forecast_pipeline_logs_not_yet_available_official_observation_reason() -> None:
     logger = _FakeLogger()
     service = TemperatureForecastPipelineService(
