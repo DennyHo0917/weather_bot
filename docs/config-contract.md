@@ -92,11 +92,12 @@ active environment override for this fee rate.
 - `POLYMARKET_TEMPERATURE_MAX_UNFILLED_CHURN_PER_EVENT`
 
 Observed-bucket stop loss is only for ordinary `buy_no` inventory. The runtime
-opens it no earlier than the configured start time and, when Wunderground
-official forecast peak metadata is available, no earlier than predicted peak
-time plus the confirmation minutes. Without a usable official peak, it falls
-back to the fallback local time. If the official forecast still points above the
-observed bucket, the runtime treats an exact observed hit as possible
+opens it no earlier than the configured start time after the real observed peak
+has aged by the confirmation minutes. Wunderground predicted peak metadata does
+not delay this stop-loss path. If the observed peak timestamp is unavailable,
+the runtime falls back to the fallback local time; finalized observations can
+force the path open immediately. If the official forecast still points above
+the observed bucket, the runtime treats an exact observed hit as possible
 warming-through until the observed high has stalled for the confirmation window;
 clear cloud signals extend that wait and blocked cloud / rain / fog signals
 shorten it.

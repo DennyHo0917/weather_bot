@@ -53,15 +53,6 @@ def _local_time_minutes(value: time) -> int:
     return (value.hour * 60) + value.minute
 
 
-def _local_time_from_minutes(total_minutes: int) -> time:
-    bounded_minutes = max(0, min((23 * 60) + 59, total_minutes))
-    return time(hour=bounded_minutes // 60, minute=bounded_minutes % 60)
-
-
-def _add_minutes_to_local_time(value: time, *, minutes: int) -> time:
-    return _local_time_from_minutes(_local_time_minutes(value) + minutes)
-
-
 def _max_local_time(*values: time) -> time:
     return max(values, key=_local_time_minutes)
 
@@ -173,52 +164,6 @@ def _risk_predicted_high_bucket_for_market(
         else:
             return None
     return round_temperature_bucket_for_unit(predicted_high, unit=target_unit)
-
-
-def _predicted_peak_local_time(
-    *,
-    event: TemperatureMarketEvent,
-    forecast_snapshot: ForecastSnapshot | None,
-) -> time | None:
-    if forecast_snapshot is None:
-        return None
-    official_forecast = forecast_snapshot.official_forecast
-    if official_forecast is None or official_forecast.status != "success":
-        return None
-    raw_peak_time = official_forecast.metadata.get("predicted_peak_local_time")
-    if raw_peak_time is None:
-        raw_peak_time = official_forecast.metadata.get("hourly_peak_local_time")
-    if raw_peak_time is None:
-        return None
-    try:
-        return time.fromisoformat(str(raw_peak_time))
-    except ValueError:
-        return None
-
-
-def _observed_bucket_stop_loss_confirmation_start_local_time(
-    *,
-    event: TemperatureMarketEvent,
-    forecast_snapshot: ForecastSnapshot | None,
-    execution: TemperatureExecutionConfig,
-) -> time:
-    predicted_peak_time = _predicted_peak_local_time(
-        event=event,
-        forecast_snapshot=forecast_snapshot,
-    )
-    if predicted_peak_time is None:
-        return _max_local_time(
-            execution.observed_bucket_stop_loss_start_local_time,
-            execution.observed_bucket_stop_loss_fallback_local_time,
-        )
-
-    return _max_local_time(
-        execution.observed_bucket_stop_loss_start_local_time,
-        _add_minutes_to_local_time(
-            predicted_peak_time,
-            minutes=execution.observed_bucket_stop_loss_confirmation_minutes,
-        ),
-    )
 
 
 def _bucket_index_for_token(
@@ -423,13 +368,33 @@ def _warming_continuation_guard_active(
 def _observed_bucket_stop_loss_window_open(
     *,
     event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot | None,
+    execution: TemperatureExecutionConfig,
     now: datetime,
-    start_local_time: time,
 ) -> bool:
     if event.metric is not TemperatureMetric.DAILY_HIGH:
         return True
+    observation = None if forecast_snapshot is None else forecast_snapshot.official_observation
+    if observation is None or observation.status != "success":
+        return False
+    if observation.observation_finalized:
+        return True
     local_now = now.astimezone(ZoneInfo(event.timezone))
-    return local_now.time() >= start_local_time
+    if local_now.time() < execution.observed_bucket_stop_loss_start_local_time:
+        return False
+
+    minutes_since_peak = _minutes_since_observed_peak(observation=observation, now=now)
+    if minutes_since_peak is None:
+        return local_now.time() >= _max_local_time(
+            execution.observed_bucket_stop_loss_start_local_time,
+            execution.observed_bucket_stop_loss_fallback_local_time,
+        )
+
+    required_minutes = _warming_failure_confirmation_minutes(
+        observation=observation,
+        execution=execution,
+    )
+    return minutes_since_peak >= required_minutes
 
 
 def _observed_bucket_exact_stop_loss_active(
@@ -439,12 +404,12 @@ def _observed_bucket_exact_stop_loss_active(
     forecast_snapshot: ForecastSnapshot | None,
     execution: TemperatureExecutionConfig,
     now: datetime,
-    start_local_time: time,
 ) -> bool:
     if not _observed_bucket_stop_loss_window_open(
         event=event,
+        forecast_snapshot=forecast_snapshot,
+        execution=execution,
         now=now,
-        start_local_time=start_local_time,
     ):
         return False
     if not event.buckets or not _pure_ordinary_buy_no_position(position):
@@ -585,13 +550,6 @@ class TemperatureInventoryMaintenanceService:
                     supplemental_fair_values=[],
                 )
             open_orders = [order for order in open_orders if order.position_id is not None]
-        observed_bucket_stop_loss_start_local_time = (
-            _observed_bucket_stop_loss_confirmation_start_local_time(
-                event=event,
-                forecast_snapshot=forecast_snapshot,
-                execution=execution,
-            )
-        )
         observed_stop_loss_tokens = {
             token_id
             for token_id, position in positions_by_token.items()
@@ -602,7 +560,6 @@ class TemperatureInventoryMaintenanceService:
                 forecast_snapshot=forecast_snapshot,
                 execution=execution,
                 now=now,
-                start_local_time=observed_bucket_stop_loss_start_local_time,
             )
         }
         for token_id in observed_stop_loss_tokens:

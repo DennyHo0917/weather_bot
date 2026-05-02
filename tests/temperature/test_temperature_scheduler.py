@@ -1354,7 +1354,7 @@ def test_temperature_inventory_maintenance_does_not_trigger_observed_stop_loss_a
     assert ledger.positions["no-token-18-noon"].exit_required is False
 
 
-def test_temperature_inventory_maintenance_waits_for_fallback_then_exits_stalled_warming() -> None:
+def test_temperature_inventory_maintenance_waits_for_observed_peak_confirmation_then_exits_stalled_warming() -> None:
     before_fallback = datetime(2026, 4, 4, 4, 5, tzinfo=UTC)  # 12:05 Asia/Shanghai
     after_fallback = datetime(2026, 4, 4, 7, 5, tzinfo=UTC)  # 15:05 Asia/Shanghai
     event = TemperatureMarketEvent(
@@ -1461,7 +1461,7 @@ def test_temperature_inventory_maintenance_waits_for_fallback_then_exits_stalled
         observed_high_c=Decimal("12"),
         observed_high_ref=Decimal("12"),
         observed_high_bucket_c=12,
-        peak_observed_at=datetime(2026, 4, 4, 2, 30, tzinfo=UTC),
+        peak_observed_at=datetime(2026, 4, 4, 3, 30, tzinfo=UTC),
     )
     before_ledger = PaperExecutionLedger(
         positions={
@@ -1754,7 +1754,7 @@ def test_temperature_inventory_maintenance_uses_clouds_to_adjust_stalled_warming
     assert blocked_ledger.positions[token_id].exit_required is True
 
 
-def test_temperature_inventory_maintenance_uses_official_peak_window_before_observed_stop_loss() -> None:
+def test_temperature_inventory_maintenance_uses_observed_peak_window_before_stop_loss() -> None:
     event = TemperatureMarketEvent(
         market_event_id="event-observed-stop-loss-peak-window",
         city_key="beijing",
@@ -1810,7 +1810,7 @@ def test_temperature_inventory_maintenance_uses_official_peak_window_before_obse
             ),
         ],
     )
-    observation_time = datetime(2026, 4, 4, 4, 5, tzinfo=UTC)
+    observation_time = datetime(2026, 4, 4, 4, 5, tzinfo=UTC)  # 12:05 Asia/Shanghai
     forecast_observation = OfficialObservationSnapshot(
         observation_id="obs-observed-stop-loss-peak-window",
         source_name="wunderground.com",
@@ -1910,7 +1910,7 @@ def test_temperature_inventory_maintenance_uses_official_peak_window_before_obse
         ),
         ledger=before_window_ledger,
         execution=execution,
-        now=datetime(2026, 4, 4, 3, 5, tzinfo=UTC),  # 11:05 Asia/Shanghai
+        now=datetime(2026, 4, 4, 4, 30, tzinfo=UTC),  # 12:30 Asia/Shanghai
         configured_order_shares=Decimal("30"),
     )
 
@@ -1952,7 +1952,7 @@ def test_temperature_inventory_maintenance_uses_official_peak_window_before_obse
         ),
         ledger=after_window_ledger,
         execution=execution,
-        now=datetime(2026, 4, 4, 8, 5, tzinfo=UTC),  # 16:05 Asia/Shanghai
+        now=datetime(2026, 4, 4, 5, 10, tzinfo=UTC),  # 13:10 Asia/Shanghai
         configured_order_shares=Decimal("30"),
     )
 
@@ -1963,8 +1963,8 @@ def test_temperature_inventory_maintenance_uses_official_peak_window_before_obse
     assert after_window_ledger.positions["no-token-12-peak-window"].exit_required is True
 
 
-def test_temperature_inventory_maintenance_keeps_observed_stop_loss_gated_until_peak_window_even_after_reaching_predicted_high() -> None:
-    now = datetime(2026, 4, 4, 2, 30, tzinfo=UTC)  # 10:30 Asia/Shanghai
+def test_temperature_inventory_maintenance_uses_observed_peak_even_before_predicted_peak() -> None:
+    now = datetime(2026, 4, 4, 5, 30, tzinfo=UTC)  # 13:30 Asia/Shanghai
     event = TemperatureMarketEvent(
         market_event_id="event-observed-stop-loss-reached-predicted-high",
         city_key="beijing",
@@ -2046,12 +2046,14 @@ def test_temperature_inventory_maintenance_keeps_observed_stop_loss_gated_until_
         target_date=event.target_date,
         fetched_at=now,
         reference_unit="C",
-        latest_observed_temp_c=Decimal("13"),
-        latest_observed_temp_ref=Decimal("13"),
-        latest_observed_bucket_c=13,
+        latest_observed_temp_c=Decimal("12"),
+        latest_observed_temp_ref=Decimal("12"),
+        latest_observed_bucket_c=12,
+        latest_observed_at=now,
         observed_high_c=Decimal("13"),
         observed_high_ref=Decimal("13"),
         observed_high_bucket_c=13,
+        peak_observed_at=datetime(2026, 4, 4, 3, 30, tzinfo=UTC),
     )
     near_forecast = OfficialForecastSnapshot(
         forecast_id="official-forecast-reached-predicted-high",
@@ -2119,9 +2121,10 @@ def test_temperature_inventory_maintenance_keeps_observed_stop_loss_gated_until_
     )
 
     assert len(result.execution_intents) == 1
-    assert result.execution_intents[0].action is ExecutionIntentAction.HOLD
-    assert result.execution_intents[0].reason == "ordinary_inventory_below_exit_threshold"
-    assert ledger.positions["no-token-13-reached-predicted-high"].exit_required is False
+    assert result.execution_intents[0].action is ExecutionIntentAction.EXIT
+    assert result.execution_intents[0].reason == "required_exit"
+    assert result.execution_intents[0].price == Decimal("0.94")
+    assert ledger.positions["no-token-13-reached-predicted-high"].exit_required is True
 
 
 def test_temperature_inventory_maintenance_ignores_provider_peak_window_for_observed_stop_loss() -> None:

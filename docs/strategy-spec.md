@@ -87,6 +87,7 @@ Price each temperature bucket from the internal forecast distribution and trade 
 - Passive exits are preferred.
 - Required exits may use more aggressive pricing than passive exits.
 - Same-day exact observed-bucket hits can force ordinary `buy_no` inventory into
-  exit-required maintenance after the dynamic peak / fallback confirmation gate.
-  When the forecast still calls for a higher bucket, the hit is treated as
-  possible warming-through until observed warming stalls long enough.
+  exit-required maintenance after the observed-peak confirmation gate. WU
+  predicted peak metadata no longer delays this stop-loss path. When the
+  forecast still calls for a higher bucket, the hit is treated as possible
+  warming-through until observed warming stalls long enough.
