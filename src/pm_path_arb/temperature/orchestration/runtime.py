@@ -331,7 +331,7 @@ class TemperaturePaperRuntime:
         for record in result.high_anchor_correction_paper_records:
             decision_record = build_decision_log_record(
                 run_id=run.run_id,
-                entity_type="paper_signal",
+                entity_type="anchor_audit",
                 entity_id=record.record_id,
                 city_key=record.city_key,
                 target_date=record.target_date,
@@ -357,7 +357,8 @@ class TemperaturePaperRuntime:
                     ),
                 },
                 outputs={
-                    "paper_only": True,
+                    "paper_only": False,
+                    "applied_to_protected_anchor_buckets": True,
                     "runtime_effective_anchor_bucket": record.runtime_effective_anchor_bucket,
                     "corrected_anchor_bucket": record.corrected_anchor_bucket,
                     "runtime_protected_anchor_buckets": record.runtime_protected_anchor_buckets,
@@ -370,8 +371,11 @@ class TemperaturePaperRuntime:
                     "confidence": str(record.confidence),
                 },
                 reasons=list(record.reason_codes),
-                state_before={"live_order_gate": "unchanged"},
-                state_after={"paper_only": True},
+                state_before={"protected_anchor_buckets": record.runtime_protected_anchor_buckets},
+                state_after={
+                    "paper_only": False,
+                    "protected_anchor_buckets": record.simulated_protected_anchor_buckets,
+                },
                 created_at=pricing_snapshot.created_at,
             )
             self._decision_log_store.append(decision_record)

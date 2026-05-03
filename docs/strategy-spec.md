@@ -31,8 +31,9 @@ Price each temperature bucket from the internal forecast distribution and trade 
     pre-generation gate.
   - clear or partly clear warming conditions before the predicted peak keep the
     raw Wunderground anchor protected and add a higher tail-risk anchor. Rain,
-    thunder, fog, or suppressive cloud after the local nowcast guard can replace
-    the raw Wunderground anchor with the observed-high anchor.
+    thunder, fog, or suppressive cloud after the local nowcast guard can lower
+    the runtime effective anchor to the observed high, but the raw Wunderground
+    bucket remains in the unified protected anchor set.
   - AviationWeather METAR supplements provide tail-risk context for audit and
     stop-loss decisions when they show strong blockers such as rain, fog,
     thunder, low visibility, suppressive cloud, or near-saturated air.
@@ -40,13 +41,14 @@ Price each temperature bucket from the internal forecast distribution and trade 
     unprotected bucket above the forecast band is skipped.
   - when the real observed high has not been confirmed as cleared, the first
     unprotected bucket above the effective protected band is also skipped. This
-    dynamic upper-tail guard does not persist into the protected anchor state or
-    protected-band YES basket paper records.
-  - multi-source high-anchor correction is currently paper-only. It compares the
-    Wunderground anchor with primary provider highs, official observations, and
-    METAR trend context, then logs simulated corrected anchors and extra
-    protected bucket labels. These records do not affect candidate generation,
-    risk approval, or execution.
+    dynamic upper-tail guard does not persist into the protected anchor state.
+  - high-anchor protection is maintained as one unified protected-anchor set.
+    It combines the runtime effective anchor, raw Wunderground anchor, official
+    observed high, primary provider highs, and METAR trend context. This unified
+    set gates ordinary same-day `buy_no` candidate generation and protected-band
+    YES basket paper records, and is persisted in the same-day anchor state.
+    The high-anchor correction records remain as audit records for the applied
+    correction and the extra protected bucket labels.
   - when a same-day official observation is available after the local nowcast
     guard time, near-observed buckets are excluded if the official forecast high
     is still far above the observed high.
@@ -93,11 +95,10 @@ Price each temperature bucket from the internal forecast distribution and trade 
 - `buy_no` execution paths use Wunderground official forecast / observation data;
   they do not depend on the configured primary provider ensemble when `buy_yes`
   is disabled.
-- same-day high-anchor correction paper logs may read the configured primary
-  provider ensemble for diagnostics, but this signal is not used as a live order
-  gate. In buy-no-only runs, primary providers can be fetched as an audit
-  sidecar while pricing and live order eligibility remain on the Wunderground
-  official-only path.
+- same-day high-anchor correction logs may read the configured primary provider
+  ensemble to extend the unified protected-anchor set. In buy-no-only runs,
+  primary providers can be fetched as an anchor-protection sidecar while pricing
+  still remains on the Wunderground official-only path.
 - All temperatures are normalized to Celsius internally.
 - Fair values and EV are computed before ranking.
 - Risk approval uses the already-computed candidate EV; execution does not recompute fair value.

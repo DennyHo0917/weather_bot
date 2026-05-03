@@ -176,7 +176,7 @@ def test_temperature_paper_runtime_persists_run_and_cycle_artifacts(tmp_path) ->
     assert decision_logs[0].entity_id == "event-1:token-1"
 
 
-def test_temperature_paper_runtime_logs_high_anchor_correction_paper_signal(tmp_path) -> None:
+def test_temperature_paper_runtime_logs_applied_high_anchor_correction(tmp_path) -> None:
     decision_log_store = FileDecisionLogStore(tmp_path / "decision_log.jsonl")
     runtime = TemperaturePaperRuntime(decision_log_store=decision_log_store)
     now = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
@@ -218,8 +218,9 @@ def test_temperature_paper_runtime_logs_high_anchor_correction_paper_signal(tmp_
         if record.decision_type == "same_day_high_anchor_correction_paper"
     ]
     assert len(paper_logs) == 1
-    assert paper_logs[0].entity_type == "paper_signal"
-    assert paper_logs[0].decision_payload["outputs"]["paper_only"] is True
+    assert paper_logs[0].entity_type == "anchor_audit"
+    assert paper_logs[0].decision_payload["outputs"]["paper_only"] is False
+    assert paper_logs[0].decision_payload["outputs"]["applied_to_protected_anchor_buckets"] is True
 
 
 def test_temperature_paper_runtime_persists_alpha_audit_when_enabled(tmp_path) -> None:

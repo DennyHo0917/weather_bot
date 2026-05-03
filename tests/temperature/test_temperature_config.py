@@ -30,6 +30,8 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_buy_no=False,
         polymarket_temperature_buy_no_min_entry_price=Decimal("0.60"),
         polymarket_temperature_breakout_buy_no_max_entry_price=Decimal("0.95"),
+        polymarket_temperature_pre_breakout_taker_buy_no_max_entry_price=Decimal("0.80"),
+        polymarket_temperature_pre_breakout_maker_buy_no_max_entry_price=Decimal("0.70"),
         polymarket_temperature_max_global_notional_usd=Decimal("120"),
         polymarket_temperature_observation_audit_jsonl="",
     )

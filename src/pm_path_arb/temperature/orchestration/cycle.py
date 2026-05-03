@@ -1643,18 +1643,51 @@ def _protected_bucket_labels(
     return labels
 
 
-def _build_high_anchor_correction_paper_records(
+class _SameDayProtectedAnchorEvaluation(TemperatureBaseModel):
+    runtime_protected_anchor_buckets: tuple[int, ...] = ()
+    protected_anchor_buckets: tuple[int, ...] = ()
+    raw_wu_bucket: int | None = None
+    observed_high_bucket: int | None = None
+    latest_observed_bucket: int | None = None
+    runtime_effective_anchor_bucket: int | None = None
+    corrected_anchor_bucket: int | None = None
+    extra_protected_bucket_labels: list[str] = Field(default_factory=list)
+    upper_protection_extra_buckets: int = 0
+    provider_highs: list[dict[str, object]] = Field(default_factory=list)
+    provider_count: int = 0
+    provider_family_count: int = 0
+    provider_median_bucket: int | None = None
+    provider_max_bucket: int | None = None
+    provider_families_above_wu_plus_one: list[str] = Field(default_factory=list)
+    provider_families_above_wu_plus_two: list[str] = Field(default_factory=list)
+    minutes_to_official_peak: int | None = None
+    trend_direction: str | None = None
+    warming_evidence_count: int = 0
+    cooling_evidence_count: int = 0
+    weather_supports_heating: bool = False
+    weather_suppresses_heating: bool = False
+    latest_raw_report: str | None = None
+    latest_cloud_cover_text: str | None = None
+    latest_wind_speed_kt: Decimal | None = None
+    latest_pressure_hpa: Decimal | None = None
+    confidence: Decimal = Decimal("0")
+    would_extend_runtime_protection: bool = False
+    reason_codes: list[str] = Field(default_factory=list)
+
+
+def _build_same_day_protected_anchor_evaluation(
     *,
     event: TemperatureMarketEvent,
     forecast_snapshot: ForecastSnapshot,
     now: datetime,
     runtime_protected_anchor_buckets: tuple[int, ...],
-) -> tuple[list[TemperatureHighAnchorCorrectionPaperRecord], dict[str, int]]:
-    counts: dict[str, int] = {}
-    _increment_same_day_no_skip(counts, "high_anchor_correction_paper_input")
+) -> _SameDayProtectedAnchorEvaluation:
     if not _is_same_local_day(event=event, now=now):
-        _increment_same_day_no_skip(counts, "high_anchor_correction_paper_skip_not_same_local_day")
-        return [], counts
+        return _SameDayProtectedAnchorEvaluation(
+            runtime_protected_anchor_buckets=runtime_protected_anchor_buckets,
+            protected_anchor_buckets=runtime_protected_anchor_buckets,
+            reason_codes=["not_same_local_day"],
+        )
 
     market_unit = _market_reference_unit(event)
     typical_span = _typical_bucket_span(event=event, unit=market_unit)
@@ -1780,9 +1813,9 @@ def _build_high_anchor_correction_paper_records(
     if observed_high_bucket is None:
         reason_codes.append("observed_high_missing")
     if not reason_codes:
-        reason_codes.append("no_paper_anchor_adjustment")
+        reason_codes.append("no_anchor_adjustment")
 
-    simulated_anchor_buckets = _unique_predicted_buckets(
+    protected_anchor_buckets = _unique_predicted_buckets(
         *runtime_protected_anchor_buckets,
         corrected_anchor_bucket,
     )
@@ -1796,8 +1829,8 @@ def _build_high_anchor_correction_paper_records(
             default=corrected_anchor_bucket,
         )
         if extra_start is not None:
-            simulated_anchor_buckets = _unique_predicted_buckets(
-                *simulated_anchor_buckets,
+            protected_anchor_buckets = _unique_predicted_buckets(
+                *protected_anchor_buckets,
                 *(
                     extra_start + (typical_span * offset)
                     for offset in range(1, upper_protection_extra_buckets + 1)
@@ -1811,18 +1844,14 @@ def _build_high_anchor_correction_paper_records(
             unit=market_unit,
         )
     )
-    simulated_labels = _protected_bucket_labels(
+    protected_labels = _protected_bucket_labels(
         event=event,
-        protected_anchor_buckets=simulated_anchor_buckets,
+        protected_anchor_buckets=protected_anchor_buckets,
         unit=market_unit,
     )
-    simulated_extra_labels = [
-        label for label in simulated_labels if label not in runtime_labels
+    extra_protected_labels = [
+        label for label in protected_labels if label not in runtime_labels
     ]
-    would_extend = bool(simulated_extra_labels)
-    if would_extend:
-        _increment_same_day_no_skip(counts, "high_anchor_correction_paper_would_extend")
-    _increment_same_day_no_skip(counts, "high_anchor_correction_paper_record")
 
     confidence = Decimal("0.35")
     if provider_highs:
@@ -1835,6 +1864,72 @@ def _build_high_anchor_correction_paper_records(
         confidence += Decimal("0.10")
     confidence = min(confidence, Decimal("1"))
 
+    return _SameDayProtectedAnchorEvaluation(
+        runtime_protected_anchor_buckets=runtime_protected_anchor_buckets,
+        protected_anchor_buckets=protected_anchor_buckets,
+        raw_wu_bucket=raw_wu_bucket,
+        observed_high_bucket=observed_high_bucket,
+        latest_observed_bucket=latest_observed_bucket,
+        runtime_effective_anchor_bucket=runtime_effective_anchor_bucket,
+        corrected_anchor_bucket=corrected_anchor_bucket,
+        extra_protected_bucket_labels=extra_protected_labels,
+        upper_protection_extra_buckets=upper_protection_extra_buckets,
+        provider_highs=provider_highs,
+        provider_count=len(provider_highs),
+        provider_family_count=len(provider_families),
+        provider_median_bucket=provider_median_bucket,
+        provider_max_bucket=provider_max_bucket,
+        provider_families_above_wu_plus_one=sorted(families_above_plus_one),
+        provider_families_above_wu_plus_two=sorted(families_above_plus_two),
+        minutes_to_official_peak=minutes_to_peak,
+        trend_direction=trend_direction,
+        warming_evidence_count=warming_evidence_count,
+        cooling_evidence_count=cooling_evidence_count,
+        weather_supports_heating=weather_supports_heating,
+        weather_suppresses_heating=weather_suppresses_heating,
+        latest_raw_report=(
+            None
+            if weather_context.get("latest_raw_report") is None
+            else str(weather_context.get("latest_raw_report"))
+        ),
+        latest_cloud_cover_text=(
+            None
+            if weather_context.get("latest_cloud_cover_text") is None
+            else str(weather_context.get("latest_cloud_cover_text"))
+        ),
+        latest_wind_speed_kt=weather_context.get("latest_wind_speed_kt"),
+        latest_pressure_hpa=weather_context.get("latest_pressure_hpa"),
+        confidence=confidence,
+        would_extend_runtime_protection=bool(extra_protected_labels),
+        reason_codes=reason_codes,
+    )
+
+
+def _build_high_anchor_correction_paper_records(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    now: datetime,
+    runtime_protected_anchor_buckets: tuple[int, ...],
+    protected_anchor_evaluation: _SameDayProtectedAnchorEvaluation | None = None,
+) -> tuple[list[TemperatureHighAnchorCorrectionPaperRecord], dict[str, int]]:
+    counts: dict[str, int] = {}
+    _increment_same_day_no_skip(counts, "high_anchor_correction_paper_input")
+    if not _is_same_local_day(event=event, now=now):
+        _increment_same_day_no_skip(counts, "high_anchor_correction_paper_skip_not_same_local_day")
+        return [], counts
+
+    market_unit = _market_reference_unit(event)
+    evaluation = protected_anchor_evaluation or _build_same_day_protected_anchor_evaluation(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        now=now,
+        runtime_protected_anchor_buckets=runtime_protected_anchor_buckets,
+    )
+    if evaluation.would_extend_runtime_protection:
+        _increment_same_day_no_skip(counts, "high_anchor_correction_paper_would_extend")
+    _increment_same_day_no_skip(counts, "high_anchor_correction_paper_record")
+
     return [
         TemperatureHighAnchorCorrectionPaperRecord(
             record_id=f"high-anchor-correction-paper:{event.market_event_id}:{now.isoformat()}",
@@ -1844,43 +1939,35 @@ def _build_high_anchor_correction_paper_records(
             forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
             created_at=now,
             reference_unit=market_unit,
-            raw_wu_bucket=raw_wu_bucket,
-            observed_high_bucket=observed_high_bucket,
-            latest_observed_bucket=latest_observed_bucket,
-            runtime_effective_anchor_bucket=runtime_effective_anchor_bucket,
-            corrected_anchor_bucket=corrected_anchor_bucket,
-            runtime_protected_anchor_buckets=list(runtime_protected_anchor_buckets),
-            simulated_protected_anchor_buckets=list(simulated_anchor_buckets),
-            simulated_extra_protected_bucket_labels=simulated_extra_labels,
-            upper_protection_extra_buckets=upper_protection_extra_buckets,
-            provider_highs=provider_highs,
-            provider_count=len(provider_highs),
-            provider_family_count=len(provider_families),
-            provider_median_bucket=provider_median_bucket,
-            provider_max_bucket=provider_max_bucket,
-            provider_families_above_wu_plus_one=sorted(families_above_plus_one),
-            provider_families_above_wu_plus_two=sorted(families_above_plus_two),
-            minutes_to_official_peak=minutes_to_peak,
-            trend_direction=trend_direction,
-            warming_evidence_count=warming_evidence_count,
-            cooling_evidence_count=cooling_evidence_count,
-            weather_supports_heating=weather_supports_heating,
-            weather_suppresses_heating=weather_suppresses_heating,
-            latest_raw_report=(
-                None
-                if weather_context.get("latest_raw_report") is None
-                else str(weather_context.get("latest_raw_report"))
-            ),
-            latest_cloud_cover_text=(
-                None
-                if weather_context.get("latest_cloud_cover_text") is None
-                else str(weather_context.get("latest_cloud_cover_text"))
-            ),
-            latest_wind_speed_kt=weather_context.get("latest_wind_speed_kt"),
-            latest_pressure_hpa=weather_context.get("latest_pressure_hpa"),
-            confidence=confidence,
-            would_extend_runtime_protection=would_extend,
-            reason_codes=reason_codes,
+            raw_wu_bucket=evaluation.raw_wu_bucket,
+            observed_high_bucket=evaluation.observed_high_bucket,
+            latest_observed_bucket=evaluation.latest_observed_bucket,
+            runtime_effective_anchor_bucket=evaluation.runtime_effective_anchor_bucket,
+            corrected_anchor_bucket=evaluation.corrected_anchor_bucket,
+            runtime_protected_anchor_buckets=list(evaluation.runtime_protected_anchor_buckets),
+            simulated_protected_anchor_buckets=list(evaluation.protected_anchor_buckets),
+            simulated_extra_protected_bucket_labels=evaluation.extra_protected_bucket_labels,
+            upper_protection_extra_buckets=evaluation.upper_protection_extra_buckets,
+            provider_highs=evaluation.provider_highs,
+            provider_count=evaluation.provider_count,
+            provider_family_count=evaluation.provider_family_count,
+            provider_median_bucket=evaluation.provider_median_bucket,
+            provider_max_bucket=evaluation.provider_max_bucket,
+            provider_families_above_wu_plus_one=evaluation.provider_families_above_wu_plus_one,
+            provider_families_above_wu_plus_two=evaluation.provider_families_above_wu_plus_two,
+            minutes_to_official_peak=evaluation.minutes_to_official_peak,
+            trend_direction=evaluation.trend_direction,
+            warming_evidence_count=evaluation.warming_evidence_count,
+            cooling_evidence_count=evaluation.cooling_evidence_count,
+            weather_supports_heating=evaluation.weather_supports_heating,
+            weather_suppresses_heating=evaluation.weather_suppresses_heating,
+            latest_raw_report=evaluation.latest_raw_report,
+            latest_cloud_cover_text=evaluation.latest_cloud_cover_text,
+            latest_wind_speed_kt=evaluation.latest_wind_speed_kt,
+            latest_pressure_hpa=evaluation.latest_pressure_hpa,
+            confidence=evaluation.confidence,
+            would_extend_runtime_protection=evaluation.would_extend_runtime_protection,
+            reason_codes=evaluation.reason_codes,
         )
     ], counts
 
@@ -1980,6 +2067,28 @@ class _SameDayNoAnchorEvaluation(TemperatureBaseModel):
     persisted_predicted_buckets: tuple[int, ...] = ()
     protected_predicted_buckets: tuple[int, ...] = ()
     state: TemperatureSameDayNoAnchorState | None = None
+
+
+def _with_unified_same_day_protected_anchor_buckets(
+    evaluation: _SameDayNoAnchorEvaluation,
+    protected_anchor_buckets: tuple[int, ...],
+) -> _SameDayNoAnchorEvaluation:
+    if (
+        not protected_anchor_buckets
+        or protected_anchor_buckets == evaluation.protected_predicted_buckets
+    ):
+        return evaluation
+    state = evaluation.state
+    if state is not None:
+        state = state.model_copy(
+            update={"protected_predicted_buckets": protected_anchor_buckets}
+        )
+    return evaluation.model_copy(
+        update={
+            "protected_predicted_buckets": protected_anchor_buckets,
+            "state": state,
+        }
+    )
 
 
 def _evaluate_same_day_no_anchor(
@@ -2384,8 +2493,7 @@ def _build_same_day_no_band_candidates(
     forecast_snapshot: ForecastSnapshot,
     forecast_snapshot_id: str,
     created_at: datetime,
-    protected_predicted_buckets: tuple[int, ...],
-    persisted_predicted_buckets: tuple[int, ...],
+    protected_anchor_buckets: tuple[int, ...],
     execution: TemperatureExecutionConfig,
     now: datetime,
     fee_rate_bps: Decimal = Decimal("0"),
@@ -2410,13 +2518,7 @@ def _build_same_day_no_band_candidates(
         forecast_snapshot=forecast_snapshot,
         forecast_snapshot_id=forecast_snapshot_id,
         created_at=created_at,
-        protected_predicted_buckets=_same_day_protected_no_anchor_buckets(
-            event=event,
-            forecast_snapshot=forecast_snapshot,
-            now=now,
-            protected_predicted_buckets=protected_predicted_buckets,
-            persisted_predicted_buckets=persisted_predicted_buckets,
-        ),
+        protected_predicted_buckets=protected_anchor_buckets,
         decision_reason=_SAME_DAY_NO_BAND_REASON,
         pricing_suffix="same_day_no_band",
         candidate_suffix="same-day-no",
@@ -2650,19 +2752,49 @@ class TemperatureEntryCycleService:
             execution=execution,
             now=now,
         )
-        same_day_protected_no_anchor_buckets = _same_day_protected_no_anchor_buckets(
+        runtime_same_day_protected_no_anchor_buckets = _same_day_protected_no_anchor_buckets(
             event=event,
             forecast_snapshot=forecast_snapshot,
             now=now,
             protected_predicted_buckets=same_day_no_anchor.protected_predicted_buckets,
             persisted_predicted_buckets=same_day_no_anchor.persisted_predicted_buckets,
         )
+        protected_anchor_evaluation = (
+            _build_same_day_protected_anchor_evaluation(
+                event=event,
+                forecast_snapshot=forecast_snapshot,
+                now=now,
+                runtime_protected_anchor_buckets=runtime_same_day_protected_no_anchor_buckets,
+            )
+            if allow_buy_no and not breakout_only
+            else _SameDayProtectedAnchorEvaluation(
+                runtime_protected_anchor_buckets=runtime_same_day_protected_no_anchor_buckets,
+                protected_anchor_buckets=runtime_same_day_protected_no_anchor_buckets,
+            )
+        )
+        same_day_protected_anchor_buckets = protected_anchor_evaluation.protected_anchor_buckets
+        if (
+            allow_buy_no
+            and execution.buy_no
+            and not breakout_only
+            and _is_same_local_day(event=event, now=now)
+            and _same_day_buy_no_forecast_window_open(
+                event=event,
+                forecast_snapshot=forecast_snapshot,
+                now=now,
+            )
+        ):
+            same_day_no_anchor = _with_unified_same_day_protected_anchor_buckets(
+                same_day_no_anchor,
+                same_day_protected_anchor_buckets,
+            )
         high_anchor_correction_paper_records, high_anchor_correction_paper_counts = (
             _build_high_anchor_correction_paper_records(
                 event=event,
                 forecast_snapshot=forecast_snapshot,
                 now=now,
-                runtime_protected_anchor_buckets=same_day_protected_no_anchor_buckets,
+                runtime_protected_anchor_buckets=runtime_same_day_protected_no_anchor_buckets,
+                protected_anchor_evaluation=protected_anchor_evaluation,
             )
             if allow_buy_no and execution.buy_no and not breakout_only
             else ([], {})
@@ -2672,7 +2804,7 @@ class TemperatureEntryCycleService:
                 event=event,
                 distribution=active_distribution,
                 forecast_snapshot=forecast_snapshot,
-                protected_predicted_buckets=same_day_protected_no_anchor_buckets,
+                protected_predicted_buckets=same_day_protected_anchor_buckets,
                 now=now,
                 fee_rate_bps=fee_rate_bps,
                 available_balance_usd=exposure.available_balance_usd,
@@ -2707,8 +2839,7 @@ class TemperatureEntryCycleService:
                 forecast_snapshot=forecast_snapshot,
                 forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
                 created_at=now,
-                protected_predicted_buckets=same_day_protected_no_anchor_buckets,
-                persisted_predicted_buckets=same_day_no_anchor.persisted_predicted_buckets,
+                protected_anchor_buckets=same_day_protected_anchor_buckets,
                 execution=execution,
                 now=now,
                 fee_rate_bps=fee_rate_bps,

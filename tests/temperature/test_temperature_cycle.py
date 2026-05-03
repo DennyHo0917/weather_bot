@@ -2561,10 +2561,10 @@ def test_temperature_entry_cycle_same_day_buy_no_raises_anchor_for_clear_warming
     }
     assert "no-token-33" not in same_day_no_tokens
     assert "no-token-34" not in same_day_no_tokens
-    assert "no-token-35" in same_day_no_tokens
+    assert "no-token-35" not in same_day_no_tokens
     assert result.same_day_no_skip_counts["upper_tail_risk_not_cleared"] == 1
     assert result.same_day_no_anchor_state is not None
-    assert result.same_day_no_anchor_state.protected_predicted_buckets == (31, 32)
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (31, 32, 33, 34)
 
 
 def test_temperature_entry_cycle_same_day_buy_no_blocks_upper_second_bucket_before_real_high_clears() -> None:
@@ -2668,13 +2668,14 @@ def test_temperature_entry_cycle_same_day_buy_no_blocks_upper_second_bucket_befo
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
     assert "no-token-33" not in same_day_no_tokens
-    assert "no-token-34" in same_day_no_tokens
+    assert "no-token-34" not in same_day_no_tokens
+    assert "no-token-36" in same_day_no_tokens
     assert result.same_day_no_skip_counts["upper_tail_risk_not_cleared"] == 1
     assert result.same_day_no_anchor_state is not None
-    assert result.same_day_no_anchor_state.protected_predicted_buckets == (31,)
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (31, 32, 33)
 
 
-def test_temperature_entry_cycle_records_multisource_anchor_correction_as_paper_only() -> None:
+def test_temperature_entry_cycle_applies_multisource_anchor_correction_to_protected_anchors() -> None:
     service = TemperatureEntryCycleService()
     target_date = date(2026, 5, 2)
     now = datetime(2026, 5, 2, 6, 30, tzinfo=UTC)
@@ -2789,17 +2790,20 @@ def test_temperature_entry_cycle_records_multisource_anchor_correction_as_paper_
     assert record.would_extend_runtime_protection is True
     assert "provider_median_above_wu_plus_one" in record.reason_codes
     assert "multiple_provider_families_above_wu_plus_two" in record.reason_codes
+    assert record.simulated_protected_anchor_buckets == [31, 32, 33, 34]
     assert "35C" in record.simulated_extra_protected_bucket_labels
+    assert result.same_day_no_anchor_state is not None
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (31, 32, 33, 34)
 
     live_same_day_tokens = {
         envelope.candidate.token_id
         for envelope in result.candidate_envelopes
         if envelope.candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
-    assert "no-token-35" in live_same_day_tokens
+    assert "no-token-35" not in live_same_day_tokens
 
 
-def test_temperature_entry_cycle_same_day_buy_no_allows_upper_second_bucket_after_real_high_clears() -> None:
+def test_temperature_entry_cycle_same_day_buy_no_allows_first_unprotected_bucket_after_real_high_clears() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 5, 2, 4, 30, tzinfo=UTC)
     target_date = date(2026, 5, 2)
@@ -2890,11 +2894,12 @@ def test_temperature_entry_cycle_same_day_buy_no_allows_upper_second_bucket_afte
         for candidate in result.planned_candidates
         if candidate.decision_reason == "same_day_prediction_outside_range_no"
     }
-    assert "no-token-33" in same_day_no_tokens
+    assert "no-token-33" not in same_day_no_tokens
+    assert "no-token-35" in same_day_no_tokens
     assert "upper_tail_risk_not_cleared" not in result.same_day_no_skip_counts
 
 
-def test_temperature_entry_cycle_same_day_buy_no_lowers_anchor_for_suppressive_weather() -> None:
+def test_temperature_entry_cycle_same_day_buy_no_keeps_raw_anchor_for_suppressive_weather() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 16, 30, tzinfo=UTC)
     target_date = date(2026, 4, 2)
@@ -3080,9 +3085,9 @@ def test_temperature_entry_cycle_same_day_buy_no_lowers_anchor_for_suppressive_w
     assert "no-token-64-65" not in same_day_no_tokens
     assert "no-token-66-67" not in same_day_no_tokens
     assert "no-token-68-69" not in same_day_no_tokens
-    assert "no-token-70-71" in same_day_no_tokens
+    assert "no-token-70-71" not in same_day_no_tokens
     assert result.same_day_no_anchor_state is not None
-    assert result.same_day_no_anchor_state.protected_predicted_buckets == (64,)
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (64, 68, 70)
 
 
 def test_temperature_entry_cycle_same_day_buy_no_skips_upper_adjacent_when_latest_near_predicted_high() -> None:

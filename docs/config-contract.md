@@ -166,12 +166,13 @@ Today they are mostly compatibility / observability fields. The active entry pat
 
 - `POLYMARKET_TEMPERATURE_MODE`
 - `POLYMARKET_TEMPERATURE_DECISION_LOG_JSONL`
-  - when configured, the decision log also receives paper-only same-day
-    high-anchor correction records. These records compare Wunderground anchors,
-    primary provider highs, official observations, and METAR context, but they
-    do not gate orders. When `buy_no` is enabled and `buy_yes` is disabled, the
-    runtime may fetch configured primary providers as audit sidecar data without
-    making primary-provider quorum a live order dependency.
+  - when configured, the decision log also receives same-day high-anchor
+    correction audit records. These records compare Wunderground anchors,
+    primary provider highs, official observations, and METAR context, and record
+    the unified protected-anchor buckets used to gate ordinary same-day `buy_no`
+    candidates. When `buy_no` is enabled and `buy_yes` is disabled, the runtime
+    may fetch configured primary providers as anchor-protection sidecar data
+    without making primary-provider quorum a live order dependency.
 - `POLYMARKET_TEMPERATURE_OBSERVATION_AUDIT_JSONL`
   - optional JSONL path for official observation audit records. When set, each
     official observation fetch appends the Wunderground snapshot and any
