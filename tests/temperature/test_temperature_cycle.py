@@ -1483,7 +1483,7 @@ def test_temperature_entry_cycle_records_same_day_yes_band_paper_basket_without_
     assert len(result.yes_band_paper_records) == 1
     record = result.yes_band_paper_records[0]
     assert record.qualified is True
-    assert record.reason == "basket_cost_below_max"
+    assert record.reason == "basket_positive_ev"
     assert record.bucket_labels == ["34C", "35C", "36C"]
     assert record.bucket_token_ids == ["yes-token-34", "yes-token-35", "yes-token-36"]
     assert record.yes_asks == [Decimal("0.05"), Decimal("0.05"), Decimal("0.05")]
@@ -1610,7 +1610,7 @@ def test_temperature_entry_cycle_yes_band_paper_requires_top_ask_depth() -> None
     assert "yes_band_paper_qualified" not in result.yes_band_paper_counts
 
 
-def test_temperature_entry_cycle_yes_band_paper_accepts_basket_cost_at_fee_buffer() -> None:
+def test_temperature_entry_cycle_yes_band_paper_rejects_non_positive_ev_at_fee_buffer() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
     event = _same_day_buy_no_event(
@@ -1670,11 +1670,12 @@ def test_temperature_entry_cycle_yes_band_paper_accepts_basket_cost_at_fee_buffe
 
     assert len(result.yes_band_paper_records) == 1
     record = result.yes_band_paper_records[0]
-    assert record.qualified is True
-    assert record.reason == "basket_cost_below_max"
+    assert record.qualified is False
+    assert record.reason == "basket_ev_non_positive"
     assert record.basket_cost == Decimal("0.96")
     assert record.basket_executable_shares == Decimal("50")
-    assert result.yes_band_paper_counts["yes_band_paper_qualified"] == 1
+    assert result.yes_band_paper_counts["yes_band_paper_basket_ev_non_positive"] == 1
+    assert "yes_band_paper_qualified" not in result.yes_band_paper_counts
 
 
 def test_temperature_entry_cycle_yes_band_paper_rejects_basket_cost_above_fee_buffer() -> None:
@@ -1826,7 +1827,7 @@ def test_temperature_entry_cycle_yes_band_paper_excludes_invalidated_leg() -> No
     assert len(result.yes_band_paper_records) == 1
     record = result.yes_band_paper_records[0]
     assert record.qualified is True
-    assert record.reason == "basket_cost_below_max"
+    assert record.reason == "basket_positive_ev"
     assert record.invalidated_bucket_labels == ["34C"]
     assert record.bucket_labels == ["35C", "36C"]
     assert record.bucket_token_ids == ["yes-token-35", "yes-token-36"]
@@ -2795,6 +2796,9 @@ def test_temperature_entry_cycle_applies_multisource_anchor_correction_to_protec
     assert "multiple_provider_families_above_wu_plus_two" in record.reason_codes
     assert record.simulated_protected_anchor_buckets == [31, 32, 33, 34]
     assert "35C" in record.simulated_extra_protected_bucket_labels
+    assert [
+        yes_record.protected_anchor_bucket for yes_record in result.yes_band_paper_records
+    ] == record.simulated_protected_anchor_buckets
     assert result.same_day_no_anchor_state is not None
     assert result.same_day_no_anchor_state.protected_predicted_buckets == (31, 32, 33, 34)
 

@@ -458,11 +458,13 @@ def _build_same_day_yes_band_paper_records(
             Decimal("0"),
         )
         ev_net_entry = None if basket_cost is None else in_band_probability - basket_cost - fee_cost
+        ev_positive = ev_net_entry is not None and ev_net_entry > 0
         qualified = (
             basket_cost is not None
             and basket_executable_shares is not None
             and basket_executable_shares > 0
             and basket_cost <= _YES_BAND_PAPER_MAX_BASKET_COST
+            and ev_positive
             and balance_sufficient
         )
         if missing_ask:
@@ -471,10 +473,12 @@ def _build_same_day_yes_band_paper_records(
             reason = "yes_ask_size_non_positive"
         elif not balance_sufficient:
             reason = "insufficient_available_balance"
-        elif qualified:
-            reason = "basket_cost_below_max"
-        else:
+        elif basket_cost is not None and basket_cost > _YES_BAND_PAPER_MAX_BASKET_COST:
             reason = "basket_cost_above_max"
+        elif not ev_positive:
+            reason = "basket_ev_non_positive"
+        else:
+            reason = "basket_positive_ev"
 
         record = TemperatureYesBandPaperRecord(
             record_id=(
@@ -2735,12 +2739,17 @@ class TemperatureEntryCycleService:
             if allow_buy_no and execution.buy_no and not breakout_only
             else ([], {})
         )
+        yes_band_protected_anchor_buckets = (
+            tuple(high_anchor_correction_paper_records[0].simulated_protected_anchor_buckets)
+            if high_anchor_correction_paper_records
+            else ()
+        )
         yes_band_paper_records, yes_band_paper_counts = (
             _build_same_day_yes_band_paper_records(
                 event=event,
                 distribution=active_distribution,
                 forecast_snapshot=forecast_snapshot,
-                protected_predicted_buckets=same_day_protected_anchor_buckets,
+                protected_predicted_buckets=yes_band_protected_anchor_buckets,
                 now=now,
                 fee_rate_bps=fee_rate_bps,
                 available_balance_usd=exposure.available_balance_usd,
