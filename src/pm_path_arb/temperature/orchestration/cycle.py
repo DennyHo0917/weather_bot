@@ -1460,29 +1460,16 @@ def _same_day_latest_near_observed_high(forecast_snapshot: ForecastSnapshot) -> 
     )
 
 
-def _same_day_effective_high_bucket(
+def _same_day_observed_anchor_guard_applies(
     *,
     event: TemperatureMarketEvent,
     forecast_snapshot: ForecastSnapshot,
     now: datetime,
-    unit: str = "C",
-) -> int | None:
-    predicted_bucket = _official_predicted_high_bucket(
-        forecast_snapshot,
-        unit=unit,
-    )
-    observation = forecast_snapshot.official_observation
-    observed_bucket = None
-    if observation is not None and observation.status == "success":
-        observed_bucket = observed_high_bucket_for_unit(
-            observation,
-            unit=unit,
-        )
-    if predicted_bucket is None:
-        return observed_bucket
-    if observed_bucket is None:
-        return predicted_bucket
-
+    predicted_bucket: int | None,
+    observed_bucket: int | None,
+) -> bool:
+    if predicted_bucket is None or observed_bucket is None or predicted_bucket <= observed_bucket:
+        return False
     trend_signal = _observation_trend_signal(forecast_snapshot)
     trend_direction = "" if trend_signal is None else str(trend_signal.get("direction") or "")
     weather_context = _latest_observation_weather_context(forecast_snapshot)
@@ -1492,36 +1479,16 @@ def _same_day_effective_high_bucket(
         forecast_snapshot=forecast_snapshot,
         now=now,
     )
-
-    if (
-        predicted_bucket > observed_bucket
-        and suppressive_weather
-        and _same_day_local_nowcast_guard_open(event=event, now=now)
-    ):
-        return observed_bucket
-    if (
-        predicted_bucket > observed_bucket
-        and trend_direction == "cooling"
+    return (
+        suppressive_weather and _same_day_local_nowcast_guard_open(event=event, now=now)
+    ) or (
+        trend_direction == "cooling"
         and minutes_to_peak is not None
         and minutes_to_peak <= 0
-    ):
-        return observed_bucket
-
-    effective_bucket = max(predicted_bucket, observed_bucket)
-    if (
-        trend_direction == "warming"
-        and observation is not None
-        and not observation.first_pullback_seen
-        and _same_day_latest_near_observed_high(forecast_snapshot)
-        and minutes_to_peak is not None
-        and minutes_to_peak > 0
-        and _same_day_weather_supports_heating(weather_context)
-    ):
-        effective_bucket += _typical_bucket_span(event=event, unit=unit)
-    return effective_bucket
+    )
 
 
-def _same_day_effective_high_anchor_buckets(
+def _same_day_base_high_anchor_buckets(
     *,
     event: TemperatureMarketEvent,
     forecast_snapshot: ForecastSnapshot,
@@ -1529,29 +1496,27 @@ def _same_day_effective_high_anchor_buckets(
     unit: str = "C",
 ) -> tuple[int, ...]:
     raw_bucket = _official_predicted_high_bucket(forecast_snapshot, unit=unit)
-    effective_bucket = _same_day_effective_high_bucket(
+    observation = forecast_snapshot.official_observation
+    observed_bucket = (
+        observed_high_bucket_for_unit(observation, unit=unit)
+        if observation is not None and observation.status == "success"
+        else None
+    )
+    if raw_bucket is None:
+        return _unique_predicted_buckets(observed_bucket)
+    if observed_bucket is None:
+        return _unique_predicted_buckets(raw_bucket)
+    if observed_bucket >= raw_bucket:
+        return _unique_predicted_buckets(raw_bucket, observed_bucket)
+    if _same_day_observed_anchor_guard_applies(
         event=event,
         forecast_snapshot=forecast_snapshot,
         now=now,
-        unit=unit,
-    )
-    if effective_bucket is None:
-        return _unique_predicted_buckets(raw_bucket)
-    if raw_bucket is None:
-        return _unique_predicted_buckets(effective_bucket)
-    if effective_bucket < raw_bucket:
-        return _unique_predicted_buckets(effective_bucket)
-    return _unique_predicted_buckets(raw_bucket, effective_bucket)
-
-
-def _same_day_effective_anchor_replaces_raw(
-    *,
-    forecast_snapshot: ForecastSnapshot,
-    anchor_buckets: tuple[int, ...],
-    unit: str,
-) -> bool:
-    raw_bucket = _official_predicted_high_bucket(forecast_snapshot, unit=unit)
-    return raw_bucket is not None and bool(anchor_buckets) and max(anchor_buckets) < raw_bucket
+        predicted_bucket=raw_bucket,
+        observed_bucket=observed_bucket,
+    ):
+        return _unique_predicted_buckets(observed_bucket, raw_bucket)
+    return _unique_predicted_buckets(raw_bucket)
 
 
 def _bucket_from_c(value_c: Decimal, *, unit: str) -> int:
@@ -1649,7 +1614,6 @@ class _SameDayProtectedAnchorEvaluation(TemperatureBaseModel):
     raw_wu_bucket: int | None = None
     observed_high_bucket: int | None = None
     latest_observed_bucket: int | None = None
-    runtime_effective_anchor_bucket: int | None = None
     corrected_anchor_bucket: int | None = None
     extra_protected_bucket_labels: list[str] = Field(default_factory=list)
     upper_protection_extra_buckets: int = 0
@@ -1702,15 +1666,9 @@ def _build_same_day_protected_anchor_evaluation(
         forecast_snapshot,
         unit=market_unit,
     )
-    runtime_effective_anchor_bucket = _same_day_effective_high_bucket(
-        event=event,
-        forecast_snapshot=forecast_snapshot,
-        now=now,
-        unit=market_unit,
-    )
     base_candidates = [
         value
-        for value in (raw_wu_bucket, observed_high_bucket, runtime_effective_anchor_bucket)
+        for value in (raw_wu_bucket, observed_high_bucket)
         if value is not None
     ]
     corrected_anchor_bucket = max(base_candidates) if base_candidates else None
@@ -1870,7 +1828,6 @@ def _build_same_day_protected_anchor_evaluation(
         raw_wu_bucket=raw_wu_bucket,
         observed_high_bucket=observed_high_bucket,
         latest_observed_bucket=latest_observed_bucket,
-        runtime_effective_anchor_bucket=runtime_effective_anchor_bucket,
         corrected_anchor_bucket=corrected_anchor_bucket,
         extra_protected_bucket_labels=extra_protected_labels,
         upper_protection_extra_buckets=upper_protection_extra_buckets,
@@ -1942,7 +1899,6 @@ def _build_high_anchor_correction_paper_records(
             raw_wu_bucket=evaluation.raw_wu_bucket,
             observed_high_bucket=evaluation.observed_high_bucket,
             latest_observed_bucket=evaluation.latest_observed_bucket,
-            runtime_effective_anchor_bucket=evaluation.runtime_effective_anchor_bucket,
             corrected_anchor_bucket=evaluation.corrected_anchor_bucket,
             runtime_protected_anchor_buckets=list(evaluation.runtime_protected_anchor_buckets),
             simulated_protected_anchor_buckets=list(evaluation.protected_anchor_buckets),
@@ -1985,44 +1941,20 @@ def _official_forecast_timeout_blocks_market(forecast_snapshot: ForecastSnapshot
     )
 
 
-def _effective_same_day_no_anchor_bucket(
-    *,
-    event: TemperatureMarketEvent,
-    forecast_snapshot: ForecastSnapshot,
-    now: datetime,
-) -> int | None:
-    market_unit = _market_reference_unit(event)
-    return _same_day_effective_high_bucket(
-        event=event,
-        forecast_snapshot=forecast_snapshot,
-        now=now,
-        unit=market_unit,
-    )
-
-
-def _same_day_protected_no_anchor_buckets(
+def _same_day_runtime_protected_anchor_buckets(
     *,
     event: TemperatureMarketEvent,
     forecast_snapshot: ForecastSnapshot,
     now: datetime,
     protected_predicted_buckets: tuple[int, ...] = (),
-    persisted_predicted_buckets: tuple[int, ...] = (),
 ) -> tuple[int, ...]:
     market_unit = _market_reference_unit(event)
-    persisted_protected_predicted_buckets = _unique_predicted_buckets(*persisted_predicted_buckets)
-    anchor_buckets = _same_day_effective_high_anchor_buckets(
+    anchor_buckets = _same_day_base_high_anchor_buckets(
         event=event,
         forecast_snapshot=forecast_snapshot,
         now=now,
         unit=market_unit,
     )
-    if _same_day_effective_anchor_replaces_raw(
-        forecast_snapshot=forecast_snapshot,
-        anchor_buckets=anchor_buckets,
-        unit=market_unit,
-    ):
-        persisted_protected_predicted_buckets = ()
-        protected_predicted_buckets = ()
     protected_predicted_buckets = _unique_predicted_buckets(
         *protected_predicted_buckets,
         *anchor_buckets,
@@ -2038,17 +1970,7 @@ def _same_day_protected_no_anchor_buckets(
     if observation is None or observation.status != "success":
         return protected_predicted_buckets
     if not observation.hourly_points:
-        effective_anchor_bucket = _effective_same_day_no_anchor_bucket(
-            event=event,
-            forecast_snapshot=forecast_snapshot,
-            now=now,
-        )
-        if not persisted_protected_predicted_buckets:
-            return _unique_predicted_buckets(effective_anchor_bucket)
-        return _unique_predicted_buckets(
-            *protected_predicted_buckets,
-            effective_anchor_bucket,
-        )
+        return protected_predicted_buckets
 
     observed_protected_buckets: list[int] = []
     running_high_bucket: int | None = None
@@ -2126,19 +2048,12 @@ def _evaluate_same_day_no_anchor(
     )
     protected_predicted_buckets = persisted_predicted_buckets
     official_forecast = forecast_snapshot.official_forecast
-    anchor_buckets = _same_day_effective_high_anchor_buckets(
+    anchor_buckets = _same_day_base_high_anchor_buckets(
         event=event,
         forecast_snapshot=forecast_snapshot,
         now=now,
         unit=market_unit,
     )
-    if _same_day_effective_anchor_replaces_raw(
-        forecast_snapshot=forecast_snapshot,
-        anchor_buckets=anchor_buckets,
-        unit=market_unit,
-    ):
-        persisted_predicted_buckets = ()
-        protected_predicted_buckets = ()
     if (
         official_forecast is None
         or official_forecast.status != "success"
@@ -2154,7 +2069,12 @@ def _evaluate_same_day_no_anchor(
         *protected_predicted_buckets,
         *anchor_buckets,
     )
-    last_seen_predicted_bucket = anchor_buckets[-1]
+    last_seen_predicted_bucket = _official_predicted_high_bucket(
+        forecast_snapshot,
+        unit=market_unit,
+    )
+    if last_seen_predicted_bucket is None:
+        last_seen_predicted_bucket = anchor_buckets[-1]
     if compatible_state is None:
         anchored_state = TemperatureSameDayNoAnchorState(
             market_event_id=event.market_event_id,
@@ -2752,12 +2672,11 @@ class TemperatureEntryCycleService:
             execution=execution,
             now=now,
         )
-        runtime_same_day_protected_no_anchor_buckets = _same_day_protected_no_anchor_buckets(
+        runtime_same_day_protected_no_anchor_buckets = _same_day_runtime_protected_anchor_buckets(
             event=event,
             forecast_snapshot=forecast_snapshot,
             now=now,
             protected_predicted_buckets=same_day_no_anchor.protected_predicted_buckets,
-            persisted_predicted_buckets=same_day_no_anchor.persisted_predicted_buckets,
         )
         protected_anchor_evaluation = (
             _build_same_day_protected_anchor_evaluation(

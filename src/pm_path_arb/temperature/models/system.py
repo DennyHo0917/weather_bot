@@ -124,6 +124,7 @@ class TemperatureHighAnchorCorrectionPaperRecord(TemperatureBaseModel):
     raw_wu_bucket: int | None = None
     observed_high_bucket: int | None = None
     latest_observed_bucket: int | None = None
+    # Backward-compatible field for records created before unified protected anchors.
     runtime_effective_anchor_bucket: int | None = None
     corrected_anchor_bucket: int | None = None
     runtime_protected_anchor_buckets: list[int] = Field(default_factory=list)

@@ -26,7 +26,6 @@ from pm_path_arb.temperature.models import (
 from pm_path_arb.temperature.orchestration.cycle import (
     _official_predicted_high_bucket,
     _same_day_buy_no_forecast_window_open,
-    _same_day_effective_high_bucket,
 )
 from pm_path_arb.temperature.orchestration import TemperatureEntryCycleService
 from pm_path_arb.temperature.risk import TemperatureExposureSnapshot, TemperatureKillSwitchState
@@ -2519,15 +2518,6 @@ def test_temperature_entry_cycle_same_day_buy_no_raises_anchor_for_clear_warming
         }
     )
 
-    assert (
-        _same_day_effective_high_bucket(
-            event=event,
-            forecast_snapshot=forecast_snapshot,
-            now=now,
-        )
-        == 32
-    )
-
     result = service.evaluate_event(
         event=event,
         distribution=_same_day_buy_no_distribution(
@@ -2625,15 +2615,6 @@ def test_temperature_entry_cycle_same_day_buy_no_blocks_upper_second_bucket_befo
                 ],
             ),
         }
-    )
-
-    assert (
-        _same_day_effective_high_bucket(
-            event=event,
-            forecast_snapshot=forecast_snapshot,
-            now=now,
-        )
-        == 31
     )
 
     result = service.evaluate_event(
@@ -3022,16 +3003,6 @@ def test_temperature_entry_cycle_same_day_buy_no_keeps_raw_anchor_for_suppressiv
         provider_disagreement_score=Decimal("0.5"),
     )
 
-    assert (
-        _same_day_effective_high_bucket(
-            event=event,
-            forecast_snapshot=forecast_snapshot,
-            now=now,
-            unit="F",
-        )
-        == 64
-    )
-
     prior_anchor = TemperatureSameDayNoAnchorState(
         market_event_id=event.market_event_id,
         city_key=event.city_key,
@@ -3087,7 +3058,7 @@ def test_temperature_entry_cycle_same_day_buy_no_keeps_raw_anchor_for_suppressiv
     assert "no-token-68-69" not in same_day_no_tokens
     assert "no-token-70-71" not in same_day_no_tokens
     assert result.same_day_no_anchor_state is not None
-    assert result.same_day_no_anchor_state.protected_predicted_buckets == (64, 68, 70)
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (68, 64, 70)
 
 
 def test_temperature_entry_cycle_same_day_buy_no_skips_upper_adjacent_when_latest_near_predicted_high() -> None:

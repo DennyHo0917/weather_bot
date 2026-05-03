@@ -31,9 +31,9 @@ Price each temperature bucket from the internal forecast distribution and trade 
     pre-generation gate.
   - clear or partly clear warming conditions before the predicted peak keep the
     raw Wunderground anchor protected and add a higher tail-risk anchor. Rain,
-    thunder, fog, or suppressive cloud after the local nowcast guard can lower
-    the runtime effective anchor to the observed high, but the raw Wunderground
-    bucket remains in the unified protected anchor set.
+    thunder, fog, or suppressive cloud after the local nowcast guard, plus
+    confirmed post-peak cooling, can add the observed-high bucket to the same
+    unified protected anchor set without replacing the raw Wunderground bucket.
   - AviationWeather METAR supplements provide tail-risk context for audit and
     stop-loss decisions when they show strong blockers such as rain, fog,
     thunder, low visibility, suppressive cloud, or near-saturated air.
@@ -43,11 +43,11 @@ Price each temperature bucket from the internal forecast distribution and trade 
     unprotected bucket above the effective protected band is also skipped. This
     dynamic upper-tail guard does not persist into the protected anchor state.
   - high-anchor protection is maintained as one unified protected-anchor set.
-    It combines the runtime effective anchor, raw Wunderground anchor, official
-    observed high, primary provider highs, and METAR trend context. This unified
-    set gates ordinary same-day `buy_no` candidate generation and protected-band
-    YES basket paper records, and is persisted in the same-day anchor state.
-    The high-anchor correction records remain as audit records for the applied
+    It combines the raw Wunderground anchor, guarded observed-high anchors,
+    primary provider highs, and METAR trend context directly. This unified set
+    gates ordinary same-day `buy_no` candidate generation and protected-band YES
+    basket paper records, and is persisted in the same-day anchor state. The
+    high-anchor correction records remain as audit records for the applied
     correction and the extra protected bucket labels.
   - when a same-day official observation is available after the local nowcast
     guard time, near-observed buckets are excluded if the official forecast high

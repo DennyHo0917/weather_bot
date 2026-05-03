@@ -359,7 +359,6 @@ class TemperaturePaperRuntime:
                 outputs={
                     "paper_only": False,
                     "applied_to_protected_anchor_buckets": True,
-                    "runtime_effective_anchor_bucket": record.runtime_effective_anchor_bucket,
                     "corrected_anchor_bucket": record.corrected_anchor_bucket,
                     "runtime_protected_anchor_buckets": record.runtime_protected_anchor_buckets,
                     "simulated_protected_anchor_buckets": record.simulated_protected_anchor_buckets,
