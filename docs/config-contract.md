@@ -170,9 +170,12 @@ Today they are mostly compatibility / observability fields. The active entry pat
     correction audit records. These records compare Wunderground anchors,
     primary provider highs, official observations, and METAR context, and record
     the unified protected-anchor buckets used to gate ordinary same-day `buy_no`
-    candidates. When `buy_no` is enabled and `buy_yes` is disabled, the runtime
-    may fetch configured primary providers as anchor-protection sidecar data
-    without making primary-provider quorum a live order dependency.
+    candidates. They also include fixed guard reasons for provider-maximum
+    upper-tail protection, Wunderground-vs-observed-high gap protection, and
+    suppressive METAR blocking of latest-near-high upper-tail protection. When
+    `buy_no` is enabled and `buy_yes` is disabled, the runtime may fetch
+    configured primary providers as anchor-protection sidecar data without
+    making primary-provider quorum a live order dependency.
 - `POLYMARKET_TEMPERATURE_OBSERVATION_AUDIT_JSONL`
   - optional JSONL path for official observation audit records. When set, each
     official observation fetch appends the Wunderground snapshot and any

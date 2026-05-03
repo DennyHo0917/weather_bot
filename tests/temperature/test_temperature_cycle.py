@@ -24,6 +24,7 @@ from pm_path_arb.temperature.models import (
     TemperatureSameDayNoAnchorState,
 )
 from pm_path_arb.temperature.orchestration.cycle import (
+    _build_same_day_protected_anchor_evaluation,
     _official_predicted_high_bucket,
     _same_day_buy_no_forecast_window_open,
 )
@@ -250,6 +251,27 @@ def _same_day_buy_no_forecast_snapshot(
         built_at=built_at,
         freshness_ok=True,
         provider_disagreement_score=Decimal("0.5"),
+    )
+
+
+def _primary_provider_forecast(
+    *,
+    provider_id: str,
+    family: str,
+    high_c: str,
+    fetched_at: datetime,
+) -> ProviderForecast:
+    return ProviderForecast(
+        provider_forecast_id=f"pf-{provider_id}-{fetched_at.isoformat()}",
+        provider_id=provider_id,
+        provider_kind=ProviderKind.PRIMARY,
+        provider_name=provider_id,
+        status=ProviderStatus.SUCCESS,
+        lifecycle_state=ForecastLifecycleState.NORMALIZED,
+        provider_timestamp=fetched_at,
+        fetched_at=fetched_at,
+        high_c=Decimal(high_c),
+        metadata={"family": family},
     )
 
 
@@ -2784,6 +2806,212 @@ def test_temperature_entry_cycle_applies_multisource_anchor_correction_to_protec
     assert "no-token-35" not in live_same_day_tokens
 
 
+def test_same_day_protected_anchor_guards_provider_max_when_provider_sample_is_deep() -> None:
+    target_date = date(2026, 5, 2)
+    now = datetime(2026, 5, 2, 6, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="singapore",
+        display_name="Singapore",
+        timezone="UTC",
+        target_date=target_date,
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="singapore",
+        target_date=target_date,
+        built_at=now,
+    )
+    assert forecast_snapshot.official_forecast is not None
+    forecast_snapshot = forecast_snapshot.model_copy(
+        update={
+            "providers": [
+                _primary_provider_forecast(
+                    provider_id="open_meteo",
+                    family="open_meteo_family",
+                    high_c="31",
+                    fetched_at=now,
+                ),
+                _primary_provider_forecast(
+                    provider_id="ecmwf",
+                    family="ecmwf_family",
+                    high_c="31",
+                    fetched_at=now,
+                ),
+                _primary_provider_forecast(
+                    provider_id="gfs",
+                    family="gfs_family",
+                    high_c="32",
+                    fetched_at=now,
+                ),
+            ],
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={
+                    "predicted_high_c": Decimal("31"),
+                    "predicted_high_ref": Decimal("31"),
+                    "metadata": {"predicted_peak_local_time": "16:00"},
+                }
+            ),
+            "official_observation": _tail_cooling_observation(
+                observation_id="obs-singapore-provider-max-guard",
+                target_date=target_date,
+                fetched_at=now,
+                observed_high_c=Decimal("31"),
+                latest_observed_temp_c=Decimal("30.2"),
+            ),
+        }
+    )
+
+    evaluation = _build_same_day_protected_anchor_evaluation(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        now=now,
+        runtime_protected_anchor_buckets=(31,),
+    )
+
+    assert evaluation.provider_median_bucket == 31
+    assert evaluation.provider_max_bucket == 32
+    assert evaluation.corrected_anchor_bucket == 31
+    assert evaluation.upper_protection_extra_buckets == 1
+    assert evaluation.protected_anchor_buckets == (31, 32)
+    assert "provider_max_guard_above_wu_plus_one" in evaluation.reason_codes
+
+
+def test_same_day_protected_anchor_guards_wu_observed_gap_upper_tail() -> None:
+    target_date = date(2026, 5, 2)
+    now = datetime(2026, 5, 2, 10, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="UTC",
+        target_date=target_date,
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="london",
+        target_date=target_date,
+        built_at=now,
+    )
+    assert forecast_snapshot.official_forecast is not None
+    forecast_snapshot = forecast_snapshot.model_copy(
+        update={
+            "providers": [
+                _primary_provider_forecast(
+                    provider_id="open_meteo",
+                    family="open_meteo_family",
+                    high_c="31",
+                    fetched_at=now,
+                )
+            ],
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={
+                    "predicted_high_c": Decimal("31"),
+                    "predicted_high_ref": Decimal("31"),
+                    "metadata": {"predicted_peak_local_time": "16:00"},
+                }
+            ),
+            "official_observation": _tail_cooling_observation(
+                observation_id="obs-london-wu-observed-gap",
+                target_date=target_date,
+                fetched_at=now,
+                observed_high_c=Decimal("29"),
+                latest_observed_temp_c=Decimal("28.5"),
+                trend_signal={
+                    "basis": "audit_only",
+                    "direction": "warming",
+                    "warming_evidence_count": 1,
+                    "cooling_evidence_count": 0,
+                    "evidence": [
+                        {"name": "forecast_gap_before_peak", "direction": "warming"}
+                    ],
+                },
+            ),
+        }
+    )
+
+    evaluation = _build_same_day_protected_anchor_evaluation(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        now=now,
+        runtime_protected_anchor_buckets=(31,),
+    )
+
+    assert evaluation.upper_protection_extra_buckets == 1
+    assert evaluation.protected_anchor_buckets == (31, 32)
+    assert "wu_observed_gap_upper_tail_guard" in evaluation.reason_codes
+
+
+def test_same_day_protected_anchor_does_not_add_near_high_extra_for_suppressive_weather() -> None:
+    target_date = date(2026, 5, 2)
+    now = datetime(2026, 5, 2, 13, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="atlanta",
+        display_name="Atlanta",
+        timezone="UTC",
+        target_date=target_date,
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="atlanta",
+        target_date=target_date,
+        built_at=now,
+    )
+    assert forecast_snapshot.official_forecast is not None
+    forecast_snapshot = forecast_snapshot.model_copy(
+        update={
+            "providers": [
+                _primary_provider_forecast(
+                    provider_id="open_meteo",
+                    family="open_meteo_family",
+                    high_c="31",
+                    fetched_at=now,
+                )
+            ],
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={
+                    "predicted_high_c": Decimal("31"),
+                    "predicted_high_ref": Decimal("31"),
+                    "metadata": {"predicted_peak_local_time": "16:00"},
+                }
+            ),
+            "official_observation": _tail_cooling_observation(
+                observation_id="obs-atlanta-suppressive-near-high",
+                target_date=target_date,
+                fetched_at=now,
+                observed_high_c=Decimal("31"),
+                latest_observed_temp_c=Decimal("31"),
+                trend_signal={
+                    "basis": "audit_only",
+                    "direction": "warming",
+                    "warming_evidence_count": 2,
+                    "cooling_evidence_count": 0,
+                    "evidence": [
+                        {"name": "latest_observation_at_observed_high", "direction": "warming"}
+                    ],
+                },
+                supplementary_observations=[
+                    {
+                        "source_name": "aviationweather.gov",
+                        "status": "success",
+                        "latest_raw_report": "METAR KATL 021330Z 16003KT 10SM -RA OVC020 31/28",
+                        "latest_cloud_cover_text": "OVC020",
+                        "latest_cloud_base_ft": 2000,
+                    }
+                ],
+            ),
+        }
+    )
+
+    evaluation = _build_same_day_protected_anchor_evaluation(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        now=now,
+        runtime_protected_anchor_buckets=(31,),
+    )
+
+    assert evaluation.weather_suppresses_heating is True
+    assert evaluation.upper_protection_extra_buckets == 0
+    assert evaluation.protected_anchor_buckets == (31,)
+    assert "latest_near_high_suppressed_by_weather" in evaluation.reason_codes
+    assert "latest_observation_near_high_without_cooling" not in evaluation.reason_codes
+
+
 def test_temperature_entry_cycle_same_day_buy_no_allows_first_unprotected_bucket_after_real_high_clears() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 5, 2, 4, 30, tzinfo=UTC)
@@ -3058,7 +3286,7 @@ def test_temperature_entry_cycle_same_day_buy_no_keeps_raw_anchor_for_suppressiv
     assert "no-token-68-69" not in same_day_no_tokens
     assert "no-token-70-71" not in same_day_no_tokens
     assert result.same_day_no_anchor_state is not None
-    assert result.same_day_no_anchor_state.protected_predicted_buckets == (68, 64, 70)
+    assert result.same_day_no_anchor_state.protected_predicted_buckets == (68, 64)
 
 
 def test_temperature_entry_cycle_same_day_buy_no_skips_upper_adjacent_when_latest_near_predicted_high() -> None:

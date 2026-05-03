@@ -73,6 +73,8 @@ _SAME_DAY_NO_FORECAST_PEAK_LEAD_TIME = timedelta(hours=2)
 _SAME_DAY_WARMING_NEAR_HIGH_C = Decimal("0.3")
 _SAME_DAY_UPPER_TAIL_RISK_CLEAR_MINUTES = 90
 _SAME_DAY_SUPPRESSIVE_CLOUD_BASE_FT = 6000
+_SAME_DAY_PROVIDER_MAX_GUARD_MIN_PROVIDERS = 3
+_SAME_DAY_WU_OBSERVED_UPPER_TAIL_GAP_BUCKETS = 2
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 _SAME_DAY_PRE_BREAKOUT_NO_REASON = "official_pre_breakout_current_bucket"
@@ -1715,6 +1717,9 @@ def _build_same_day_protected_anchor_evaluation(
             reason_codes.append("provider_median_above_wu_plus_one")
         if provider_max_bucket is not None and provider_max_bucket >= raw_wu_bucket + typical_span:
             reason_codes.append("provider_max_above_wu_plus_one")
+            if len(provider_highs) >= _SAME_DAY_PROVIDER_MAX_GUARD_MIN_PROVIDERS:
+                upper_protection_extra_buckets = max(upper_protection_extra_buckets, 1)
+                reason_codes.append("provider_max_guard_above_wu_plus_one")
 
     minutes_to_peak = _minutes_until_official_predicted_peak(
         event=event,
@@ -1740,14 +1745,26 @@ def _build_same_day_protected_anchor_evaluation(
     cooling_evidence_count = (
         0 if trend_signal is None else int(trend_signal.get("cooling_evidence_count") or 0)
     )
-    latest_near_high = _same_day_latest_near_observed_high(forecast_snapshot)
-    if latest_near_high and trend_direction != "cooling":
-        upper_protection_extra_buckets = max(upper_protection_extra_buckets, 1)
-        reason_codes.append("latest_observation_near_high_without_cooling")
-
     weather_context = _latest_observation_weather_context(forecast_snapshot)
     weather_supports_heating = _same_day_weather_supports_heating(weather_context)
     weather_suppresses_heating = _same_day_weather_suppresses_heating(weather_context)
+    if (
+        raw_wu_bucket is not None
+        and observed_high_bucket is not None
+        and trend_direction != "cooling"
+        and not weather_suppresses_heating
+        and raw_wu_bucket - observed_high_bucket
+        >= _SAME_DAY_WU_OBSERVED_UPPER_TAIL_GAP_BUCKETS * typical_span
+    ):
+        upper_protection_extra_buckets = max(upper_protection_extra_buckets, 1)
+        reason_codes.append("wu_observed_gap_upper_tail_guard")
+    latest_near_high = _same_day_latest_near_observed_high(forecast_snapshot)
+    if latest_near_high and trend_direction != "cooling":
+        if weather_suppresses_heating:
+            reason_codes.append("latest_near_high_suppressed_by_weather")
+        else:
+            upper_protection_extra_buckets = max(upper_protection_extra_buckets, 1)
+            reason_codes.append("latest_observation_near_high_without_cooling")
     if (
         weather_supports_heating
         and trend_direction != "cooling"

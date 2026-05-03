@@ -49,6 +49,13 @@ Price each temperature bucket from the internal forecast distribution and trade 
     basket paper records, and is persisted in the same-day anchor state. The
     high-anchor correction records remain as audit records for the applied
     correction and the extra protected bucket labels.
+  - provider highs can add upper-tail protection through either provider median
+    support or, when at least three primary provider highs are present, a highest
+    provider bucket that is one typical bucket above Wunderground. If there is
+    neither a cooling trend nor suppressive METAR context and Wunderground is at
+    least two typical buckets above the observed high, the next higher
+    Wunderground bucket is also protected. Suppressive METAR context prevents
+    latest-near-high alone from adding that extra upper bucket.
   - when a same-day official observation is available after the local nowcast
     guard time, near-observed buckets are excluded if the official forecast high
     is still far above the observed high.
