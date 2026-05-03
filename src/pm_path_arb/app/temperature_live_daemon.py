@@ -1775,6 +1775,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     if bucket.no_token_id is not None:
                         updates["no_best_bid"] = None
                         updates["no_best_ask"] = None
+                        updates["no_bid_levels"] = ()
+                        updates["no_ask_levels"] = ()
                         try:
                             no_book = self._get_cached_orderbook(
                                 bucket.no_token_id,
@@ -1782,6 +1784,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
                             )
                             updates["no_best_bid"] = no_book.best_bid
                             updates["no_best_ask"] = no_book.best_ask
+                            no_orderbook = getattr(no_book, "orderbook", None)
+                            updates["no_bid_levels"] = self._copy_price_levels(
+                                getattr(no_orderbook, "bids", ())
+                            )
+                            updates["no_ask_levels"] = self._copy_price_levels(
+                                getattr(no_orderbook, "asks", ())
+                            )
                         except Exception:
                             pass
                     refreshed_buckets.append(
@@ -1834,6 +1843,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     updates = {
                         "no_best_bid": None,
                         "no_best_ask": None,
+                        "no_bid_levels": (),
+                        "no_ask_levels": (),
                     }
                     try:
                         no_book = self._get_cached_orderbook(
@@ -1843,6 +1854,13 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         )
                         updates["no_best_bid"] = no_book.best_bid
                         updates["no_best_ask"] = no_book.best_ask
+                        no_orderbook = getattr(no_book, "orderbook", None)
+                        updates["no_bid_levels"] = self._copy_price_levels(
+                            getattr(no_orderbook, "bids", ())
+                        )
+                        updates["no_ask_levels"] = self._copy_price_levels(
+                            getattr(no_orderbook, "asks", ())
+                        )
                     except Exception:
                         pass
                     refreshed_buckets.append(bucket.model_copy(update=updates))

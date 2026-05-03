@@ -2,6 +2,7 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
 from pm_path_arb.common.types import Side
+from pm_path_arb.domain.value_objects.price_level import PriceLevel
 from pm_path_arb.temperature.config import (
     TemperatureExecutionConfig,
     TemperatureForecastConfig,
@@ -378,6 +379,12 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
                     update={
                         "no_best_bid": Decimal("0.49"),
                         "no_best_ask": Decimal("0.50"),
+                        "no_bid_levels": (
+                            PriceLevel(price=Decimal("0.49"), quantity=Decimal("4")),
+                        ),
+                        "no_ask_levels": (
+                            PriceLevel(price=Decimal("0.50"), quantity=Decimal("3")),
+                        ),
                     }
                 )
                 if bucket.bucket_label == "21C"
@@ -446,8 +453,10 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
     opened_records = journal_store.load_pre_breakout_paper_records()
     assert [record.state for record in opened_records] == [
         PreBreakoutPaperState.OPENED,
-        PreBreakoutPaperState.OPENED,
     ]
+    assert {record.channel for record in opened_records} == {"taker"}
+    assert opened_records[0].payload["no_best_ask_size"] == "3"
+    assert opened_records[0].payload["taker_executable_size"] == "3"
 
     settled_input = open_input.model_copy(
         update={
@@ -475,12 +484,10 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
     records = journal_store.load_pre_breakout_paper_records()
     assert [record.state for record in records] == [
         PreBreakoutPaperState.OPENED,
-        PreBreakoutPaperState.OPENED,
-        PreBreakoutPaperState.SETTLED,
         PreBreakoutPaperState.SETTLED,
     ]
     settled_records = [record for record in records if record.state is PreBreakoutPaperState.SETTLED]
-    assert {record.channel for record in settled_records} == {"maker", "taker"}
+    assert {record.channel for record in settled_records} == {"taker"}
     assert {record.outcome for record in settled_records} == {"won"}
     assert {record.reason for record in settled_records} == {
         "official_observation_breakout_reached"
@@ -489,7 +496,6 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
     assert {record.final_observed_high_bucket for record in settled_records} == {22}
     assert {record.pnl_per_share for record in settled_records} == {
         Decimal("0.50"),
-        Decimal("0.51"),
     }
 
 

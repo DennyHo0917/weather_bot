@@ -88,7 +88,10 @@ class TemperaturePreBreakoutPaperRecord(TemperatureBaseModel):
     yes_best_ask: Decimal | None = None
     no_best_bid: Decimal | None = None
     no_best_ask: Decimal | None = None
+    no_best_bid_size: Decimal | None = None
+    no_best_ask_size: Decimal | None = None
     taker_entry_price: Decimal | None = None
+    taker_executable_size: Decimal | None = None
     taker_fee_cost: Decimal | None = None
     taker_ev_net_entry: Decimal | None = None
     taker_qualified: bool = False

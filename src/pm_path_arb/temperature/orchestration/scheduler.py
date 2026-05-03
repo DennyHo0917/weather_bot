@@ -101,16 +101,7 @@ def _pre_breakout_channel_entries(
                 record.taker_reason,
             )
         )
-    if record.maker_qualified and record.maker_entry_price is not None:
-        entries.append(
-            (
-                "maker",
-                record.maker_entry_price,
-                record.maker_fee_cost or Decimal("0"),
-                record.maker_ev_net_entry,
-                record.maker_reason,
-            )
-        )
+    # Maker quotes are diagnostics here; without a fill source they are not positions.
     return entries
 
 
@@ -163,6 +154,9 @@ def _append_pre_breakout_paper_openings(
                         "yes_best_ask": record.yes_best_ask,
                         "no_best_bid": record.no_best_bid,
                         "no_best_ask": record.no_best_ask,
+                        "no_best_bid_size": record.no_best_bid_size,
+                        "no_best_ask_size": record.no_best_ask_size,
+                        "taker_executable_size": record.taker_executable_size,
                         "trend_direction": record.trend_direction,
                         "warming_evidence_count": record.warming_evidence_count,
                         "cooling_evidence_count": record.cooling_evidence_count,

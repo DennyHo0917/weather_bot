@@ -65,6 +65,7 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 1
 _YES_BAND_PAPER_MAX_BASKET_COST = Decimal("0.96")
+_PRE_BREAKOUT_PAPER_SIMULATED_SIZE = Decimal("1")
 _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
@@ -591,19 +592,43 @@ def _pre_breakout_taker_evaluation(
     breakout_probability: Decimal,
     execution: TemperatureExecutionConfig,
     fee_rate_bps: Decimal,
-) -> tuple[Decimal | None, Decimal | None, Decimal | None, bool, str]:
+) -> tuple[Decimal | None, Decimal | None, Decimal | None, Decimal | None, bool, str]:
     entry_price = no_bucket.best_ask
     if entry_price is None:
-        return None, None, None, False, "no_ask_missing"
+        return None, None, None, None, False, "no_ask_missing"
     if entry_price <= 0:
-        return entry_price, None, None, False, "no_ask_non_positive"
+        return entry_price, None, None, None, False, "no_ask_non_positive"
     fee_cost = estimate_fee_cost(entry_price, fee_rate_bps=fee_rate_bps)
     ev_net_entry = (breakout_probability * _BUY_NO_EXIT_PRICE) - entry_price - fee_cost
     if entry_price > execution.pre_breakout_taker_buy_no_max_entry_price:
-        return entry_price, fee_cost, ev_net_entry, False, "no_ask_above_max"
+        return entry_price, fee_cost, ev_net_entry, None, False, "no_ask_above_max"
+    executable_size = _top_of_book_size(no_bucket.ask_levels, entry_price)
+    if executable_size is None:
+        return entry_price, fee_cost, ev_net_entry, None, False, "no_ask_depth_missing"
+    if executable_size < _PRE_BREAKOUT_PAPER_SIMULATED_SIZE:
+        return (
+            entry_price,
+            fee_cost,
+            ev_net_entry,
+            executable_size,
+            False,
+            "no_ask_depth_insufficient",
+        )
     if ev_net_entry <= 0:
-        return entry_price, fee_cost, ev_net_entry, False, "breakout_ev_non_positive"
-    return entry_price, fee_cost, ev_net_entry, True, "qualified"
+        return entry_price, fee_cost, ev_net_entry, executable_size, False, "breakout_ev_non_positive"
+    return entry_price, fee_cost, ev_net_entry, executable_size, True, "qualified"
+
+
+def _top_of_book_size(levels: tuple[PriceLevel, ...], price: Decimal | None) -> Decimal | None:
+    if price is None:
+        return None
+    total = Decimal("0")
+    for level in levels:
+        if level.price == price:
+            total += level.quantity
+    if total <= 0:
+        return None
+    return total
 
 
 def _pre_breakout_maker_entry_price(
@@ -776,7 +801,7 @@ def _build_pre_breakout_paper_records(
         breakout_threshold_bucket=breakout_threshold_bucket,
         unit=market_unit,
     )
-    taker_price, taker_fee, taker_ev, taker_qualified, taker_reason = (
+    taker_price, taker_fee, taker_ev, taker_executable_size, taker_qualified, taker_reason = (
         _pre_breakout_taker_evaluation(
             no_bucket=no_bucket,
             breakout_probability=breakout_probability,
@@ -827,7 +852,10 @@ def _build_pre_breakout_paper_records(
         yes_best_ask=target_bucket.best_ask,
         no_best_bid=no_bucket.best_bid,
         no_best_ask=no_bucket.best_ask,
+        no_best_bid_size=_top_of_book_size(no_bucket.bid_levels, no_bucket.best_bid),
+        no_best_ask_size=_top_of_book_size(no_bucket.ask_levels, no_bucket.best_ask),
         taker_entry_price=taker_price,
+        taker_executable_size=taker_executable_size,
         taker_fee_cost=taker_fee,
         taker_ev_net_entry=taker_ev,
         taker_qualified=taker_qualified,

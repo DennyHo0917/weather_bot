@@ -1834,6 +1834,12 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
                     update={
                         "no_best_bid": Decimal("0.68"),
                         "no_best_ask": Decimal("0.70"),
+                        "no_bid_levels": (
+                            PriceLevel(price=Decimal("0.68"), quantity=Decimal("7")),
+                        ),
+                        "no_ask_levels": (
+                            PriceLevel(price=Decimal("0.70"), quantity=Decimal("5")),
+                        ),
                     }
                 )
                 if bucket.bucket_label == "31C"
@@ -1924,6 +1930,9 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     assert record.reason == "qualified"
     assert record.taker_qualified is True
     assert record.taker_entry_price == Decimal("0.70")
+    assert record.no_best_bid_size == Decimal("7")
+    assert record.no_best_ask_size == Decimal("5")
+    assert record.taker_executable_size == Decimal("5")
     assert record.taker_fee_cost == Decimal("0.010500")
     assert record.taker_ev_net_entry == Decimal("0.180500")
     assert record.taker_reason == "qualified"
@@ -2244,6 +2253,9 @@ def test_temperature_entry_cycle_pre_breakout_uses_current_range_bucket_for_fahr
     assert record.breakout_threshold_bucket == 62
     assert record.breakout_probability == Decimal("1")
     assert record.no_token_id == "no-token-60-61"
+    assert record.taker_qualified is False
+    assert record.taker_reason == "no_ask_depth_missing"
+    assert record.maker_qualified is True
 
 
 def test_temperature_entry_cycle_same_day_buy_no_requires_official_observation() -> None:

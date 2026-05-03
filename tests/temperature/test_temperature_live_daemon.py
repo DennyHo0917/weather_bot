@@ -5105,6 +5105,10 @@ def test_env_driven_temperature_live_cycle_runner_overlays_live_yes_orderbook_de
             "token-1": {
                 "bids": [(Decimal("0.33"), Decimal("30"))],
                 "asks": [(Decimal("0.37"), Decimal("20"))],
+            },
+            "token-1-no": {
+                "bids": [(Decimal("0.62"), Decimal("12"))],
+                "asks": [(Decimal("0.66"), Decimal("9"))],
             }
         },
         fee_rates_by_token_id={
@@ -5121,6 +5125,10 @@ def test_env_driven_temperature_live_cycle_runner_overlays_live_yes_orderbook_de
     assert bucket.best_ask == Decimal("0.37")
     assert bucket.bid_levels == (PriceLevel(price=Decimal("0.33"), quantity=Decimal("30")),)
     assert bucket.ask_levels == (PriceLevel(price=Decimal("0.37"), quantity=Decimal("20")),)
+    assert bucket.no_best_bid == Decimal("0.62")
+    assert bucket.no_best_ask == Decimal("0.66")
+    assert bucket.no_bid_levels == (PriceLevel(price=Decimal("0.62"), quantity=Decimal("12")),)
+    assert bucket.no_ask_levels == (PriceLevel(price=Decimal("0.66"), quantity=Decimal("9")),)
 
 
 def test_env_driven_temperature_live_cycle_runner_clears_split_forecast_no_quotes_when_live_book_missing() -> None:
@@ -5260,6 +5268,8 @@ def test_env_driven_temperature_live_cycle_runner_does_not_fetch_missing_no_book
     bucket = refreshed_inputs[0].event.buckets[0]
     assert bucket.no_best_bid is None
     assert bucket.no_best_ask is None
+    assert bucket.no_bid_levels == ()
+    assert bucket.no_ask_levels == ()
     assert not orderbook_cache.get_called
     assert orderbook_cache.prefetch_calls == [
         {

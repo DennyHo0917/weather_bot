@@ -64,10 +64,11 @@ Price each temperature bucket from the internal forecast distribution and trade 
   - record separate taker and maker qualification fields so the two alpha ideas
     can be evaluated independently; default paper entry caps are 0.80 for taker
     and 0.70 for maker.
-  - qualified taker and maker entries are tracked in an append-only paper
-    journal from `opened` through `settled` records with simulated PnL. A
-    breakout above the target bucket settles NO as won immediately; non-breakout
-    positions wait for finalized observations.
+  - qualified taker entries require visible NO ask depth for the simulated size
+    and are tracked in an append-only paper journal from `opened` through
+    `settled` records with simulated PnL. Maker quotes remain diagnostics unless
+    a real fill source is added. A breakout above the target bucket settles NO
+    as won immediately; non-breakout positions wait for finalized observations.
 - Pullback `buy_no`
   - triggered from the first official pullback that invalidates higher buckets.
 - `buy_yes`

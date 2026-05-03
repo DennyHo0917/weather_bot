@@ -37,7 +37,10 @@ the same fee-adjusted EV before risk approval.
 - Pre-breakout paper observations are also kept out of `ExecutionIntent`
   generation. They record hypothetical taker and maker `buy_no` entry prices
   for the current observed-high bucket before the official forecast predicted
-  peak local time, but live execution ignores them.
+  peak local time, but live execution ignores them. A taker paper lifecycle entry
+  requires visible NO ask depth for the simulated size. A maker paper quote is
+  diagnostic only unless a real fill source is added, so it is not recorded as
+  an opened position.
 
 ## Repricing
 
