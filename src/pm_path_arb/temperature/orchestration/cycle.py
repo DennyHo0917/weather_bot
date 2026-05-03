@@ -75,6 +75,7 @@ _SAME_DAY_UPPER_TAIL_RISK_CLEAR_MINUTES = 90
 _SAME_DAY_SUPPRESSIVE_CLOUD_BASE_FT = 6000
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
+_SAME_DAY_PRE_BREAKOUT_NO_REASON = "official_pre_breakout_current_bucket"
 
 
 def _increment_same_day_no_skip(
@@ -890,6 +891,119 @@ def _build_pre_breakout_paper_records(
     if qualified:
         _increment_same_day_no_skip(counts, "pre_breakout_paper_qualified")
     return [record], counts
+
+
+def _build_pre_breakout_no_candidates(
+    *,
+    event: TemperatureMarketEvent,
+    records: list[TemperaturePreBreakoutPaperRecord],
+    forecast_snapshot_id: str,
+    created_at: datetime,
+    execution: TemperatureExecutionConfig,
+    order_shares: Decimal | None,
+) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
+    if order_shares is None or order_shares <= 0:
+        return [], [], []
+    buckets_by_no_token: dict[str, tuple[int, TemperatureBucketMarket]] = {}
+    market_unit = _market_reference_unit(event)
+    for bucket_index, bucket in enumerate(event.buckets):
+        no_bucket = bucket.as_no_bucket()
+        if no_bucket is not None:
+            buckets_by_no_token[no_bucket.token_id] = (bucket_index, no_bucket)
+
+    fair_values: list[BucketFairValue] = []
+    envelopes: list[CandidateEnvelope] = []
+    scores: list[ScoredTemperatureOpportunity] = []
+    for record in records:
+        if not record.taker_qualified or record.taker_entry_price is None:
+            continue
+        if record.taker_executable_size is None or record.taker_executable_size < order_shares:
+            continue
+        bucket_match = buckets_by_no_token.get(record.no_token_id)
+        if bucket_match is None:
+            continue
+        bucket_index, no_bucket = bucket_match
+        entry_price = record.taker_entry_price
+        if entry_price <= 0 or entry_price > execution.pre_breakout_taker_buy_no_max_entry_price:
+            continue
+        breakout_probability = record.breakout_probability or Decimal("0")
+        fee_cost = record.taker_fee_cost or Decimal("0")
+        fair_value_amount = breakout_probability * _BUY_NO_EXIT_PRICE
+        ev_net_entry = record.taker_ev_net_entry or (fair_value_amount - entry_price - fee_cost)
+        if ev_net_entry <= 0:
+            continue
+        target_exit = _BUY_NO_EXIT_PRICE - (
+            Decimal(execution.exit_buffer_ticks) * no_bucket.tick_size
+        )
+        pricing_id = f"{forecast_snapshot_id}:{no_bucket.token_id}:pre_breakout"
+        fair_value = BucketFairValue(
+            pricing_id=pricing_id,
+            token_id=no_bucket.token_id,
+            bucket_probability=breakout_probability,
+            fair_value=fair_value_amount,
+            entry_price_target=entry_price,
+            exit_price_target=max(Decimal("0"), target_exit),
+            ev_net_entry=ev_net_entry,
+            ev_net_exit=Decimal("1"),
+            explanation={
+                "provider_ids": [],
+                "fee_cost": fee_cost,
+                "fill_penalty": Decimal("0"),
+                "stale_penalty": Decimal("0"),
+                "formula_version": "buy_no_pre_breakout_v1",
+                "entry_price_assumption": entry_price,
+                "exit_price_assumption": _BUY_NO_EXIT_PRICE,
+            },
+        )
+        fair_values.append(fair_value)
+
+        lower, upper = no_bucket.integer_bounds(unit=market_unit)
+        bucket_width = 1 if lower is None or upper is None else max(upper - lower + 1, 1)
+        candidate = TradeCandidate(
+            candidate_id=f"{event.market_event_id}:{no_bucket.token_id}:pre-breakout",
+            city_key=event.city_key,
+            target_date=event.target_date,
+            token_id=no_bucket.token_id,
+            side="buy_no",
+            fair_value=fair_value_amount,
+            market_price=entry_price,
+            edge=fair_value_amount - entry_price - fee_cost,
+            ev_net=ev_net_entry,
+            forecast_snapshot_id=forecast_snapshot_id,
+            state=CandidateState.PRICED,
+            decision_reason=_SAME_DAY_PRE_BREAKOUT_NO_REASON,
+        )
+        envelopes.append(
+            CandidateEnvelope(
+                candidate=candidate,
+                event=event,
+                bucket=no_bucket,
+                fair_value=fair_value,
+                bucket_index=bucket_index,
+                bucket_width_c=bucket_width,
+                expected_entry_price=entry_price,
+            )
+        )
+        scores.append(
+            ScoredTemperatureOpportunity(
+                score_id=f"score:{event.market_event_id}:{no_bucket.token_id}:pre-breakout",
+                market_event_id=event.market_event_id,
+                city_key=event.city_key,
+                target_date=event.target_date,
+                token_id=no_bucket.token_id,
+                estimate_id=f"{forecast_snapshot_id}:pre-breakout",
+                pricing_id=pricing_id,
+                bucket_probability=breakout_probability,
+                entry_ev_net=ev_net_entry,
+                confidence_score=breakout_probability,
+                execution_score=Decimal("1"),
+                final_score=ev_net_entry,
+                rank_within_event=0,
+                suppression_reasons=[],
+                created_at=created_at,
+            )
+        )
+    return fair_values, envelopes, _rank_scores(scores)
 
 
 def _same_day_buy_no_forecast_window_block_reason(
@@ -2448,7 +2562,8 @@ class TemperatureEntryCycleService:
             _increment_same_day_no_skip(same_day_no_skip_counts, "cycle_allow_buy_no_false")
         elif breakout_only:
             _increment_same_day_no_skip(same_day_no_skip_counts, "breakout_only")
-        pre_breakout_paper_records, pre_breakout_paper_counts = (
+        pre_breakout_live_enabled = risk.pre_breakout_order_shares is not None
+        pre_breakout_signal_records, pre_breakout_signal_counts = (
             _build_pre_breakout_paper_records(
                 event=event,
                 distribution=distribution,
@@ -2460,8 +2575,14 @@ class TemperatureEntryCycleService:
             if allow_buy_no
             and execution.buy_no
             and not breakout_only
-            and execution.pre_breakout_paper_enabled
+            and (execution.pre_breakout_paper_enabled or pre_breakout_live_enabled)
             else ([], {})
+        )
+        pre_breakout_paper_records = (
+            pre_breakout_signal_records if execution.pre_breakout_paper_enabled else []
+        )
+        pre_breakout_paper_counts = (
+            pre_breakout_signal_counts if execution.pre_breakout_paper_enabled else {}
         )
         high_anchor_correction_paper_records: list[TemperatureHighAnchorCorrectionPaperRecord] = []
         high_anchor_correction_paper_counts: dict[str, int] = {}
@@ -2598,6 +2719,20 @@ class TemperatureEntryCycleService:
         )
         if same_day_no_fair_values:
             fair_values.extend(same_day_no_fair_values)
+        pre_breakout_no_fair_values, pre_breakout_no_envelopes, pre_breakout_no_scores = (
+            _build_pre_breakout_no_candidates(
+                event=event,
+                records=pre_breakout_signal_records,
+                forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
+                created_at=now,
+                execution=execution,
+                order_shares=risk.pre_breakout_order_shares,
+            )
+            if allow_buy_no and not breakout_only and pre_breakout_live_enabled
+            else ([], [], [])
+        )
+        if pre_breakout_no_fair_values:
+            fair_values.extend(pre_breakout_no_fair_values)
         no_fair_values_by_token = {
             fair_value.token_id: fair_value for fair_value in invalidated_no_fair_values
         }
@@ -2616,6 +2751,9 @@ class TemperatureEntryCycleService:
         additional_candidates: list[CandidateEnvelope] = []
         if same_day_no_envelopes:
             scored_opportunities.extend(same_day_no_scores)
+        if pre_breakout_no_envelopes:
+            additional_candidates.extend(pre_breakout_no_envelopes)
+            scored_opportunities.extend(pre_breakout_no_scores)
         if breakout_no_envelopes:
             breakout_token_ids = {
                 envelope.candidate.token_id for envelope in breakout_no_envelopes
@@ -2636,7 +2774,7 @@ class TemperatureEntryCycleService:
             scored_opportunities.extend(breakout_no_scores)
         elif same_day_no_envelopes:
             additional_candidates.extend(same_day_no_envelopes)
-        if breakout_no_envelopes or same_day_no_envelopes:
+        if breakout_no_envelopes or same_day_no_envelopes or pre_breakout_no_envelopes:
             scored_opportunities = _rank_scores(scored_opportunities)
         candidate_envelopes = self._candidate_selector.build_candidates(
             event=event,

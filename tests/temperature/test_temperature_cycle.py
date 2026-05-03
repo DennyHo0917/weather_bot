@@ -1943,6 +1943,45 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     assert result.pre_breakout_paper_counts["pre_breakout_paper_record"] == 1
     assert result.pre_breakout_paper_counts["pre_breakout_paper_qualified"] == 1
 
+    live_result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            pre_breakout_taker_buy_no_max_entry_price=Decimal("0.80"),
+            pre_breakout_maker_buy_no_max_entry_price=Decimal("0.70"),
+        ),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            pre_breakout_order_shares=Decimal("5"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        fee_rate_bps=Decimal("500"),
+    )
+
+    assert len(live_result.execution_intents) == 1
+    live_intent = live_result.execution_intents[0]
+    assert live_intent.reason == "buy_no_same_day_pre_breakout_entry"
+    assert live_intent.token_id == "no-token-31"
+    assert live_intent.price == Decimal("0.70")
+    assert live_intent.size == Decimal("5.000000")
+    assert live_intent.maker_only is False
+
 
 def test_temperature_entry_cycle_pre_breakout_skips_open_low_bucket_below_exact_current_high() -> None:
     service = TemperatureEntryCycleService()

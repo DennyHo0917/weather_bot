@@ -37,6 +37,9 @@ from pm_path_arb.temperature.types import (
 
 _MAX_SUBMISSION_FAILURE_REASON_CHARS = 400
 _MARKETABLE_BUY_MIN_NOTIONAL_USD = Decimal("1")
+_PRE_BREAKOUT_ORDER_METADATA = (
+    "0x" + "pm-path-arb:pre-breakout".encode("ascii").hex().ljust(64, "0")
+)
 _USDC_SCALE = Decimal("1000000")
 _SIZE_QUANT = Decimal("0.000001")
 _EXECUTION_BATCH_TELEMETRY_SLOW_MS = 250.0
@@ -154,10 +157,10 @@ def _effective_spend_limit_usd(*, balance_usd: Decimal | None, allowance_usd: De
     return max(min(balance_usd, allowance_usd), Decimal("0"))
 
 
-def _extract_best_price(levels: Any, *, is_bid: bool) -> Decimal | None:
+def _extract_best_price_and_size(levels: Any, *, is_bid: bool) -> tuple[Decimal | None, Decimal | None]:
     if not isinstance(levels, list):
-        return None
-    prices: list[Decimal] = []
+        return None, None
+    quantities_by_price: dict[Decimal, Decimal] = {}
     for level in levels:
         if not isinstance(level, dict):
             continue
@@ -165,20 +168,30 @@ def _extract_best_price(levels: Any, *, is_bid: bool) -> Decimal | None:
         if raw_price in (None, ""):
             continue
         try:
-            prices.append(parse_decimal(raw_price))
+            price = parse_decimal(raw_price)
+            quantity = parse_decimal(level.get("size", level.get("quantity", "0")))
         except Exception:
             continue
-    if not prices:
-        return None
-    return max(prices) if is_bid else min(prices)
+        quantities_by_price[price] = quantities_by_price.get(price, Decimal("0")) + quantity
+    if not quantities_by_price:
+        return None, None
+    best_price = max(quantities_by_price) if is_bid else min(quantities_by_price)
+    return best_price, quantities_by_price.get(best_price)
 
 
 def _extract_best_bid_ask(payload: Any) -> tuple[Decimal | None, Decimal | None]:
-    if not isinstance(payload, dict):
-        return None, None
-    best_bid = _extract_best_price(payload.get("bids"), is_bid=True)
-    best_ask = _extract_best_price(payload.get("asks"), is_bid=False)
+    best_bid, best_ask, _best_bid_size, _best_ask_size = _extract_best_bid_ask_with_sizes(payload)
     return best_bid, best_ask
+
+
+def _extract_best_bid_ask_with_sizes(
+    payload: Any,
+) -> tuple[Decimal | None, Decimal | None, Decimal | None, Decimal | None]:
+    if not isinstance(payload, dict):
+        return None, None, None, None
+    best_bid, best_bid_size = _extract_best_price_and_size(payload.get("bids"), is_bid=True)
+    best_ask, best_ask_size = _extract_best_price_and_size(payload.get("asks"), is_bid=False)
+    return best_bid, best_ask, best_bid_size, best_ask_size
 
 
 def _floor_size(value: Decimal) -> Decimal:
@@ -192,6 +205,14 @@ def _is_breakout_buy_entry_order(order: TemperatureOrder) -> bool:
         order.side is Side.BUY
         and order.position_id is None
         and order.entry_source is TemperatureEntrySource.BREAKOUT
+    )
+
+
+def _is_pre_breakout_buy_entry_order(order: TemperatureOrder) -> bool:
+    return (
+        order.side is Side.BUY
+        and order.position_id is None
+        and order.entry_source is TemperatureEntrySource.PRE_BREAKOUT
     )
 
 
@@ -449,13 +470,17 @@ class TemperatureLiveExecutionExecutor:
                 tick_size=bucket.tick_size,
             )
             try:
+                order_args = {
+                    "token_id": intent.token_id,
+                    "price": str(attempt_order.price),
+                    "size": str(attempt_order.original_size),
+                    "side": self._resolve_side(attempt_order.side),
+                }
+                metadata = self._order_metadata(attempt_order)
+                if metadata is not None:
+                    order_args["metadata"] = metadata
                 payload = self._trading_client.create_and_submit_order(
-                    {
-                        "token_id": intent.token_id,
-                        "price": str(attempt_order.price),
-                        "size": str(attempt_order.original_size),
-                        "side": self._resolve_side(attempt_order.side),
-                    },
+                    order_args,
                     options=submission_options,
                     order_type=attempt_order_type,
                 )
@@ -551,17 +576,30 @@ class TemperatureLiveExecutionExecutor:
         order_types = self._candidate_order_types(order)
         best_bid: Decimal | None = None
         best_ask: Decimal | None = None
+        best_ask_size: Decimal | None = None
         book_failure_reason: str | None = None
         orderbook_checked = False
 
         if order.side is Side.BUY:
-            best_bid, best_ask, book_failure_reason, orderbook_checked = self._load_live_best_bid_ask(
-                order.token_id
-            )
+            (
+                best_bid,
+                best_ask,
+                _best_bid_size,
+                best_ask_size,
+                book_failure_reason,
+                orderbook_checked,
+            ) = self._load_live_top_of_book(order.token_id)
             if book_failure_reason is not None:
                 return [], book_failure_reason
             if orderbook_checked and best_ask is None:
                 return [], "orderbook_missing_asks"
+            if _is_pre_breakout_buy_entry_order(order):
+                if best_ask is None:
+                    return [], "pre_breakout_no_ask_missing"
+                if best_ask > order.price:
+                    return [], "pre_breakout_no_ask_above_entry_price"
+                if best_ask_size is None or best_ask_size < order.original_size:
+                    return [], "pre_breakout_no_ask_depth_insufficient"
 
         spend_limit_usd = self._effective_collateral_spend_limit_usd() if order.side is Side.BUY else None
         attempts: list[dict[str, Any]] = []
@@ -574,6 +612,8 @@ class TemperatureLiveExecutionExecutor:
                     price = min(best_ask + bucket.tick_size, Decimal("0.99"))
                 elif best_bid is not None and best_bid > 0:
                     price = best_bid
+            elif _is_pre_breakout_buy_entry_order(order) and best_ask is not None:
+                price = min(best_ask, order.price)
 
             if price <= 0 or price >= 1:
                 latest_skip_reason = "non_tradable_submission_price"
@@ -611,30 +651,32 @@ class TemperatureLiveExecutionExecutor:
 
     def _candidate_order_types(self, order: TemperatureOrder) -> list[str]:
         default_order_type = str(self._order_type).upper()
+        if _is_pre_breakout_buy_entry_order(order):
+            return ["FAK"]
         if _is_breakout_buy_entry_order(order):
             if default_order_type == "FAK":
                 return ["FAK"]
             return ["FAK", default_order_type]
         return [default_order_type]
 
-    def _load_live_best_bid_ask(
+    def _load_live_top_of_book(
         self,
         token_id: str,
-    ) -> tuple[Decimal | None, Decimal | None, str | None, bool]:
+    ) -> tuple[Decimal | None, Decimal | None, Decimal | None, Decimal | None, str | None, bool]:
         if self._public_client is None:
-            return None, None, None, False
+            return None, None, None, None, None, False
         get_orderbook = getattr(self._public_client, "get_orderbook", None)
         if not callable(get_orderbook):
-            return None, None, None, False
+            return None, None, None, None, None, False
         try:
             payload = get_orderbook(token_id)
         except Exception as exc:
             reason = _submission_failure_reason(exc).lower()
             if "does not exist" in reason:
-                return None, None, "orderbook_not_found", False
-            return None, None, None, False
-        best_bid, best_ask = _extract_best_bid_ask(payload)
-        return best_bid, best_ask, None, True
+                return None, None, None, None, "orderbook_not_found", False
+            return None, None, None, None, None, False
+        best_bid, best_ask, best_bid_size, best_ask_size = _extract_best_bid_ask_with_sizes(payload)
+        return best_bid, best_ask, best_bid_size, best_ask_size, None, True
 
     def _effective_collateral_spend_limit_usd(self) -> Decimal | None:
         getter = getattr(self._trading_client, "get_balance_allowance", None)
@@ -687,6 +729,12 @@ class TemperatureLiveExecutionExecutor:
     @staticmethod
     def _resolve_side(side: Side) -> str:
         return "BUY" if side is Side.BUY else "SELL"
+
+    @staticmethod
+    def _order_metadata(order: TemperatureOrder) -> str | None:
+        if order.entry_source is TemperatureEntrySource.PRE_BREAKOUT:
+            return _PRE_BREAKOUT_ORDER_METADATA
+        return None
 
     @staticmethod
     def _append_order_updates(

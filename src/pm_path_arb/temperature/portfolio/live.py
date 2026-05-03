@@ -82,6 +82,7 @@ class _PersistedPositionSourceSnapshot(TemperatureBaseModel):
     ordinary_open_size: Decimal = Decimal("0")
     breakout_open_size: Decimal = Decimal("0")
     pullback_open_size: Decimal = Decimal("0")
+    pre_breakout_open_size: Decimal = Decimal("0")
 
 
 def _scale_persisted_position_source_snapshot(
@@ -97,6 +98,7 @@ def _scale_persisted_position_source_snapshot(
         ordinary_open_size=snapshot.ordinary_open_size * ratio,
         breakout_open_size=snapshot.breakout_open_size * ratio,
         pullback_open_size=snapshot.pullback_open_size * ratio,
+        pre_breakout_open_size=snapshot.pre_breakout_open_size * ratio,
     )
 
 
@@ -122,6 +124,8 @@ def _build_persisted_position_source_snapshots(
                     snapshot.breakout_open_size += fill.size
                 elif order_record.entry_source is TemperatureEntrySource.PULLBACK:
                     snapshot.pullback_open_size += fill.size
+                elif order_record.entry_source is TemperatureEntrySource.PRE_BREAKOUT:
+                    snapshot.pre_breakout_open_size += fill.size
             snapshots[fill.token_id] = snapshot
             continue
 
@@ -151,6 +155,7 @@ def _apply_persisted_position_source_snapshot(
             "ordinary_open_size": scaled.ordinary_open_size,
             "breakout_open_size": scaled.breakout_open_size,
             "pullback_open_size": scaled.pullback_open_size,
+            "pre_breakout_open_size": scaled.pre_breakout_open_size,
             "ordinary_passive_exit_threshold_size": (
                 scaled.ordinary_open_size if scaled.ordinary_open_size > 0 else None
             ),

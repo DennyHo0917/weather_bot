@@ -24,9 +24,10 @@ Additional `buy_no` rules:
 
 - ordinary `buy_no` is blocked when the live ask is below `buy_no_min_entry_price`,
 - ordinary `buy_no` cannot add if the token already has a pending exit order,
-- ordinary, breakout, and pullback positions each size against their own active source inventory,
+- ordinary, breakout, pullback, and pre-breakout positions each size against their own active source inventory,
 - breakout candidates require `BREAKOUT_ORDER_SHARES`,
-- pullback candidates require `PULLBACK_ORDER_SHARES`.
+- pullback candidates require `PULLBACK_ORDER_SHARES`,
+- pre-breakout candidates require `PRE_BREAKOUT_ORDER_SHARES`.
 
 ## Observation / Alignment Rules
 
@@ -50,6 +51,7 @@ Additional `buy_no` rules:
 - `POLYMARKET_TEMPERATURE_ORDER_SHARES`
 - `POLYMARKET_TEMPERATURE_BREAKOUT_ORDER_SHARES`
 - `POLYMARKET_TEMPERATURE_PULLBACK_ORDER_SHARES`
+- `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_ORDER_SHARES`
 
 These are the active entry-size controls used by the risk policy today.
 

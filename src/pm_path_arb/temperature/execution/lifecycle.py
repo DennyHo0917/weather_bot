@@ -32,6 +32,8 @@ def _position_component_field(source: TemperatureEntrySource) -> str:
         return "breakout_open_size"
     if source is TemperatureEntrySource.PULLBACK:
         return "pullback_open_size"
+    if source is TemperatureEntrySource.PRE_BREAKOUT:
+        return "pre_breakout_open_size"
     raise ValueError(f"unsupported entry source {source}")
 
 
@@ -69,12 +71,14 @@ def _scale_position_sources(
             "ordinary_open_size": Decimal("0"),
             "breakout_open_size": Decimal("0"),
             "pullback_open_size": Decimal("0"),
+            "pre_breakout_open_size": Decimal("0"),
         }
     ratio = new_open_size / position.open_size
     return {
         "ordinary_open_size": position.ordinary_open_size * ratio,
         "breakout_open_size": position.breakout_open_size * ratio,
         "pullback_open_size": position.pullback_open_size * ratio,
+        "pre_breakout_open_size": position.pre_breakout_open_size * ratio,
     }
 
 
@@ -90,6 +94,7 @@ def _reduce_position_sources(
             "ordinary_open_size": Decimal("0"),
             "breakout_open_size": Decimal("0"),
             "pullback_open_size": Decimal("0"),
+            "pre_breakout_open_size": Decimal("0"),
         }
     if source is None:
         return _scale_position_sources(position, new_open_size=new_open_size)
@@ -107,6 +112,7 @@ def _reduce_position_sources(
             "ordinary_open_size": max(position.ordinary_open_size - ordinary_delta, Decimal("0")),
             "breakout_open_size": position.breakout_open_size,
             "pullback_open_size": position.pullback_open_size,
+            "pre_breakout_open_size": position.pre_breakout_open_size,
         }
 
     available = position.source_open_size(source)
@@ -117,6 +123,7 @@ def _reduce_position_sources(
         "ordinary_open_size": position.ordinary_open_size,
         "breakout_open_size": position.breakout_open_size,
         "pullback_open_size": position.pullback_open_size,
+        "pre_breakout_open_size": position.pre_breakout_open_size,
         field_name: max(getattr(position, field_name) - fill_size, Decimal("0")),
     }
 

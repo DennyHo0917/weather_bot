@@ -34,13 +34,14 @@ the same fee-adjusted EV before risk approval.
   recorded executable basket size is the minimum top-ask size across those legs.
   Live runs also require the effective available balance, after the configured
   cash buffer, to cover the full basket notional for that executable size.
-- Pre-breakout paper observations are also kept out of `ExecutionIntent`
-  generation. They record hypothetical taker and maker `buy_no` entry prices
-  for the current observed-high bucket before the official forecast predicted
-  peak local time, but live execution ignores them. A taker paper lifecycle entry
-  requires visible NO ask depth for the simulated size. A maker paper quote is
-  diagnostic only unless a real fill source is added, so it is not recorded as
-  an opened position.
+- Pre-breakout observations record taker and maker `buy_no` entry prices for
+  the current observed-high bucket before the official forecast predicted peak
+  local time. A taker paper lifecycle entry requires visible NO ask depth for
+  the simulated size. A maker paper quote is diagnostic only unless a real fill
+  source is added, so it is not recorded as an opened position.
+- Pre-breakout live entries use only the qualified taker path, are tagged with
+  `entry_source=pre_breakout`, use the configured pre-breakout share count, and
+  recheck visible NO ask depth immediately before submitting a FAK order.
 
 ## Repricing
 

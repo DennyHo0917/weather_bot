@@ -41,6 +41,7 @@ _STATION_ALIGNED_MODES = {
 _SAME_DAY_BAND_NO_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 _PULLBACK_BREAKOUT_NO_REASON = "official_first_pullback_invalidated_higher_bucket"
+_PRE_BREAKOUT_NO_REASON = "official_pre_breakout_current_bucket"
 _SAME_DAY_BREAKOUT_NO_REASONS = {
     _SAME_DAY_NEW_HIGH_BREAKOUT_NO_REASON,
 }
@@ -95,6 +96,10 @@ def _is_pullback_breakout_no_candidate(candidate: TradeCandidate) -> bool:
     return candidate.side == "buy_no" and candidate.decision_reason == _PULLBACK_BREAKOUT_NO_REASON
 
 
+def _is_pre_breakout_no_candidate(candidate: TradeCandidate) -> bool:
+    return candidate.side == "buy_no" and candidate.decision_reason == _PRE_BREAKOUT_NO_REASON
+
+
 def _buy_no_top_of_book_below_floor(
     *,
     candidate: TradeCandidate,
@@ -128,6 +133,8 @@ def _buy_no_size_limit(
     source = entry_source_from_candidate(candidate)
     if source is TemperatureEntrySource.BREAKOUT:
         return risk.breakout_order_shares
+    if source is TemperatureEntrySource.PRE_BREAKOUT:
+        return risk.pre_breakout_order_shares
     if risk.order_shares is None:
         return None
     return risk.order_shares
@@ -141,6 +148,8 @@ def _buy_no_source_active_size(
     source = entry_source_from_candidate(candidate)
     if source is TemperatureEntrySource.BREAKOUT:
         return exposure.breakout_active_entry_size(candidate.token_id)
+    if source is TemperatureEntrySource.PRE_BREAKOUT:
+        return exposure.pre_breakout_active_entry_size(candidate.token_id)
     return exposure.ordinary_active_entry_size(candidate.token_id)
 
 
@@ -495,6 +504,15 @@ class TemperatureRiskPolicyService:
                 details="breakout candidates require breakout_order_shares",
                 decided_at=now,
             )
+        if _is_pre_breakout_no_candidate(candidate) and buy_no_size_cap is None:
+            return RiskDecision(
+                candidate_id=candidate.candidate_id,
+                token_id=candidate.token_id,
+                approved=False,
+                reason="pre_breakout_order_shares_not_configured",
+                details="pre-breakout candidates require pre_breakout_order_shares",
+                decided_at=now,
+            )
         if (
             entry_source_from_candidate(candidate) is TemperatureEntrySource.ORDINARY
             and exposure.has_pending_exit_order(candidate.token_id)
@@ -509,7 +527,13 @@ class TemperatureRiskPolicyService:
             )
         if _buy_no_source_slot_occupied(candidate=candidate, exposure=exposure):
             source = entry_source_from_candidate(candidate)
-            source_label = "breakout" if source is TemperatureEntrySource.BREAKOUT else "ordinary"
+            source_label = (
+                "breakout"
+                if source is TemperatureEntrySource.BREAKOUT
+                else "pre_breakout"
+                if source is TemperatureEntrySource.PRE_BREAKOUT
+                else "ordinary"
+            )
             return RiskDecision(
                 candidate_id=candidate.candidate_id,
                 token_id=candidate.token_id,
@@ -597,6 +621,10 @@ class TemperatureRiskPolicyService:
         elif effective_entry_source is TemperatureEntrySource.PULLBACK:
             exposure.pullback_open_entry_order_sizes_by_token[token_id] = (
                 exposure.pullback_open_entry_order_size(token_id) + reserved_size
+            )
+        elif effective_entry_source is TemperatureEntrySource.PRE_BREAKOUT:
+            exposure.pre_breakout_open_entry_order_sizes_by_token[token_id] = (
+                exposure.pre_breakout_open_entry_order_size(token_id) + reserved_size
             )
         if not was_already_active:
             exposure.active_bucket_count_by_event[event_id] = exposure.event_bucket_count(event_id) + 1

@@ -193,6 +193,7 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
     order_shares: Decimal | None = None
     breakout_order_shares: Decimal | None = None
     pullback_order_shares: Decimal | None = None
+    pre_breakout_order_shares: Decimal | None = None
     max_order_notional_usd: Decimal = Decimal("20")
     max_bucket_notional_usd: Decimal = Decimal("40")
     max_event_notional_usd: Decimal = Decimal("60")
@@ -209,6 +210,7 @@ class TemperatureRiskConfig(TemperatureBaseConfig):
             "order_shares",
             "breakout_order_shares",
             "pullback_order_shares",
+            "pre_breakout_order_shares",
         ):
             value = getattr(self, field_name)
             if value is not None and value <= 0:
@@ -327,6 +329,7 @@ def load_temperature_strategy_config(
             order_shares=settings.polymarket_temperature_order_shares,
             breakout_order_shares=settings.polymarket_temperature_breakout_order_shares,
             pullback_order_shares=settings.polymarket_temperature_pullback_order_shares,
+            pre_breakout_order_shares=settings.polymarket_temperature_pre_breakout_order_shares,
             max_order_notional_usd=settings.polymarket_temperature_max_order_notional_usd,
             max_bucket_notional_usd=settings.polymarket_temperature_max_bucket_notional_usd,
             max_event_notional_usd=settings.polymarket_temperature_max_event_notional_usd,

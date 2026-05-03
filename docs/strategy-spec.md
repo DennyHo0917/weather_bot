@@ -69,6 +69,9 @@ Price each temperature bucket from the internal forecast distribution and trade 
     `settled` records with simulated PnL. Maker quotes remain diagnostics unless
     a real fill source is added. A breakout above the target bucket settles NO
     as won immediately; non-breakout positions wait for finalized observations.
+  - when `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_ORDER_SHARES` is configured, the
+    qualified taker side can enter live as `entry_source=pre_breakout`; live
+    submission uses FAK and rechecks NO ask depth for the configured size.
 - Pullback `buy_no`
   - triggered from the first official pullback that invalidates higher buckets.
 - `buy_yes`

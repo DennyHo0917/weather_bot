@@ -54,8 +54,9 @@ class _FakeTradingClient:
 
 
 class _FakePublicClient:
-    def __init__(self) -> None:
+    def __init__(self, *, ask_size: str = "10") -> None:
         self.fail_orderbook = None
+        self.ask_size = ask_size
 
     def get_orderbook(self, token_id: str):
         assert token_id == "yes-token-1"
@@ -64,7 +65,7 @@ class _FakePublicClient:
         return {
             "asset_id": token_id,
             "bids": [{"price": "0.20", "size": "10"}],
-            "asks": [{"price": "0.24", "size": "10"}],
+            "asks": [{"price": "0.24", "size": self.ask_size}],
         }
 
 
@@ -320,6 +321,66 @@ def test_temperature_live_execution_executor_breakout_uses_fak_then_falls_back_t
     assert result.intent_results[0].order.status is TemperatureOrderState.RESTING
     assert trading.submitted_order_types == ["FAK", "GTC"]
     assert [order_type for _args, _opts, order_type in trading.created_orders] == ["GTC"]
+
+
+def test_temperature_live_execution_executor_pre_breakout_uses_fak_with_metadata_tag() -> None:
+    trading = _FakeTradingClient()
+    executor = TemperatureLiveExecutionExecutor(
+        trading_client=trading,
+        public_client=_FakePublicClient(ask_size="10"),
+    )
+
+    result = executor.execute_batch(
+        intents=[
+            _intent(
+                ExecutionIntentAction.CREATE,
+                reason="buy_no_same_day_pre_breakout_entry",
+                price="0.24",
+                size="5",
+            )
+        ],
+        buckets_by_token={"yes-token-1": _bucket(best_ask="0.24")},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.entry_source is TemperatureEntrySource.PRE_BREAKOUT
+    assert trading.submitted_order_types == ["FAK"]
+    submitted_order_args = trading.created_orders[0][0]
+    assert submitted_order_args["metadata"].startswith("0x")
+    assert submitted_order_args["metadata"] != "0x" + ("0" * 64)
+
+
+def test_temperature_live_execution_executor_pre_breakout_rejects_without_depth_for_size() -> None:
+    trading = _FakeTradingClient()
+    executor = TemperatureLiveExecutionExecutor(
+        trading_client=trading,
+        public_client=_FakePublicClient(ask_size="4"),
+    )
+
+    result = executor.execute_batch(
+        intents=[
+            _intent(
+                ExecutionIntentAction.CREATE,
+                reason="buy_no_same_day_pre_breakout_entry",
+                price="0.24",
+                size="5",
+            )
+        ],
+        buckets_by_token={"yes-token-1": _bucket(best_ask="0.24")},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.REJECTED
+    assert result.intent_results[0].order_transitions[-1].transitions[0].reason == (
+        "pre_breakout_no_ask_depth_insufficient"
+    )
+    assert trading.created_orders == []
 
 
 def test_temperature_live_execution_executor_clips_buy_size_to_available_balance() -> None:

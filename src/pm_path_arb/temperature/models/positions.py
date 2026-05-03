@@ -22,13 +22,19 @@ class PositionThesis(TemperatureBaseModel):
     ordinary_open_size: Decimal = Decimal("0")
     breakout_open_size: Decimal = Decimal("0")
     pullback_open_size: Decimal = Decimal("0")
+    pre_breakout_open_size: Decimal = Decimal("0")
     ordinary_passive_exit_threshold_size: Decimal | None = None
     exit_required: bool = False
     created_at: datetime
     updated_at: datetime
 
     def classified_open_size(self) -> Decimal:
-        return self.ordinary_open_size + self.breakout_open_size + self.pullback_open_size
+        return (
+            self.ordinary_open_size
+            + self.breakout_open_size
+            + self.pullback_open_size
+            + self.pre_breakout_open_size
+        )
 
     def unclassified_open_size(self) -> Decimal:
         return max(self.open_size - self.classified_open_size(), Decimal("0"))
@@ -48,4 +54,6 @@ class PositionThesis(TemperatureBaseModel):
             return self.breakout_open_size
         if source is TemperatureEntrySource.PULLBACK:
             return self.pullback_open_size
+        if source is TemperatureEntrySource.PRE_BREAKOUT:
+            return self.pre_breakout_open_size
         return Decimal("0")

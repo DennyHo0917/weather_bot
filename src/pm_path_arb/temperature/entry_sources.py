@@ -12,6 +12,9 @@ _NEW_HIGH_BREAKOUT_BUY_NO_DECISION_REASONS = {
 _PULLBACK_BREAKOUT_BUY_NO_DECISION_REASONS = {
     "official_first_pullback_invalidated_higher_bucket",
 }
+_PRE_BREAKOUT_BUY_NO_DECISION_REASONS = {
+    "official_pre_breakout_current_bucket",
+}
 
 _ORDINARY_BUY_NO_ENTRY_REASONS = {
     "buy_no_same_day_band_entry",
@@ -22,6 +25,9 @@ _NEW_HIGH_BREAKOUT_BUY_NO_ENTRY_REASONS = {
 }
 _PULLBACK_BREAKOUT_BUY_NO_ENTRY_REASONS = {
     "buy_no_same_day_pullback_breakout_entry",
+}
+_PRE_BREAKOUT_BUY_NO_ENTRY_REASONS = {
+    "buy_no_same_day_pre_breakout_entry",
 }
 
 
@@ -34,6 +40,8 @@ def entry_source_from_candidate(candidate: TradeCandidate) -> TemperatureEntrySo
         return TemperatureEntrySource.BREAKOUT
     if candidate.decision_reason in _PULLBACK_BREAKOUT_BUY_NO_DECISION_REASONS:
         return TemperatureEntrySource.PULLBACK
+    if candidate.decision_reason in _PRE_BREAKOUT_BUY_NO_DECISION_REASONS:
+        return TemperatureEntrySource.PRE_BREAKOUT
     return None
 
 
@@ -44,6 +52,8 @@ def entry_source_from_intent_reason(reason: str | None) -> TemperatureEntrySourc
         return TemperatureEntrySource.BREAKOUT
     if reason in _PULLBACK_BREAKOUT_BUY_NO_ENTRY_REASONS:
         return TemperatureEntrySource.PULLBACK
+    if reason in _PRE_BREAKOUT_BUY_NO_ENTRY_REASONS:
+        return TemperatureEntrySource.PRE_BREAKOUT
     return None
 
 

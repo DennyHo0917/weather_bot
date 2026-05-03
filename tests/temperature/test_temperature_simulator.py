@@ -186,6 +186,11 @@ def test_temperature_paper_execution_simulator_tracks_ordinary_and_breakout_posi
                 reason="buy_no_same_day_new_high_breakout_entry",
                 size="30",
             ),
+            _buy_no_entry_intent(
+                "token-1",
+                reason="buy_no_same_day_pre_breakout_entry",
+                size="5",
+            ),
         ],
         buckets_by_token={"token-1": _bucket("token-1", best_bid="0.20", best_ask="0.24")},
         fair_values_by_token={"token-1": _fair_value("token-1")},
@@ -194,10 +199,11 @@ def test_temperature_paper_execution_simulator_tracks_ordinary_and_breakout_posi
     )
 
     position = result.ledger.positions["token-1"]
-    assert position.open_size == Decimal("50")
+    assert position.open_size == Decimal("55")
     assert position.ordinary_open_size == Decimal("20")
     assert position.breakout_open_size == Decimal("30")
     assert position.pullback_open_size == Decimal("0")
+    assert position.pre_breakout_open_size == Decimal("5")
 
 
 def test_temperature_paper_execution_simulator_keeps_orders_resting_inside_spread() -> None:

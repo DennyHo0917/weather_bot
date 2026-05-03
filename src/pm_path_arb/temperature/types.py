@@ -103,6 +103,7 @@ class TemperatureEntrySource(str, Enum):
     ORDINARY = "ordinary"
     BREAKOUT = "breakout"
     PULLBACK = "pullback"
+    PRE_BREAKOUT = "pre_breakout"
 
 
 class PreBreakoutPaperState(str, Enum):

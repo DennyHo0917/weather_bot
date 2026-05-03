@@ -79,6 +79,7 @@ active environment override for this fee rate.
 - `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_PAPER_ENABLED`
 - `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_TAKER_BUY_NO_MAX_ENTRY_PRICE`
 - `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_MAKER_BUY_NO_MAX_ENTRY_PRICE`
+- `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_ORDER_SHARES`
 - `POLYMARKET_TEMPERATURE_MAKER_TICK_IMPROVEMENT`
 - `POLYMARKET_TEMPERATURE_ENTRY_BUFFER_TICKS`
 - `POLYMARKET_TEMPERATURE_EXIT_BUFFER_TICKS`
@@ -102,8 +103,8 @@ warming-through until the observed high has stalled for the confirmation window;
 clear cloud signals extend that wait and blocked cloud / rain / fog signals
 shorten it.
 
-Pre-breakout paper logging is observation-driven and does not submit live
-orders. When enabled, it records the current finite bucket containing the
+Pre-breakout logging is observation-driven. When paper logging is enabled, it
+records the current finite bucket containing the
 official observed high when the observation trend signal is warming and before
 the official forecast predicted peak local time. Breakout qualification uses the
 probability of reaching the next integer threshold above that bucket, for
@@ -122,6 +123,12 @@ until a finalized official observation can settle the final outcome. Settled
 records include the observed bucket, payout, and per-share and total simulated
 PnL. Paper taker entries are deduplicated by event, NO token, and channel.
 
+When `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_ORDER_SHARES` is configured, qualified
+pre-breakout taker signals also become live-capable `buy_no` entry intents with
+`entry_source=pre_breakout`. The default env value is 5 shares. Live submission
+uses an immediate-or-cancel taker path and rechecks visible NO ask depth before
+submitting; maker quotes remain diagnostics only.
+
 The previous next-day re-anchor controls have been removed from the runtime and no longer belong in the active contract.
 
 ## Active Sizing Controls
@@ -129,11 +136,13 @@ The previous next-day re-anchor controls have been removed from the runtime and 
 - `POLYMARKET_TEMPERATURE_ORDER_SHARES`
 - `POLYMARKET_TEMPERATURE_BREAKOUT_ORDER_SHARES`
 - `POLYMARKET_TEMPERATURE_PULLBACK_ORDER_SHARES`
+- `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_ORDER_SHARES`
 
 These are the only controls that currently determine entry size. Ordinary
-`buy_no`, breakout `buy_no`, and pullback `buy_no` each use their configured
-fixed share count directly. City-based and ordinary price-band position
-multipliers are no longer part of the active runtime contract.
+`buy_no`, breakout `buy_no`, pullback `buy_no`, and pre-breakout `buy_no` each
+use their configured fixed share count directly. City-based and ordinary
+price-band position multipliers are no longer part of the active runtime
+contract.
 
 ## Compatibility Risk Fields
 

@@ -63,6 +63,7 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.execution.breakout_buy_no_max_entry_price == Decimal("0.95")
     assert config.execution.pre_breakout_taker_buy_no_max_entry_price == Decimal("0.80")
     assert config.execution.pre_breakout_maker_buy_no_max_entry_price == Decimal("0.70")
+    assert config.risk.pre_breakout_order_shares == Decimal("5")
     assert config.risk.max_global_notional_usd == Decimal("120")
     assert config.runtime.mode is TemperatureRuntimeMode.PAPER
     assert config.runtime.observation_audit_jsonl is None
