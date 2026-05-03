@@ -93,15 +93,17 @@ active environment override for this fee rate.
 - `POLYMARKET_TEMPERATURE_MAX_UNFILLED_CHURN_PER_EVENT`
 
 Observed-bucket stop loss is only for ordinary `buy_no` inventory. The runtime
-opens it no earlier than the configured start time after the real observed peak
-has aged by the confirmation minutes. Wunderground predicted peak metadata does
-not delay this stop-loss path. If the observed peak timestamp is unavailable,
-the runtime falls back to the fallback local time; finalized observations can
-force the path open immediately. If the official forecast still points above
-the observed bucket, the runtime treats an exact observed hit as possible
-warming-through until the observed high has stalled for the confirmation window;
-clear cloud signals extend that wait and blocked cloud / rain / fog signals
-shorten it.
+opens it no earlier than the configured start time and only after a matching
+observed touch inside the official predicted peak local time window, currently
++/- 90 minutes, has aged by the confirmation minutes. Observed touches outside
+that predicted-peak window, including overnight first touches, do not imply the
+daily high has already been reached. Finalized observations can force the path
+open immediately. If the official forecast still points above the observed
+bucket, the runtime treats an exact observed hit as possible warming-through
+until the observed high has stalled for the confirmation window; clear cloud
+signals extend that wait and blocked cloud / rain / fog signals shorten it. The
+fallback local-time setting is retained for configuration compatibility but is
+not used for this non-finalized exact-bucket stop-loss inference.
 
 Pre-breakout logging is observation-driven. When paper logging is enabled, it
 records the current finite bucket containing the

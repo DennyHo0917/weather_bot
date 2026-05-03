@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, time
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -30,6 +30,7 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _OBSERVED_BUCKET_STOP_LOSS_CLEAR_SKY_EXTRA_MINUTES = 30
 _OBSERVED_BUCKET_STOP_LOSS_BLOCKED_SKY_REDUCTION_MINUTES = 15
+_OBSERVED_BUCKET_STOP_LOSS_PREDICTED_PEAK_WINDOW_MINUTES = 90
 _OBSERVED_BUCKET_EXACT_STOP_LOSS_REASON = "observed_bucket_exact_stop_loss"
 _OFFICIAL_OBSERVATION_MARKET_PAUSE_REASON = "official_observation_market_paused"
 _OFFICIAL_OBSERVATION_STALE_REASON = "official_observation_stale_after_first_point"
@@ -47,14 +48,6 @@ def _to_fahrenheit(value_c: Decimal) -> Decimal:
 
 def _to_celsius(value_f: Decimal) -> Decimal:
     return (value_f - Decimal("32")) * Decimal("5") / Decimal("9")
-
-
-def _local_time_minutes(value: time) -> int:
-    return (value.hour * 60) + value.minute
-
-
-def _max_local_time(*values: time) -> time:
-    return max(values, key=_local_time_minutes)
 
 
 def _risk_observed_bucket_for_market(
@@ -164,6 +157,55 @@ def _risk_predicted_high_bucket_for_market(
         else:
             return None
     return round_temperature_bucket_for_unit(predicted_high, unit=target_unit)
+
+
+def _official_predicted_peak_local_time(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot | None,
+) -> time | None:
+    official_forecast = None if forecast_snapshot is None else forecast_snapshot.official_forecast
+    if official_forecast is None or official_forecast.status != "success":
+        return None
+    for key in ("predicted_peak_local_time", "hourly_peak_local_time"):
+        raw_peak_time = official_forecast.metadata.get(key)
+        if raw_peak_time is None:
+            continue
+        try:
+            return time.fromisoformat(str(raw_peak_time))
+        except ValueError:
+            continue
+    for key in ("predicted_peak_at", "hourly_peak_at"):
+        raw_peak_at = official_forecast.metadata.get(key)
+        if raw_peak_at is None:
+            continue
+        try:
+            peak_at = datetime.fromisoformat(str(raw_peak_at).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if peak_at.tzinfo is not None:
+            peak_at = peak_at.astimezone(ZoneInfo(event.timezone))
+        return peak_at.time()
+    return None
+
+
+def _official_predicted_peak_local_at(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot | None,
+) -> datetime | None:
+    predicted_peak_local_time = _official_predicted_peak_local_time(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+    )
+    if predicted_peak_local_time is None:
+        return None
+    timezone = ZoneInfo(event.timezone)
+    return datetime.combine(
+        event.target_date,
+        predicted_peak_local_time,
+        tzinfo=timezone,
+    )
 
 
 def _bucket_index_for_token(
@@ -322,16 +364,122 @@ def _warming_failure_confirmation_minutes(
     return max(0, minutes)
 
 
-def _minutes_since_observed_peak(*, observation, now: datetime) -> int | None:
-    if observation.minutes_since_peak is not None:
-        return max(0, observation.minutes_since_peak)
-    if observation.peak_observed_at is None:
+def _aware_datetime(value: datetime, *, default_tz=UTC) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=default_tz)
+    return value
+
+
+def _hourly_point_bucket_for_market(point, *, market_unit: str) -> int | None:
+    target_unit = str(market_unit or "C").upper()
+    if target_unit == "C":
+        return round_temperature_bucket_for_unit(point.temp_c, unit="C")
+
+    observed_temp = point.temp_ref
+    source_unit = str(point.reference_unit or "C").upper()
+    if observed_temp is None:
+        observed_temp = _to_fahrenheit(point.temp_c)
+        source_unit = "F"
+
+    if source_unit != target_unit:
+        if source_unit == "C" and target_unit == "F":
+            observed_temp = _to_fahrenheit(observed_temp)
+        elif source_unit == "F" and target_unit == "C":
+            observed_temp = _to_celsius(observed_temp)
+        else:
+            return None
+    return round_temperature_bucket_for_unit(observed_temp, unit=target_unit)
+
+
+def _datetime_in_window(
+    value: datetime,
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    now: datetime,
+) -> bool:
+    local_value = _aware_datetime(value).astimezone(window_start.tzinfo)
+    local_now = now.astimezone(window_start.tzinfo)
+    return window_start <= local_value <= window_end and local_value <= local_now
+
+
+def _minutes_since_predicted_peak_window_observed_touch(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot | None,
+    observed_bucket: int,
+    market_unit: str,
+    now: datetime,
+) -> int | None:
+    observation = None if forecast_snapshot is None else forecast_snapshot.official_observation
+    if observation is None or observation.status != "success":
         return None
-    return max(0, int((now - observation.peak_observed_at).total_seconds() // 60))
+
+    predicted_peak_local_at = _official_predicted_peak_local_at(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+    )
+    if predicted_peak_local_at is None:
+        return None
+
+    window_delta = timedelta(
+        minutes=_OBSERVED_BUCKET_STOP_LOSS_PREDICTED_PEAK_WINDOW_MINUTES
+    )
+    window_start = predicted_peak_local_at - window_delta
+    window_end = predicted_peak_local_at + window_delta
+    local_now = now.astimezone(ZoneInfo(event.timezone))
+    if local_now < window_start:
+        return None
+
+    candidate_times: list[datetime] = []
+    for point in observation.hourly_points:
+        point_bucket = _hourly_point_bucket_for_market(point, market_unit=market_unit)
+        if point_bucket != observed_bucket:
+            continue
+        if not _datetime_in_window(
+            point.ts_utc,
+            window_start=window_start,
+            window_end=window_end,
+            now=now,
+        ):
+            continue
+        candidate_times.append(_aware_datetime(point.ts_utc).astimezone(UTC))
+
+    latest_bucket = _risk_latest_observed_bucket_for_market(
+        forecast_snapshot=forecast_snapshot,
+        market_unit=market_unit,
+    )
+    if observation.latest_observed_at is not None and latest_bucket == observed_bucket:
+        if _datetime_in_window(
+            observation.latest_observed_at,
+            window_start=window_start,
+            window_end=window_end,
+            now=now,
+        ):
+            candidate_times.append(
+                _aware_datetime(observation.latest_observed_at).astimezone(UTC)
+            )
+
+    if observation.peak_observed_at is not None:
+        if _datetime_in_window(
+            observation.peak_observed_at,
+            window_start=window_start,
+            window_end=window_end,
+            now=now,
+        ):
+            candidate_times.append(
+                _aware_datetime(observation.peak_observed_at).astimezone(UTC)
+            )
+
+    if not candidate_times:
+        return None
+    latest_touch = max(candidate_times)
+    return max(0, int((now.astimezone(UTC) - latest_touch).total_seconds() // 60))
 
 
 def _warming_continuation_guard_active(
     *,
+    event: TemperatureMarketEvent,
     forecast_snapshot: ForecastSnapshot | None,
     observed_bucket: int,
     predicted_high_bucket: int | None,
@@ -345,7 +493,13 @@ def _warming_continuation_guard_active(
     if observation is None or observation.status != "success":
         return True
 
-    minutes_since_peak = _minutes_since_observed_peak(observation=observation, now=now)
+    minutes_since_peak = _minutes_since_predicted_peak_window_observed_touch(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        observed_bucket=observed_bucket,
+        market_unit=market_unit,
+        now=now,
+    )
     if minutes_since_peak is None:
         return True
 
@@ -369,6 +523,8 @@ def _observed_bucket_stop_loss_window_open(
     *,
     event: TemperatureMarketEvent,
     forecast_snapshot: ForecastSnapshot | None,
+    observed_bucket: int,
+    market_unit: str,
     execution: TemperatureExecutionConfig,
     now: datetime,
 ) -> bool:
@@ -383,12 +539,15 @@ def _observed_bucket_stop_loss_window_open(
     if local_now.time() < execution.observed_bucket_stop_loss_start_local_time:
         return False
 
-    minutes_since_peak = _minutes_since_observed_peak(observation=observation, now=now)
+    minutes_since_peak = _minutes_since_predicted_peak_window_observed_touch(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        observed_bucket=observed_bucket,
+        market_unit=market_unit,
+        now=now,
+    )
     if minutes_since_peak is None:
-        return local_now.time() >= _max_local_time(
-            execution.observed_bucket_stop_loss_start_local_time,
-            execution.observed_bucket_stop_loss_fallback_local_time,
-        )
+        return False
 
     required_minutes = _warming_failure_confirmation_minutes(
         observation=observation,
@@ -405,13 +564,6 @@ def _observed_bucket_exact_stop_loss_active(
     execution: TemperatureExecutionConfig,
     now: datetime,
 ) -> bool:
-    if not _observed_bucket_stop_loss_window_open(
-        event=event,
-        forecast_snapshot=forecast_snapshot,
-        execution=execution,
-        now=now,
-    ):
-        return False
     if not event.buckets or not _pure_ordinary_buy_no_position(position):
         return False
 
@@ -422,11 +574,21 @@ def _observed_bucket_exact_stop_loss_active(
     )
     if observed_bucket is None:
         return False
+    if not _observed_bucket_stop_loss_window_open(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        observed_bucket=observed_bucket,
+        market_unit=market_unit,
+        execution=execution,
+        now=now,
+    ):
+        return False
     predicted_high_bucket = _risk_predicted_high_bucket_for_market(
         forecast_snapshot=forecast_snapshot,
         market_unit=market_unit,
     )
     if _warming_continuation_guard_active(
+        event=event,
         forecast_snapshot=forecast_snapshot,
         observed_bucket=observed_bucket,
         predicted_high_bucket=predicted_high_bucket,
