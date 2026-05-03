@@ -2796,11 +2796,11 @@ def test_temperature_entry_cycle_applies_multisource_anchor_correction_to_protec
     assert "multiple_provider_families_above_wu_plus_two" in record.reason_codes
     assert record.simulated_protected_anchor_buckets == [31, 32, 33, 34]
     assert "35C" in record.simulated_extra_protected_bucket_labels
-    assert [
-        yes_record.protected_anchor_bucket for yes_record in result.yes_band_paper_records
-    ] == record.simulated_protected_anchor_buckets
     assert result.same_day_no_anchor_state is not None
     assert result.same_day_no_anchor_state.protected_predicted_buckets == (31, 32, 33, 34)
+    assert [
+        yes_record.protected_anchor_bucket for yes_record in result.yes_band_paper_records
+    ] == list(result.same_day_no_anchor_state.protected_predicted_buckets)
 
     live_same_day_tokens = {
         envelope.candidate.token_id

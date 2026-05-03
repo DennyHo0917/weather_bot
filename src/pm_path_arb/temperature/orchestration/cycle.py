@@ -2739,17 +2739,13 @@ class TemperatureEntryCycleService:
             if allow_buy_no and execution.buy_no and not breakout_only
             else ([], {})
         )
-        yes_band_protected_anchor_buckets = (
-            tuple(high_anchor_correction_paper_records[0].simulated_protected_anchor_buckets)
-            if high_anchor_correction_paper_records
-            else ()
-        )
+        ordinary_buy_no_protected_anchor_buckets = same_day_no_anchor.protected_predicted_buckets
         yes_band_paper_records, yes_band_paper_counts = (
             _build_same_day_yes_band_paper_records(
                 event=event,
                 distribution=active_distribution,
                 forecast_snapshot=forecast_snapshot,
-                protected_predicted_buckets=yes_band_protected_anchor_buckets,
+                protected_predicted_buckets=ordinary_buy_no_protected_anchor_buckets,
                 now=now,
                 fee_rate_bps=fee_rate_bps,
                 available_balance_usd=exposure.available_balance_usd,
