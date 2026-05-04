@@ -36,10 +36,11 @@ the same fee-adjusted EV before risk approval.
   cash buffer, to cover the full basket notional for that executable size.
 - Pre-breakout observations record taker and maker `buy_no` entry prices for
   the current observed-high bucket from two hours before until the official
-  forecast predicted peak local time. A taker paper lifecycle entry requires
-  visible NO ask depth for the simulated size. A maker paper quote is diagnostic
-  only unless a real fill source is added, so it is not recorded as an opened
-  position.
+  forecast predicted peak local time. Breakout probability is a local
+  observation/METAR nowcast; the official forecast high is only used for the peak
+  window and audit context. A taker paper lifecycle entry requires visible NO ask
+  depth for the simulated size. A maker paper quote is diagnostic only unless a
+  real fill source is added, so it is not recorded as an opened position.
 - Pre-breakout live entries use only the qualified taker path, are tagged with
   `entry_source=pre_breakout`, use the configured pre-breakout share count, and
   recheck visible NO ask depth immediately before submitting a FAK order.

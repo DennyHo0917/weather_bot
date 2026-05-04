@@ -67,6 +67,11 @@ _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 1
 _YES_BAND_PAPER_MAX_BASKET_COST = Decimal("0.96")
 _PRE_BREAKOUT_PAPER_SIMULATED_SIZE = Decimal("1")
 _PRE_BREAKOUT_FORECAST_PEAK_LEAD_TIME = timedelta(hours=2)
+_PRE_BREAKOUT_NOWCAST_IMMEDIATE_GAP_C = Decimal("0.25")
+_PRE_BREAKOUT_NOWCAST_NEAR_GAP_C = Decimal("0.50")
+_PRE_BREAKOUT_NOWCAST_MAX_GAP_C = Decimal("0.75")
+_PRE_BREAKOUT_NOWCAST_SUPPORT_BONUS = Decimal("0.05")
+_PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY = Decimal("0.95")
 _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
@@ -703,33 +708,85 @@ def _pre_breakout_current_finite_bucket(
     return min(finite_buckets, key=sort_key)
 
 
-def _pre_breakout_breakout_probability(
+def _observation_temperature_value_for_unit(
     *,
-    distribution: TemperatureDistribution,
+    observation,
+    unit: str,
+) -> Decimal | None:
+    target_unit = unit.upper()
+    if observation.latest_observed_temp_c is None:
+        return None
+    if (
+        target_unit == "F"
+        and observation.latest_observed_temp_ref is not None
+        and str(observation.reference_unit or "C").upper() == "F"
+    ):
+        return observation.latest_observed_temp_ref
+    if target_unit == "F":
+        return _to_fahrenheit(observation.latest_observed_temp_c)
+    return observation.latest_observed_temp_c
+
+
+def _pre_breakout_trigger_value_for_unit(
+    breakout_threshold_bucket: int,
+    *,
+    unit: str,
+) -> Decimal:
+    if unit.upper() == "F":
+        return Decimal(breakout_threshold_bucket) - Decimal("0.5")
+    return Decimal(breakout_threshold_bucket) - Decimal("0.3")
+
+
+def _pre_breakout_nowcast_breakout_probability(
+    *,
+    forecast_snapshot: ForecastSnapshot,
     breakout_threshold_bucket: int,
     unit: str,
 ) -> Decimal:
-    target_unit = unit.upper()
-    probability = Decimal("0")
-    for temp_c, temp_probability in distribution.probabilities_by_temp_c.items():
-        if temp_probability <= 0:
-            continue
-        if target_unit == "F":
-            temp_bucket = round_temperature_bucket_for_unit(
-                _to_fahrenheit(Decimal(temp_c)),
-                unit=target_unit,
-            )
-        else:
-            temp_bucket = temp_c
-        if temp_bucket >= breakout_threshold_bucket:
-            probability += temp_probability
-    return probability
+    # Pre-breakout is a local nowcast; official forecast highs only define the window.
+    observation = forecast_snapshot.official_observation
+    if observation is None or observation.status != "success":
+        return Decimal("0")
+    if not _same_day_latest_near_observed_high(forecast_snapshot):
+        return Decimal("0")
+
+    latest_value = _observation_temperature_value_for_unit(
+        observation=observation,
+        unit=unit,
+    )
+    if latest_value is None:
+        return Decimal("0")
+
+    trigger_value = _pre_breakout_trigger_value_for_unit(
+        breakout_threshold_bucket,
+        unit=unit,
+    )
+    gap = trigger_value - latest_value
+    if unit.upper() == "F":
+        gap_c = gap * Decimal("5") / Decimal("9")
+    else:
+        gap_c = gap
+
+    if gap_c <= 0:
+        probability = _PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY
+    elif gap_c <= _PRE_BREAKOUT_NOWCAST_IMMEDIATE_GAP_C:
+        probability = Decimal("0.95")
+    elif gap_c <= _PRE_BREAKOUT_NOWCAST_NEAR_GAP_C:
+        probability = Decimal("0.90")
+    elif gap_c <= _PRE_BREAKOUT_NOWCAST_MAX_GAP_C:
+        probability = Decimal("0.75")
+    else:
+        return Decimal("0")
+
+    weather_context = _latest_observation_weather_context(forecast_snapshot)
+    if _same_day_weather_supports_heating(weather_context):
+        probability += _PRE_BREAKOUT_NOWCAST_SUPPORT_BONUS
+    return min(probability, _PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY)
 
 
 def _build_pre_breakout_paper_records(
     *,
     event: TemperatureMarketEvent,
-    distribution: TemperatureDistribution,
     forecast_snapshot: ForecastSnapshot,
     now: datetime,
     execution: TemperatureExecutionConfig,
@@ -809,8 +866,8 @@ def _build_pre_breakout_paper_records(
         _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_current_finite_bucket_missing")
         return [], counts
     breakout_threshold_bucket = target_upper + 1
-    breakout_probability = _pre_breakout_breakout_probability(
-        distribution=distribution,
+    breakout_probability = _pre_breakout_nowcast_breakout_probability(
+        forecast_snapshot=forecast_snapshot,
         breakout_threshold_bucket=breakout_threshold_bucket,
         unit=market_unit,
     )
@@ -2615,7 +2672,6 @@ class TemperatureEntryCycleService:
         pre_breakout_signal_records, pre_breakout_signal_counts = (
             _build_pre_breakout_paper_records(
                 event=event,
-                distribution=distribution,
                 forecast_snapshot=forecast_snapshot,
                 now=now,
                 execution=execution,
