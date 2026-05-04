@@ -358,7 +358,7 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
         execution_journal_store=journal_store,
     )
     target_date = date(2026, 4, 1)
-    open_at = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
+    open_at = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
     settle_at = datetime(2026, 4, 1, 16, 0, tzinfo=UTC)
     run, _ = runtime.start(
         active_city_keys=["london"],
