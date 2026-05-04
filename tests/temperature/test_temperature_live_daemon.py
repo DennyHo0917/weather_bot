@@ -5159,6 +5159,51 @@ def test_env_driven_temperature_live_cycle_runner_overlays_live_yes_orderbook_de
     )
 
 
+def test_env_driven_temperature_live_cycle_runner_orders_pre_breakout_no_ask_depth() -> None:
+    now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
+    cycle_input = _maintenance_cycle_input(now)
+    stack = SimpleNamespace(
+        strategy_config=_strategy_config(),
+        live_reconciliation_service=_FakeLiveReconciliationService(),
+        settlement_feedback_service=TemperatureSettlementFeedbackService(),
+    )
+    context = SimpleNamespace(
+        env_settings=EnvSettings(polymarket_automation_enabled=True),
+    )
+    runner = EnvDrivenTemperatureLiveCycleRunner(context, stack=stack)
+    orderbook_cache = _FakeOrderBookCache(
+        {
+            "token-1": (Decimal("0.20"), Decimal("0.21")),
+            "token-1-no": (Decimal("0.68"), Decimal("0.70")),
+        },
+        levels_by_token_id={
+            "token-1": {
+                "bids": [(Decimal("0.20"), Decimal("5"))],
+                "asks": [(Decimal("0.21"), Decimal("5"))],
+            },
+            "token-1-no": {
+                "bids": [(Decimal("0.68"), Decimal("7"))],
+                "asks": [
+                    (Decimal("0.99"), Decimal("105")),
+                    (Decimal("0.98"), Decimal("95.43")),
+                    (Decimal("0.70"), Decimal("5")),
+                    (Decimal("0.71"), Decimal("9")),
+                ],
+            },
+        },
+    )
+    runner._orderbook_cache = orderbook_cache
+
+    refreshed_inputs = runner._overlay_live_orderbooks([cycle_input])
+
+    bucket = refreshed_inputs[0].event.buckets[0]
+    assert bucket.no_best_ask == Decimal("0.70")
+    assert bucket.no_ask_levels == (
+        PriceLevel(price=Decimal("0.70"), quantity=Decimal("5")),
+        PriceLevel(price=Decimal("0.71"), quantity=Decimal("9")),
+    )
+
+
 def test_env_driven_temperature_live_cycle_runner_clears_split_forecast_no_quotes_when_live_book_missing() -> None:
     now = datetime(2026, 4, 1, 0, 0, tzinfo=UTC)
     event = _maintenance_watch_event(now, "london:evt-orderbook-overlay-missing-no")
