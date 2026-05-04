@@ -22,7 +22,8 @@ This file documents the temperature runtime knobs that matter for current behavi
 
 Ordinary same-day `buy_no` entries no longer use a configured local activation
 time. The entry window opens automatically at two hours before the official
-forecast's predicted local peak temperature time for each event.
+forecast's predicted local peak temperature time for each event. Pre-breakout
+uses a separate event-local midnight-to-predicted-peak window.
 
 ## Forecast
 
@@ -107,15 +108,15 @@ not used for this non-finalized exact-bucket stop-loss inference.
 
 Pre-breakout logging is observation-driven. When paper logging is enabled, it
 records the current finite bucket containing the
-official observed high when the observation trend signal is warming, starting
-two hours before and ending at the official forecast predicted peak local time.
+official observed high when the observation trend signal is warming, from
+event-local midnight until the official forecast predicted peak local time.
 Breakout qualification uses the probability of reaching the next integer
 threshold above that bucket, for example 28C-or-higher from a 27C bucket or
 62F-or-higher from a 60-61F bucket. Open-ended wide buckets are skipped. It uses
-a dedicated two-hour pre-peak window, separate from the ordinary `buy_no`
-forecast-peak window. The taker and maker max-entry settings are paper
-qualification caps only; they do not create execution intents. The default
-paper caps are 0.80 for taker entries and 0.70 for maker entries. Qualified taker
+a dedicated event-local midnight-to-predicted-peak window, separate from the
+ordinary `buy_no` forecast-peak window. The taker and maker max-entry settings
+are paper qualification caps only; they do not create execution intents. The
+default paper caps are 0.80 for taker entries and 0.70 for maker entries. Qualified taker
 paper entries require visible NO ask depth for the simulated size and are
 written to `execution/pre_breakout_paper_journal.jsonl` as `opened` lifecycle
 records. Maker entries remain quote diagnostics unless a real fill source is

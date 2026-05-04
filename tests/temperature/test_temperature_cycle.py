@@ -2235,14 +2235,35 @@ def test_temperature_entry_cycle_pre_breakout_skips_open_low_bucket_below_exact_
     assert result.pre_breakout_paper_counts["pre_breakout_paper_skip_current_finite_bucket_missing"] == 1
 
 
-def test_temperature_entry_cycle_pre_breakout_paper_skips_before_two_hour_peak_window() -> None:
+def test_temperature_entry_cycle_pre_breakout_paper_runs_from_local_midnight_until_peak() -> None:
     service = TemperatureEntryCycleService()
-    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    now = datetime(2026, 4, 1, 23, 30, tzinfo=UTC)
     event = _same_day_buy_no_event(
         city_key="london",
         display_name="London",
         timezone="Europe/London",
         target_date=date(2026, 4, 2),
+    )
+    event = event.model_copy(
+        update={
+            "buckets": [
+                bucket.model_copy(
+                    update={
+                        "no_best_bid": Decimal("0.68"),
+                        "no_best_ask": Decimal("0.70"),
+                        "no_bid_levels": (
+                            PriceLevel(price=Decimal("0.68"), quantity=Decimal("7")),
+                        ),
+                        "no_ask_levels": (
+                            PriceLevel(price=Decimal("0.70"), quantity=Decimal("5")),
+                        ),
+                    }
+                )
+                if bucket.bucket_label == "31C"
+                else bucket
+                for bucket in event.buckets
+            ]
+        }
     )
     forecast_snapshot = _same_day_buy_no_forecast_snapshot(
         city_key="london",
@@ -2305,13 +2326,11 @@ def test_temperature_entry_cycle_pre_breakout_paper_skips_before_two_hour_peak_w
         now=now,
     )
 
-    assert result.pre_breakout_paper_records == []
-    assert (
-        result.pre_breakout_paper_counts[
-            "pre_breakout_paper_skip_forecast_peak_window_closed"
-        ]
-        == 1
-    )
+    assert len(result.pre_breakout_paper_records) == 1
+    record = result.pre_breakout_paper_records[0]
+    assert record.current_bucket_label == "31C"
+    assert record.breakout_probability == Decimal("0.75")
+    assert result.pre_breakout_paper_counts["pre_breakout_paper_record"] == 1
 
 
 def test_temperature_entry_cycle_pre_breakout_paper_skips_after_predicted_peak() -> None:

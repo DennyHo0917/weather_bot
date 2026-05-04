@@ -35,7 +35,7 @@ the same fee-adjusted EV before risk approval.
   Live runs also require the effective available balance, after the configured
   cash buffer, to cover the full basket notional for that executable size.
 - Pre-breakout observations record taker and maker `buy_no` entry prices for
-  the current observed-high bucket from two hours before until the official
+  the current observed-high bucket from event-local midnight until the official
   forecast predicted peak local time. Breakout probability is a local
   observation/METAR nowcast; the official forecast high is only used for the peak
   window and audit context. A taker paper lifecycle entry requires visible NO ask

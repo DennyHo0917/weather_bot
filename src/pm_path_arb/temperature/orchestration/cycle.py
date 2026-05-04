@@ -66,7 +66,6 @@ _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 1
 _YES_BAND_PAPER_MAX_BASKET_COST = Decimal("0.96")
 _PRE_BREAKOUT_PAPER_SIMULATED_SIZE = Decimal("1")
-_PRE_BREAKOUT_FORECAST_PEAK_LEAD_TIME = timedelta(hours=2)
 _PRE_BREAKOUT_NOWCAST_IMMEDIATE_GAP_C = Decimal("0.25")
 _PRE_BREAKOUT_NOWCAST_NEAR_GAP_C = Decimal("0.50")
 _PRE_BREAKOUT_NOWCAST_MAX_GAP_C = Decimal("0.75")
@@ -831,10 +830,6 @@ def _build_pre_breakout_paper_records(
         tzinfo=timezone,
     )
     local_now = now.astimezone(timezone)
-    pre_breakout_start_at = predicted_peak_local_at - _PRE_BREAKOUT_FORECAST_PEAK_LEAD_TIME
-    if local_now < pre_breakout_start_at:
-        _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_forecast_peak_window_closed")
-        return [], counts
     if local_now >= predicted_peak_local_at:
         _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_predicted_peak_reached")
         return [], counts
