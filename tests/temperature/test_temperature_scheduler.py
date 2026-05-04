@@ -55,6 +55,7 @@ from pm_path_arb.temperature.types import (
     ProviderStatus,
     ResolutionState,
     TemperatureAlphaStatus,
+    TemperatureEntrySource,
     TemperatureBucketShape,
     TemperatureMetric,
     TemperatureMarketState,
@@ -497,6 +498,159 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
     assert {record.pnl_per_share for record in settled_records} == {
         Decimal("0.50"),
     }
+
+
+def test_temperature_paper_scheduler_blocks_pre_breakout_live_after_settled_loss(tmp_path) -> None:
+    runtime = TemperaturePaperRuntime()
+    journal_store = FileExecutionJournalStore(tmp_path / "journals")
+    scheduler = TemperaturePaperScheduler(
+        runtime=runtime,
+        simulator=TemperaturePaperExecutionSimulator(fill_model=PaperFillModel.TOP_OF_BOOK),
+        execution_journal_store=journal_store,
+    )
+    target_date = date(2026, 4, 1)
+    open_at = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
+    settle_at = datetime(2026, 4, 1, 13, 0, tzinfo=UTC)
+    reentry_at = datetime(2026, 4, 1, 13, 30, tzinfo=UTC)
+    run, _ = runtime.start(
+        active_city_keys=["london"],
+        now=open_at,
+        run_id="run-pre-breakout-settled-loss-block",
+    )
+    event = _exact_no_event(
+        "event-pre-breakout-settled-loss-block",
+        city_key="london",
+        timezone="Europe/London",
+        target_date=target_date,
+        buckets=[21, 22],
+    )
+    event = event.model_copy(
+        update={
+            "buckets": [
+                bucket.model_copy(
+                    update={
+                        "no_best_bid": Decimal("0.49"),
+                        "no_best_ask": Decimal("0.50"),
+                        "no_bid_levels": (
+                            PriceLevel(price=Decimal("0.49"), quantity=Decimal("6")),
+                        ),
+                        "no_ask_levels": (
+                            PriceLevel(price=Decimal("0.50"), quantity=Decimal("6")),
+                        ),
+                    }
+                )
+                if bucket.bucket_label == "21C"
+                else bucket
+                for bucket in event.buckets
+            ]
+        }
+    )
+
+    def cycle_input(snapshot_id: str, *, at: datetime, finalized: bool) -> TemperaturePaperCycleInput:
+        return TemperaturePaperCycleInput(
+            event=event,
+            distribution=TemperatureDistribution(
+                distribution_id=f"dist-{snapshot_id}",
+                city_key="london",
+                target_date=target_date,
+                probabilities_by_temp_c={21: Decimal("1")},
+                support_min_c=21,
+                support_max_c=21,
+                generated_at=at,
+            ),
+            forecast_snapshot=_forecast_snapshot(
+                snapshot_id,
+                "london",
+                "22",
+                official_observation=_pre_breakout_observation(
+                    observation_id=f"obs-{snapshot_id}",
+                    target_date=target_date,
+                    fetched_at=at,
+                    observed_high_bucket=21,
+                    finalized=finalized,
+                ),
+                official_forecast=_pre_breakout_forecast(
+                    forecast_id=f"official-{snapshot_id}",
+                    target_date=target_date,
+                    fetched_at=at,
+                    peak_local_time="15:00",
+                ),
+            ),
+            allow_buy_yes=False,
+            skip_inventory_maintenance=True,
+        )
+
+    def run_batch(
+        cycle_input_: TemperaturePaperCycleInput,
+        *,
+        at: datetime,
+        pre_breakout_order_shares: Decimal | None = None,
+    ) -> None:
+        scheduler.run_batch(
+            run=run,
+            cycle_inputs=[cycle_input_],
+            exposure=TemperatureExposureSnapshot(),
+            kill_switch=TemperatureKillSwitchState(),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(
+                buy_no=True,
+                pre_breakout_taker_buy_no_max_entry_price=Decimal("0.80"),
+                pre_breakout_maker_buy_no_max_entry_price=Decimal("0.70"),
+            ),
+            risk=TemperatureRiskConfig(
+                order_shares=Decimal("10"),
+                pre_breakout_order_shares=pre_breakout_order_shares,
+                max_order_notional_usd=Decimal("100"),
+                max_bucket_notional_usd=Decimal("500"),
+                max_event_notional_usd=Decimal("500"),
+                max_city_day_notional_usd=Decimal("500"),
+                max_global_notional_usd=Decimal("500"),
+            ),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            now=at,
+        )
+
+    run_batch(cycle_input("pre-breakout-open", at=open_at, finalized=False), at=open_at)
+    run_batch(cycle_input("pre-breakout-lost", at=settle_at, finalized=True), at=settle_at)
+    result = scheduler.run_batch(
+        run=run,
+        cycle_inputs=[cycle_input("pre-breakout-reentry", at=reentry_at, finalized=False)],
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            pre_breakout_taker_buy_no_max_entry_price=Decimal("0.80"),
+            pre_breakout_maker_buy_no_max_entry_price=Decimal("0.70"),
+        ),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            pre_breakout_order_shares=Decimal("5"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=reentry_at,
+    )
+
+    latest_records = journal_store.load_latest_pre_breakout_paper_records()
+    assert {record.state for record in latest_records.values()} == {PreBreakoutPaperState.SETTLED}
+    assert {record.outcome for record in latest_records.values()} == {"lost"}
+    assert (
+        result.ordinary_buy_no_path_counts[
+            "scheduler_pre_breakout_intent_blocked_by_settled_loss"
+        ]
+        == 1
+    )
+    pre_breakout_order_records = [
+        record
+        for record in journal_store.load_order_records()
+        if record.entry_source == TemperatureEntrySource.PRE_BREAKOUT
+    ]
+    assert pre_breakout_order_records == []
 
 
 def test_temperature_paper_scheduler_runs_deterministic_batch_and_updates_ledger(tmp_path) -> None:

@@ -71,6 +71,12 @@ _PRE_BREAKOUT_NOWCAST_NEAR_GAP_C = Decimal("0.50")
 _PRE_BREAKOUT_NOWCAST_MAX_GAP_C = Decimal("0.75")
 _PRE_BREAKOUT_NOWCAST_SUPPORT_BONUS = Decimal("0.05")
 _PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY = Decimal("0.95")
+_PRE_BREAKOUT_LATE_FORECAST_HEADROOM_WINDOW = timedelta(minutes=45)
+_PRE_BREAKOUT_LATE_FORECAST_HEADROOM_MIN_GAP_C = Decimal("0.25")
+_PRE_BREAKOUT_LIVE_NEAR_TRIGGER_GAP_C = Decimal("0.25")
+_PRE_BREAKOUT_LIVE_STRONG_WARMING_EVIDENCE = frozenset(
+    {"latest_observation_change", "supplementary_latest_vs_official"}
+)
 _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
@@ -736,13 +742,40 @@ def _pre_breakout_trigger_value_for_unit(
     return Decimal(breakout_threshold_bucket) - Decimal("0.3")
 
 
+def _official_predicted_high_value_for_unit(
+    forecast_snapshot: ForecastSnapshot,
+    *,
+    unit: str,
+) -> Decimal | None:
+    official_forecast = forecast_snapshot.official_forecast
+    if (
+        official_forecast is None
+        or official_forecast.status != "success"
+        or official_forecast.predicted_high_c is None
+    ):
+        return None
+    requested_unit = unit.upper()
+    source_unit = str(official_forecast.reference_unit or "C").upper()
+    if requested_unit == source_unit and official_forecast.predicted_high_ref is not None:
+        return official_forecast.predicted_high_ref
+    if requested_unit == "F":
+        return _to_fahrenheit(official_forecast.predicted_high_c)
+    return official_forecast.predicted_high_c
+
+
+def _temperature_gap_c(gap: Decimal, *, unit: str) -> Decimal:
+    if unit.upper() == "F":
+        return gap * Decimal("5") / Decimal("9")
+    return gap
+
+
 def _pre_breakout_nowcast_breakout_probability(
     *,
     forecast_snapshot: ForecastSnapshot,
     breakout_threshold_bucket: int,
     unit: str,
 ) -> Decimal:
-    # Pre-breakout is a local nowcast; official forecast highs only define the window.
+    # This probability is a local nowcast; live entry applies separate forecast-headroom vetoes.
     observation = forecast_snapshot.official_observation
     if observation is None or observation.status != "success":
         return Decimal("0")
@@ -760,11 +793,7 @@ def _pre_breakout_nowcast_breakout_probability(
         breakout_threshold_bucket,
         unit=unit,
     )
-    gap = trigger_value - latest_value
-    if unit.upper() == "F":
-        gap_c = gap * Decimal("5") / Decimal("9")
-    else:
-        gap_c = gap
+    gap_c = _temperature_gap_c(trigger_value - latest_value, unit=unit)
 
     if gap_c <= 0:
         probability = _PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY
@@ -781,6 +810,99 @@ def _pre_breakout_nowcast_breakout_probability(
     if _same_day_weather_supports_heating(weather_context):
         probability += _PRE_BREAKOUT_NOWCAST_SUPPORT_BONUS
     return min(probability, _PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY)
+
+
+def _pre_breakout_predicted_peak_local_at(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+) -> datetime | None:
+    predicted_peak_local_time = _official_predicted_peak_local_time(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+    )
+    if predicted_peak_local_time is None:
+        return None
+    return datetime.combine(
+        event.target_date,
+        predicted_peak_local_time,
+        tzinfo=ZoneInfo(event.timezone),
+    )
+
+
+def _pre_breakout_live_late_forecast_headroom_blocked(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    record: TemperaturePreBreakoutPaperRecord,
+    now: datetime,
+) -> bool:
+    if record.breakout_threshold_bucket is None:
+        return False
+    predicted_peak_local_at = _pre_breakout_predicted_peak_local_at(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+    )
+    if predicted_peak_local_at is None:
+        return False
+    local_now = now.astimezone(ZoneInfo(event.timezone))
+    time_to_peak = predicted_peak_local_at - local_now
+    if time_to_peak < timedelta(0) or time_to_peak > _PRE_BREAKOUT_LATE_FORECAST_HEADROOM_WINDOW:
+        return False
+
+    unit = record.reference_unit
+    trigger_value = _pre_breakout_trigger_value_for_unit(
+        record.breakout_threshold_bucket,
+        unit=unit,
+    )
+    official_high_value = _official_predicted_high_value_for_unit(
+        forecast_snapshot,
+        unit=unit,
+    )
+    if official_high_value is None or official_high_value >= trigger_value:
+        return False
+
+    observation = forecast_snapshot.official_observation
+    if observation is None:
+        return False
+    latest_value = _observation_temperature_value_for_unit(
+        observation=observation,
+        unit=unit,
+    )
+    if latest_value is None:
+        return False
+    current_gap_c = _temperature_gap_c(trigger_value - latest_value, unit=unit)
+    return current_gap_c > _PRE_BREAKOUT_LATE_FORECAST_HEADROOM_MIN_GAP_C
+
+
+def _pre_breakout_live_warming_block_reason(
+    *,
+    forecast_snapshot: ForecastSnapshot,
+    record: TemperaturePreBreakoutPaperRecord,
+) -> str | None:
+    if record.cooling_evidence_count > 0:
+        return "cooling_evidence"
+
+    evidence_names = set(record.trend_evidence_names)
+    if evidence_names & _PRE_BREAKOUT_LIVE_STRONG_WARMING_EVIDENCE:
+        return None
+
+    if record.breakout_threshold_bucket is not None:
+        observation = forecast_snapshot.official_observation
+        if observation is not None:
+            latest_value = _observation_temperature_value_for_unit(
+                observation=observation,
+                unit=record.reference_unit,
+            )
+            if latest_value is not None:
+                trigger_value = _pre_breakout_trigger_value_for_unit(
+                    record.breakout_threshold_bucket,
+                    unit=record.reference_unit,
+                )
+                gap_c = _temperature_gap_c(trigger_value - latest_value, unit=record.reference_unit)
+                if gap_c <= _PRE_BREAKOUT_LIVE_NEAR_TRIGGER_GAP_C:
+                    return None
+    return "weak_warming"
 
 
 def _build_pre_breakout_paper_records(
@@ -816,20 +938,14 @@ def _build_pre_breakout_paper_records(
         _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_observed_high_bucket_missing")
         return [], counts
 
-    predicted_peak_local_time = _official_predicted_peak_local_time(
+    predicted_peak_local_at = _pre_breakout_predicted_peak_local_at(
         event=event,
         forecast_snapshot=forecast_snapshot,
     )
-    if predicted_peak_local_time is None:
+    if predicted_peak_local_at is None:
         _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_predicted_peak_time_missing")
         return [], counts
-    timezone = ZoneInfo(event.timezone)
-    predicted_peak_local_at = datetime.combine(
-        event.target_date,
-        predicted_peak_local_time,
-        tzinfo=timezone,
-    )
-    local_now = now.astimezone(timezone)
+    local_now = now.astimezone(ZoneInfo(event.timezone))
     if local_now >= predicted_peak_local_at:
         _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_predicted_peak_reached")
         return [], counts
@@ -961,10 +1077,12 @@ def _build_pre_breakout_no_candidates(
     *,
     event: TemperatureMarketEvent,
     records: list[TemperaturePreBreakoutPaperRecord],
+    forecast_snapshot: ForecastSnapshot,
     forecast_snapshot_id: str,
     created_at: datetime,
     execution: TemperatureExecutionConfig,
     order_shares: Decimal | None,
+    skip_counts: dict[str, int] | None = None,
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if order_shares is None or order_shares <= 0:
         return [], [], []
@@ -982,6 +1100,27 @@ def _build_pre_breakout_no_candidates(
         if not record.taker_qualified or record.taker_entry_price is None:
             continue
         if record.taker_executable_size is None or record.taker_executable_size < order_shares:
+            continue
+        if _pre_breakout_live_late_forecast_headroom_blocked(
+            event=event,
+            forecast_snapshot=forecast_snapshot,
+            record=record,
+            now=created_at,
+        ):
+            _increment_same_day_no_skip(
+                skip_counts,
+                "pre_breakout_live_skip_late_wu_headroom",
+            )
+            continue
+        warming_block_reason = _pre_breakout_live_warming_block_reason(
+            forecast_snapshot=forecast_snapshot,
+            record=record,
+        )
+        if warming_block_reason is not None:
+            _increment_same_day_no_skip(
+                skip_counts,
+                f"pre_breakout_live_skip_{warming_block_reason}",
+            )
             continue
         bucket_match = buckets_by_no_token.get(record.no_token_id)
         if bucket_match is None:
@@ -2852,10 +2991,12 @@ class TemperatureEntryCycleService:
             _build_pre_breakout_no_candidates(
                 event=event,
                 records=pre_breakout_signal_records,
+                forecast_snapshot=forecast_snapshot,
                 forecast_snapshot_id=forecast_snapshot.forecast_snapshot_id,
                 created_at=now,
                 execution=execution,
                 order_shares=risk.pre_breakout_order_shares,
+                skip_counts=same_day_no_skip_counts,
             )
             if allow_buy_no and not breakout_only and pre_breakout_live_enabled
             else ([], [], [])

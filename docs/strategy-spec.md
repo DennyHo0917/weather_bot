@@ -73,6 +73,16 @@ Price each temperature bucket from the internal forecast distribution and trade 
     to the next bucket's rounding threshold. The official forecast high and
     forecast distribution do not by themselves make the current bucket a
     pre-breakout candidate.
+  - live pre-breakout entries require stronger warming confirmation than paper
+    logging. A record with only "latest still at observed high" style evidence
+    remains paper-only unless it is already very close to the next bucket's
+    trigger threshold.
+  - near the official forecast peak time, the official forecast high acts as a
+    veto: if it still does not reach the next bucket's trigger and the latest
+    observation is not close enough, live pre-breakout is skipped.
+  - once a taker paper record for the same event and NO token settles as a
+    finalized non-breakout loss, live pre-breakout re-entry for that token is
+    blocked.
   - use an event-local midnight-to-predicted-peak window, separate from the
     ordinary `buy_no` forecast-peak window.
   - record separate taker and maker qualification fields so the two alpha ideas

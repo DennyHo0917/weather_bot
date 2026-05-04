@@ -56,6 +56,7 @@ from pm_path_arb.temperature.types import (
 )
 
 _BREAKOUT_CONVERSION_CANCEL_REASON = "ordinary_position_converted_to_breakout"
+_PRE_BREAKOUT_ENTRY_REASON = "buy_no_same_day_pre_breakout_entry"
 
 
 def _increment_count(counts: dict[str, int], key: str, amount: int = 1) -> None:
@@ -235,6 +236,30 @@ def _settle_pre_breakout_paper_records(
                 }
             )
         )
+
+
+def _pre_breakout_intent_blocked_by_settled_loss(
+    *,
+    intent: ExecutionIntent,
+    event: TemperatureMarketEvent,
+    journal_store: FileExecutionJournalStore | None,
+) -> bool:
+    if journal_store is None or intent.reason != _PRE_BREAKOUT_ENTRY_REASON:
+        return False
+    if intent.token_id is None:
+        return False
+    for record in journal_store.load_latest_pre_breakout_paper_records().values():
+        if record.market_event_id != event.market_event_id:
+            continue
+        if record.no_token_id != intent.token_id:
+            continue
+        if record.channel != "taker":
+            continue
+        if record.state is not PreBreakoutPaperState.SETTLED:
+            continue
+        if record.outcome == "lost" and record.reason == "official_observation_finalized":
+            return True
+    return False
 
 
 def _is_position_maintenance_intent(intent: ExecutionIntent) -> bool:
@@ -551,6 +576,16 @@ class TemperaturePaperScheduler:
                     _increment_count(
                         ordinary_buy_no_path_counts,
                         "scheduler_ordinary_intent_blocked_by_maintenance_activity",
+                    )
+                    continue
+                if _pre_breakout_intent_blocked_by_settled_loss(
+                    intent=intent,
+                    event=cycle_input.event,
+                    journal_store=self._execution_journal_store,
+                ):
+                    _increment_count(
+                        ordinary_buy_no_path_counts,
+                        "scheduler_pre_breakout_intent_blocked_by_settled_loss",
                     )
                     continue
                 if cycle_input.maintenance_only and not (

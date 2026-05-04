@@ -43,7 +43,11 @@ the same fee-adjusted EV before risk approval.
   real fill source is added, so it is not recorded as an opened position.
 - Pre-breakout live entries use only the qualified taker path, are tagged with
   `entry_source=pre_breakout`, use the configured pre-breakout share count, and
-  recheck visible NO ask depth immediately before submitting a FAK order.
+  recheck visible NO ask depth immediately before submitting a FAK order. Live
+  entries also require stronger warming confirmation than paper logging, are
+  vetoed late in the window when the official forecast high lacks headroom to
+  the next bucket, and are blocked after a same-token taker paper record settles
+  as a finalized non-breakout loss.
 
 ## Repricing
 

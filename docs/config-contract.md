@@ -131,7 +131,10 @@ When `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_ORDER_SHARES` is configured, qualified
 pre-breakout taker signals also become live-capable `buy_no` entry intents with
 `entry_source=pre_breakout`. The default env value is 5 shares. Live submission
 uses an immediate-or-cancel taker path and rechecks visible NO ask depth before
-submitting; maker quotes remain diagnostics only.
+submitting. Live pre-breakout also requires strong warming evidence, applies a
+late-window official-forecast-headroom veto, and does not re-enter the same
+token after a finalized non-breakout paper loss. Maker quotes remain diagnostics
+only.
 
 The previous next-day re-anchor controls have been removed from the runtime and no longer belong in the active contract.
 
