@@ -1765,10 +1765,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         updates["best_bid"] = yes_book.best_bid
                         updates["best_ask"] = yes_book.best_ask
                         updates["bid_levels"] = self._copy_price_levels(
-                            getattr(yes_book.orderbook, "bids", ())
+                            getattr(yes_book.orderbook, "bids", ()),
+                            is_bid=True,
                         )
                         updates["ask_levels"] = self._copy_price_levels(
-                            getattr(yes_book.orderbook, "asks", ())
+                            getattr(yes_book.orderbook, "asks", ()),
+                            is_bid=False,
                         )
                     except Exception:
                         pass
@@ -1786,10 +1788,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
                             updates["no_best_ask"] = no_book.best_ask
                             no_orderbook = getattr(no_book, "orderbook", None)
                             updates["no_bid_levels"] = self._copy_price_levels(
-                                getattr(no_orderbook, "bids", ())
+                                getattr(no_orderbook, "bids", ()),
+                                is_bid=True,
                             )
                             updates["no_ask_levels"] = self._copy_price_levels(
-                                getattr(no_orderbook, "asks", ())
+                                getattr(no_orderbook, "asks", ()),
+                                is_bid=False,
                             )
                         except Exception:
                             pass
@@ -1856,10 +1860,12 @@ class EnvDrivenTemperatureLiveCycleRunner:
                         updates["no_best_ask"] = no_book.best_ask
                         no_orderbook = getattr(no_book, "orderbook", None)
                         updates["no_bid_levels"] = self._copy_price_levels(
-                            getattr(no_orderbook, "bids", ())
+                            getattr(no_orderbook, "bids", ()),
+                            is_bid=True,
                         )
                         updates["no_ask_levels"] = self._copy_price_levels(
-                            getattr(no_orderbook, "asks", ())
+                            getattr(no_orderbook, "asks", ()),
+                            is_bid=False,
                         )
                     except Exception:
                         pass
@@ -2025,9 +2031,9 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return tuple(token_ids)
 
     @staticmethod
-    def _copy_price_levels(levels) -> tuple[PriceLevel, ...]:
+    def _copy_price_levels(levels, *, is_bid: bool) -> tuple[PriceLevel, ...]:
         copied: list[PriceLevel] = []
-        for level in list(levels or ())[:2]:
+        for level in list(levels or ()):
             price = getattr(level, "price", None)
             quantity = getattr(level, "quantity", None)
             if price is None or quantity is None:
@@ -2038,7 +2044,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
                     quantity=parse_decimal(quantity),
                 )
             )
-        return tuple(copied)
+        copied.sort(key=lambda level: level.price, reverse=is_bid)
+        return tuple(copied[:2])
 
     def _sync_breakout_orderbook_ws(self) -> None:
         ws = self._breakout_orderbook_ws
@@ -2150,8 +2157,8 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return {
             "no_best_bid": snapshot.best_bid,
             "no_best_ask": snapshot.best_ask,
-            "no_bid_levels": cls._copy_price_levels(snapshot.bid_levels),
-            "no_ask_levels": cls._copy_price_levels(snapshot.ask_levels),
+            "no_bid_levels": cls._copy_price_levels(snapshot.bid_levels, is_bid=True),
+            "no_ask_levels": cls._copy_price_levels(snapshot.ask_levels, is_bid=False),
         }
 
     @classmethod
@@ -2160,8 +2167,14 @@ class EnvDrivenTemperatureLiveCycleRunner:
         return {
             "no_best_bid": getattr(book, "best_bid", None),
             "no_best_ask": getattr(book, "best_ask", None),
-            "no_bid_levels": cls._copy_price_levels(getattr(orderbook, "bids", ()) if orderbook is not None else ()),
-            "no_ask_levels": cls._copy_price_levels(getattr(orderbook, "asks", ()) if orderbook is not None else ()),
+            "no_bid_levels": cls._copy_price_levels(
+                getattr(orderbook, "bids", ()) if orderbook is not None else (),
+                is_bid=True,
+            ),
+            "no_ask_levels": cls._copy_price_levels(
+                getattr(orderbook, "asks", ()) if orderbook is not None else (),
+                is_bid=False,
+            ),
         }
 
     def _breakout_orderbook_caches(self) -> tuple:

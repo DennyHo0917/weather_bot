@@ -5103,13 +5103,29 @@ def test_env_driven_temperature_live_cycle_runner_overlays_live_yes_orderbook_de
         },
         levels_by_token_id={
             "token-1": {
-                "bids": [(Decimal("0.33"), Decimal("30"))],
-                "asks": [(Decimal("0.37"), Decimal("20"))],
+                "bids": [
+                    (Decimal("0.01"), Decimal("5")),
+                    (Decimal("0.33"), Decimal("30")),
+                    (Decimal("0.32"), Decimal("18")),
+                ],
+                "asks": [
+                    (Decimal("0.99"), Decimal("7")),
+                    (Decimal("0.37"), Decimal("20")),
+                    (Decimal("0.38"), Decimal("11")),
+                ],
             },
             "token-1-no": {
-                "bids": [(Decimal("0.62"), Decimal("12"))],
-                "asks": [(Decimal("0.66"), Decimal("9"))],
-            }
+                "bids": [
+                    (Decimal("0.02"), Decimal("6")),
+                    (Decimal("0.62"), Decimal("12")),
+                    (Decimal("0.61"), Decimal("8")),
+                ],
+                "asks": [
+                    (Decimal("0.98"), Decimal("4")),
+                    (Decimal("0.66"), Decimal("9")),
+                    (Decimal("0.67"), Decimal("3")),
+                ],
+            },
         },
         fee_rates_by_token_id={
             "token-1": Decimal("500"),
@@ -5123,12 +5139,24 @@ def test_env_driven_temperature_live_cycle_runner_overlays_live_yes_orderbook_de
     bucket = refreshed_inputs[0].event.buckets[0]
     assert bucket.best_bid == Decimal("0.33")
     assert bucket.best_ask == Decimal("0.37")
-    assert bucket.bid_levels == (PriceLevel(price=Decimal("0.33"), quantity=Decimal("30")),)
-    assert bucket.ask_levels == (PriceLevel(price=Decimal("0.37"), quantity=Decimal("20")),)
+    assert bucket.bid_levels == (
+        PriceLevel(price=Decimal("0.33"), quantity=Decimal("30")),
+        PriceLevel(price=Decimal("0.32"), quantity=Decimal("18")),
+    )
+    assert bucket.ask_levels == (
+        PriceLevel(price=Decimal("0.37"), quantity=Decimal("20")),
+        PriceLevel(price=Decimal("0.38"), quantity=Decimal("11")),
+    )
     assert bucket.no_best_bid == Decimal("0.62")
     assert bucket.no_best_ask == Decimal("0.66")
-    assert bucket.no_bid_levels == (PriceLevel(price=Decimal("0.62"), quantity=Decimal("12")),)
-    assert bucket.no_ask_levels == (PriceLevel(price=Decimal("0.66"), quantity=Decimal("9")),)
+    assert bucket.no_bid_levels == (
+        PriceLevel(price=Decimal("0.62"), quantity=Decimal("12")),
+        PriceLevel(price=Decimal("0.61"), quantity=Decimal("8")),
+    )
+    assert bucket.no_ask_levels == (
+        PriceLevel(price=Decimal("0.66"), quantity=Decimal("9")),
+        PriceLevel(price=Decimal("0.67"), quantity=Decimal("3")),
+    )
 
 
 def test_env_driven_temperature_live_cycle_runner_clears_split_forecast_no_quotes_when_live_book_missing() -> None:
