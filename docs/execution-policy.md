@@ -35,7 +35,7 @@ the same fee-adjusted EV before risk approval.
   Live runs also require the effective available balance, after the configured
   cash buffer, to cover the full basket notional for that executable size.
 - Pre-breakout observations record taker and maker `buy_no` entry prices for
-  the current observed-high bucket from three hours before until the official
+  the current observed-high bucket from two hours before until the official
   forecast predicted peak local time. A taker paper lifecycle entry requires
   visible NO ask depth for the simulated size. A maker paper quote is diagnostic
   only unless a real fill source is added, so it is not recorded as an opened

@@ -1904,7 +1904,7 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
                 }
             ),
             "official_forecast": forecast_snapshot.official_forecast.model_copy(
-                update={"metadata": {"predicted_peak_local_time": "07:00"}}
+                update={"metadata": {"predicted_peak_local_time": "06:00"}}
             ),
         }
     )
@@ -1942,7 +1942,6 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
 
     assert result.execution_intents == []
     assert len(result.pre_breakout_paper_records) == 1
-    assert result.same_day_no_skip_counts["forecast_peak_window_closed"] == 1
     record = result.pre_breakout_paper_records[0]
     assert record.current_bucket_label == "31C"
     assert record.target_bucket_label == "31C"
@@ -1996,8 +1995,13 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
         fee_rate_bps=Decimal("500"),
     )
 
-    assert len(live_result.execution_intents) == 1
-    live_intent = live_result.execution_intents[0]
+    pre_breakout_intents = [
+        intent
+        for intent in live_result.execution_intents
+        if intent.reason == "buy_no_same_day_pre_breakout_entry"
+    ]
+    assert len(pre_breakout_intents) == 1
+    live_intent = pre_breakout_intents[0]
     assert live_intent.reason == "buy_no_same_day_pre_breakout_entry"
     assert live_intent.token_id == "no-token-31"
     assert live_intent.price == Decimal("0.70")
@@ -2068,7 +2072,7 @@ def test_temperature_entry_cycle_pre_breakout_skips_open_low_bucket_below_exact_
                 }
             ),
             "official_forecast": forecast_snapshot.official_forecast.model_copy(
-                update={"metadata": {"predicted_peak_local_time": "07:00"}}
+                update={"metadata": {"predicted_peak_local_time": "06:00"}}
             ),
         }
     )
@@ -2107,7 +2111,7 @@ def test_temperature_entry_cycle_pre_breakout_skips_open_low_bucket_below_exact_
     assert result.pre_breakout_paper_counts["pre_breakout_paper_skip_current_finite_bucket_missing"] == 1
 
 
-def test_temperature_entry_cycle_pre_breakout_paper_skips_before_three_hour_peak_window() -> None:
+def test_temperature_entry_cycle_pre_breakout_paper_skips_before_two_hour_peak_window() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
     event = _same_day_buy_no_event(

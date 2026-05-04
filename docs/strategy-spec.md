@@ -64,12 +64,12 @@ Price each temperature bucket from the internal forecast distribution and trade 
 - Pre-breakout `buy_no` paper observations
   - recorded only as paper diagnostics and never submitted as live orders.
   - watch the current finite bucket that contains the official observed high when
-    observation trend evidence is warming, starting three hours before and ending
+    observation trend evidence is warming, starting two hours before and ending
     at the official forecast predicted peak local time.
   - estimate breakout against that current bucket's next integer threshold
     (`upper + 1`), so a 27C exact bucket checks 28C-or-higher and a 60-61F
     range bucket checks 62F-or-higher. Open-ended wide buckets are skipped.
-  - use a dedicated three-hour pre-peak window, separate from the ordinary
+  - use a dedicated two-hour pre-peak window, separate from the ordinary
     `buy_no` forecast-peak window.
   - record separate taker and maker qualification fields so the two alpha ideas
     can be evaluated independently; default paper entry caps are 0.80 for taker
