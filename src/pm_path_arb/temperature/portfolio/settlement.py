@@ -133,6 +133,7 @@ class TemperatureSettlementFeedbackService:
             working, resolution_records = self._mark_redeem_pending(
                 position=working,
                 now=now,
+                resolve_awaiting=False,
             )
             return working, resolution_records, position_transitions
 
@@ -181,16 +182,20 @@ class TemperatureSettlementFeedbackService:
         *,
         position: PositionThesis,
         now: datetime,
+        resolve_awaiting: bool,
     ) -> tuple[PositionThesis, list[StateTransitionRecord]]:
         working = position
         transitions: list[StateTransitionRecord] = []
 
-        if working.resolution_state is ResolutionState.AWAITING_OFFICIAL_RESULT:
+        if (
+            resolve_awaiting
+            and working.resolution_state is ResolutionState.AWAITING_OFFICIAL_RESULT
+        ):
             working, record = self._resolution_sm.transition(
                 working,
                 ResolutionState.RESOLVED_YES,
-                "settlement_redeemable_observed",
-                reason="live portfolio reported redeemable winning position",
+                "settlement_redeem_succeeded",
+                reason="settlement watcher confirmed redeem success for awaiting position",
             )
             working = working.model_copy(update={"updated_at": now})
             transitions.append(record)
@@ -213,7 +218,11 @@ class TemperatureSettlementFeedbackService:
         position: PositionThesis,
         now: datetime,
     ) -> tuple[PositionThesis, list[StateTransitionRecord]]:
-        working, transitions = self._mark_redeem_pending(position=position, now=now)
+        working, transitions = self._mark_redeem_pending(
+            position=position,
+            now=now,
+            resolve_awaiting=True,
+        )
         if working.resolution_state is ResolutionState.REDEEM_PENDING:
             working, record = self._resolution_sm.transition(
                 working,

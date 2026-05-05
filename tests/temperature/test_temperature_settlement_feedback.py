@@ -65,7 +65,7 @@ def _settlement_report(status: RedemptionTaskStatus) -> SettlementReport:
     )
 
 
-def test_settlement_feedback_marks_position_redeem_pending_for_in_flight_task() -> None:
+def test_settlement_feedback_does_not_resolve_awaiting_position_for_in_flight_task() -> None:
     service = TemperatureSettlementFeedbackService()
     now = datetime(2026, 4, 1, 0, 5, tzinfo=UTC)
     ledger = PaperExecutionLedger(positions={"token-1": _position()})
@@ -78,8 +78,33 @@ def test_settlement_feedback_marks_position_redeem_pending_for_in_flight_task() 
 
     position = result.ledger.positions["token-1"]
     assert position.status is PositionState.OPEN
+    assert position.resolution_state is ResolutionState.AWAITING_OFFICIAL_RESULT
+    assert position.open_size == Decimal("5")
+    assert result.updated_position_ids == []
+    assert result.resolution_transitions == []
+    assert result.position_transitions == []
+
+
+def test_settlement_feedback_marks_resolved_yes_position_redeem_pending_for_in_flight_task() -> None:
+    service = TemperatureSettlementFeedbackService()
+    now = datetime(2026, 4, 1, 0, 5, tzinfo=UTC)
+    ledger = PaperExecutionLedger(
+        positions={
+            "token-1": _position(resolution_state=ResolutionState.RESOLVED_YES),
+        }
+    )
+
+    result = service.apply(
+        ledger=ledger,
+        settlement=_settlement_report(RedemptionTaskStatus.SUBMITTED),
+        now=now,
+    )
+
+    position = result.ledger.positions["token-1"]
+    assert position.status is PositionState.OPEN
     assert position.resolution_state is ResolutionState.REDEEM_PENDING
     assert position.open_size == Decimal("5")
+    assert result.updated_position_ids == ["pos:token-1"]
 
 
 def test_settlement_feedback_marks_position_redeemed_and_settled_on_success() -> None:
