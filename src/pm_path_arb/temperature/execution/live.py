@@ -37,6 +37,7 @@ from pm_path_arb.temperature.types import (
 
 _MAX_SUBMISSION_FAILURE_REASON_CHARS = 400
 _MARKETABLE_BUY_MIN_NOTIONAL_USD = Decimal("1")
+_MARKETABLE_BUY_MAKER_AMOUNT_QUANT = Decimal("0.01")
 _PRE_BREAKOUT_ORDER_METADATA = (
     "0x" + "pm-path-arb:pre-breakout".encode("ascii").hex().ljust(64, "0")
 )
@@ -198,6 +199,33 @@ def _floor_size(value: Decimal) -> Decimal:
     if value <= 0:
         return Decimal("0")
     return value.quantize(_SIZE_QUANT, rounding=ROUND_FLOOR)
+
+
+def _marketable_buy_maker_amount_precision_ok(*, price: Decimal, size: Decimal) -> bool:
+    notional = price * size
+    return notional == notional.quantize(_MARKETABLE_BUY_MAKER_AMOUNT_QUANT)
+
+
+def _marketable_buy_precision_safe_price(
+    *,
+    price: Decimal,
+    size: Decimal,
+    tick_size: Decimal,
+    max_price: Decimal,
+) -> Decimal | None:
+    if _marketable_buy_maker_amount_precision_ok(price=price, size=size):
+        return price
+    if tick_size <= 0:
+        return None
+
+    candidate = price
+    while candidate < max_price:
+        candidate += tick_size
+        if candidate >= Decimal("1") or candidate > max_price:
+            return None
+        if _marketable_buy_maker_amount_precision_ok(price=candidate, size=size):
+            return candidate
+    return None
 
 
 def _is_breakout_buy_entry_order(order: TemperatureOrder) -> bool:
@@ -636,6 +664,18 @@ class TemperatureLiveExecutionExecutor:
             if is_marketable_buy and (price * size) < _MARKETABLE_BUY_MIN_NOTIONAL_USD:
                 latest_skip_reason = "marketable_notional_below_minimum"
                 continue
+            if is_marketable_buy and order_type in {"FAK", "FOK"}:
+                max_price = order.price if _is_pre_breakout_buy_entry_order(order) else Decimal("0.99")
+                precision_safe_price = _marketable_buy_precision_safe_price(
+                    price=price,
+                    size=size,
+                    tick_size=bucket.tick_size,
+                    max_price=max_price,
+                )
+                if precision_safe_price is None:
+                    latest_skip_reason = "marketable_buy_amount_precision_invalid"
+                    continue
+                price = precision_safe_price
 
             attempts.append(
                 {

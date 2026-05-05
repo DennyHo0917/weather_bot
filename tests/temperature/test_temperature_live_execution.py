@@ -54,8 +54,9 @@ class _FakeTradingClient:
 
 
 class _FakePublicClient:
-    def __init__(self, *, ask_size: str = "10") -> None:
+    def __init__(self, *, ask_price: str = "0.24", ask_size: str = "10") -> None:
         self.fail_orderbook = None
+        self.ask_price = ask_price
         self.ask_size = ask_size
 
     def get_orderbook(self, token_id: str):
@@ -65,7 +66,7 @@ class _FakePublicClient:
         return {
             "asset_id": token_id,
             "bids": [{"price": "0.20", "size": "10"}],
-            "asks": [{"price": "0.24", "size": self.ask_size}],
+            "asks": [{"price": self.ask_price, "size": self.ask_size}],
         }
 
 
@@ -73,6 +74,7 @@ def _bucket(
     *,
     best_bid: str = "0.20",
     best_ask: str = "0.24",
+    tick_size: str = "0.01",
     min_order_size: str = "1",
 ) -> TemperatureBucketMarket:
     return TemperatureBucketMarket(
@@ -86,7 +88,7 @@ def _bucket(
         upper_bound_c=Decimal("21"),
         best_bid=Decimal(best_bid),
         best_ask=Decimal(best_ask),
-        tick_size=Decimal("0.01"),
+        tick_size=Decimal(tick_size),
         min_order_size=Decimal(min_order_size),
         active=True,
     )
@@ -351,6 +353,66 @@ def test_temperature_live_execution_executor_pre_breakout_uses_fak_with_metadata
     submitted_order_args = trading.created_orders[0][0]
     assert submitted_order_args["metadata"].startswith("0x")
     assert submitted_order_args["metadata"] != "0x" + ("0" * 64)
+
+
+def test_temperature_live_execution_executor_pre_breakout_lifts_fak_price_for_market_buy_amount_precision() -> None:
+    trading = _FakeTradingClient()
+    executor = TemperatureLiveExecutionExecutor(
+        trading_client=trading,
+        public_client=_FakePublicClient(ask_price="0.579", ask_size="10"),
+    )
+
+    result = executor.execute_batch(
+        intents=[
+            _intent(
+                ExecutionIntentAction.CREATE,
+                reason="buy_no_same_day_pre_breakout_entry",
+                price="0.587",
+                size="5",
+            )
+        ],
+        buckets_by_token={"yes-token-1": _bucket(best_ask="0.579", tick_size="0.001")},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.RESTING
+    assert trading.submitted_order_types == ["FAK"]
+    submitted_order_args = trading.created_orders[0][0]
+    assert submitted_order_args["price"] == "0.580"
+    assert Decimal(submitted_order_args["price"]) * Decimal(submitted_order_args["size"]) == Decimal("2.900")
+
+
+def test_temperature_live_execution_executor_pre_breakout_rejects_when_market_buy_amount_precision_cannot_fit_cap() -> None:
+    trading = _FakeTradingClient()
+    executor = TemperatureLiveExecutionExecutor(
+        trading_client=trading,
+        public_client=_FakePublicClient(ask_price="0.579", ask_size="10"),
+    )
+
+    result = executor.execute_batch(
+        intents=[
+            _intent(
+                ExecutionIntentAction.CREATE,
+                reason="buy_no_same_day_pre_breakout_entry",
+                price="0.579",
+                size="5",
+            )
+        ],
+        buckets_by_token={"yes-token-1": _bucket(best_ask="0.579", tick_size="0.001")},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.REJECTED
+    assert result.intent_results[0].order_transitions[-1].transitions[0].reason == (
+        "marketable_buy_amount_precision_invalid"
+    )
+    assert trading.created_orders == []
 
 
 def test_temperature_live_execution_executor_pre_breakout_rejects_without_depth_for_size() -> None:
