@@ -78,6 +78,12 @@ class TemperaturePreBreakoutPaperRecord(TemperatureBaseModel):
     observed_high_c: Decimal | None = None
     latest_observed_temp_c: Decimal | None = None
     latest_observed_at: datetime | None = None
+    latest_source_temp: Decimal | None = None
+    latest_source_unit: str | None = None
+    wu_source_temp_f: Decimal | None = None
+    settlement_bucket_now: int | None = None
+    next_settlement_bucket: int | None = None
+    settlement_tick_distance: int | None = None
     current_bucket_label: str | None = None
     target_bucket_label: str
     target_bucket_lower: int | None = None
@@ -107,6 +113,14 @@ class TemperaturePreBreakoutPaperRecord(TemperatureBaseModel):
     warming_evidence_count: int = 0
     cooling_evidence_count: int = 0
     trend_evidence_names: list[str] = Field(default_factory=list)
+    warming_grade: str | None = None
+    strong_warming_evidence_names: list[str] = Field(default_factory=list)
+    dedup_warming_source_count: int = 0
+    minutes_since_peak: int | None = None
+    minutes_since_latest: int | None = None
+    minutes_to_predicted_peak: int | None = None
+    entry_price_implied_prob: Decimal | None = None
+    nowcast_probability_before_cap: Decimal | None = None
     latest_raw_report: str | None = None
     latest_cloud_cover_text: str | None = None
     latest_wind_speed_kt: Decimal | None = None

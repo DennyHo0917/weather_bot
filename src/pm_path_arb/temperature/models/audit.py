@@ -72,6 +72,12 @@ class PreBreakoutPaperJournalRecord(TemperatureBaseModel):
     observed_high_bucket: int
     breakout_threshold_bucket: int | None = None
     breakout_probability: Decimal | None = None
+    latest_source_temp: Decimal | None = None
+    latest_source_unit: str | None = None
+    wu_source_temp_f: Decimal | None = None
+    settlement_bucket_now: int | None = None
+    next_settlement_bucket: int | None = None
+    settlement_tick_distance: int | None = None
     current_bucket_label: str | None = None
     target_bucket_label: str
     target_bucket_lower: int | None = None
@@ -81,6 +87,14 @@ class PreBreakoutPaperJournalRecord(TemperatureBaseModel):
     entry_price: Decimal
     fee_cost: Decimal = Decimal("0")
     ev_net_entry: Decimal | None = None
+    entry_price_implied_prob: Decimal | None = None
+    nowcast_probability_before_cap: Decimal | None = None
+    warming_grade: str | None = None
+    strong_warming_evidence_names: list[str] = Field(default_factory=list)
+    dedup_warming_source_count: int = 0
+    minutes_since_peak: int | None = None
+    minutes_since_latest: int | None = None
+    minutes_to_predicted_peak: int | None = None
     simulated_size: Decimal = Decimal("1")
     opened_at: datetime
     settled_at: datetime | None = None

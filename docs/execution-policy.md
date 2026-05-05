@@ -38,16 +38,17 @@ the same fee-adjusted EV before risk approval.
   the current observed-high bucket from event-local midnight until the official
   forecast predicted peak local time. Breakout probability is a local
   observation/METAR nowcast; the official forecast high is only used for the peak
-  window and audit context. A taker paper lifecycle entry requires visible NO ask
-  depth for the simulated size. A maker paper quote is diagnostic only unless a
-  real fill source is added, so it is not recorded as an opened position.
+  window and audit context. Taker paper lifecycle entries require `breakout_ready`
+  warming, visible NO ask depth for the simulated size, and positive net entry EV.
+  Weak or candidate warming remains diagnostic only. A maker paper quote is
+  diagnostic only unless a real fill source is added, so it is not recorded as an
+  opened position.
 - Pre-breakout live entries use only the qualified taker path, are tagged with
   `entry_source=pre_breakout`, use the configured pre-breakout share count, and
   recheck visible NO ask depth immediately before submitting a FAK order. Live
-  entries also require stronger warming confirmation than paper logging, are
-  vetoed late in the window when the official forecast high lacks headroom to
-  the next bucket, and are blocked after a same-token taker paper record settles
-  as a finalized non-breakout loss.
+  entries are vetoed late in the window when the official forecast high lacks
+  headroom to the next bucket and are blocked after a same-token taker paper
+  record settles as a finalized non-breakout loss.
 
 ## Repricing
 

@@ -68,15 +68,14 @@ Price each temperature bucket from the internal forecast distribution and trade 
   - estimate breakout against that current bucket's next integer threshold
     (`upper + 1`), so a 27C exact bucket checks 28C-or-higher and a 60-61F
     range bucket checks 62F-or-higher. Open-ended wide buckets are skipped.
+  - settlement proximity is measured in source-observation ticks, not plain
+    continuous Celsius distance. Wunderground-style rounding uses `.7` as the
+    next-bucket cutoff for both Celsius and Fahrenheit market units.
   - breakout probability is a local nowcast from official observations and METAR
-    context: the latest observation must still be near the observed high and close
-    to the next bucket's rounding threshold. The official forecast high and
-    forecast distribution do not by themselves make the current bucket a
-    pre-breakout candidate.
-  - live pre-breakout entries require stronger warming confirmation than paper
-    logging. A record with only "latest still at observed high" style evidence
-    remains paper-only unless it is already very close to the next bucket's
-    trigger threshold.
+    context, but entry qualification requires `breakout_ready` warming. Records
+    with only "latest still at observed high" or "clouds do not suppress
+    heating" evidence remain diagnostic and do not open paper or live positions.
+    Candidate warming is capped below ready warming and is not entry-qualified.
   - near the official forecast peak time, the official forecast high acts as a
     veto: if it still does not reach the next bucket's trigger and the latest
     observation is not close enough, live pre-breakout is skipped.

@@ -114,24 +114,28 @@ Breakout qualification uses the probability of reaching the next integer
 threshold above that bucket, for example 28C-or-higher from a 27C bucket or
 62F-or-higher from a 60-61F bucket. Open-ended wide buckets are skipped. It uses
 a dedicated event-local midnight-to-predicted-peak window, separate from the
-ordinary `buy_no` forecast-peak window. The taker and maker max-entry settings
-are paper qualification caps only; they do not create execution intents. The
-default paper caps are 0.80 for taker entries and 0.70 for maker entries. Qualified taker
-paper entries require visible NO ask depth for the simulated size and are
-written to `execution/pre_breakout_paper_journal.jsonl` as `opened` lifecycle
-records. Maker entries remain quote diagnostics unless a real fill source is
-added; they are not written as opened lifecycle positions. A paper NO entry is
-settled as won immediately when the latest official observed high breaks above
-the target bucket upper bound. Entries that have not broken out remain open
-until a finalized official observation can settle the final outcome. Settled
-records include the observed bucket, payout, and per-share and total simulated
-PnL. Paper taker entries are deduplicated by event, NO token, and channel.
+ordinary `buy_no` forecast-peak window. Settlement proximity is measured in
+source-observation ticks using `.7` next-bucket rounding for both Celsius and
+Fahrenheit market units. Weak warming and candidate warming are diagnostic only;
+opened taker paper lifecycle records require `breakout_ready` warming, visible
+NO ask depth for the simulated size, and positive net entry EV. The taker and
+maker max-entry settings are paper qualification caps only; they do not create
+execution intents. The default paper caps are 0.80 for taker entries and 0.70
+for maker entries. Qualified taker paper entries are written to
+`execution/pre_breakout_paper_journal.jsonl` as `opened` lifecycle records.
+Maker entries remain quote diagnostics unless a real fill source is added; they
+are not written as opened lifecycle positions. A paper NO entry is settled as
+won immediately when the latest official observed high breaks above the target
+bucket upper bound. Entries that have not broken out remain open until a
+finalized official observation can settle the final outcome. Settled records
+include the observed bucket, payout, and per-share and total simulated PnL.
+Paper taker entries are deduplicated by event, NO token, and channel.
 
 When `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_ORDER_SHARES` is configured, qualified
 pre-breakout taker signals also become live-capable `buy_no` entry intents with
 `entry_source=pre_breakout`. The default env value is 5 shares. Live submission
 uses an immediate-or-cancel taker path and rechecks visible NO ask depth before
-submitting. Live pre-breakout also requires strong warming evidence, applies a
+submitting. Live pre-breakout also requires `breakout_ready` warming, applies a
 late-window official-forecast-headroom veto, and does not re-enter the same
 token after a finalized non-breakout paper loss. Maker quotes remain diagnostics
 only.

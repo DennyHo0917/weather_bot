@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -70,13 +71,19 @@ _PRE_BREAKOUT_NOWCAST_IMMEDIATE_GAP_C = Decimal("0.25")
 _PRE_BREAKOUT_NOWCAST_NEAR_GAP_C = Decimal("0.50")
 _PRE_BREAKOUT_NOWCAST_MAX_GAP_C = Decimal("0.75")
 _PRE_BREAKOUT_NOWCAST_SUPPORT_BONUS = Decimal("0.05")
-_PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY = Decimal("0.95")
+_PRE_BREAKOUT_NOWCAST_CANDIDATE_MAX_PROBABILITY = Decimal("0.65")
+_PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY = Decimal("0.85")
 _PRE_BREAKOUT_LATE_FORECAST_HEADROOM_WINDOW = timedelta(minutes=45)
 _PRE_BREAKOUT_LATE_FORECAST_HEADROOM_MIN_GAP_C = Decimal("0.25")
-_PRE_BREAKOUT_LIVE_NEAR_TRIGGER_GAP_C = Decimal("0.25")
 _PRE_BREAKOUT_LIVE_STRONG_WARMING_EVIDENCE = frozenset(
     {"latest_observation_change", "supplementary_latest_vs_official"}
 )
+_PRE_BREAKOUT_WARMING_GRADE_WEAK = "weak_warming"
+_PRE_BREAKOUT_WARMING_GRADE_CANDIDATE = "candidate_warming"
+_PRE_BREAKOUT_WARMING_GRADE_READY = "breakout_ready"
+_PRE_BREAKOUT_MAX_SETTLEMENT_TICK_SEARCH = 20
+_PRE_BREAKOUT_STALLED_PEAK_MINUTES = 30
+_PRE_BREAKOUT_STALE_LATEST_MINUTES = 20
 _SAME_DAY_NOWCAST_GUARD_LOCAL_TIME = time(hour=12, minute=30)
 _SAME_DAY_FORECAST_BUST_GAP_C = Decimal("4") * Decimal("5") / Decimal("9")
 _SAME_DAY_NEAR_OBSERVED_BUCKET_F = Decimal("2")
@@ -89,6 +96,23 @@ _SAME_DAY_WU_OBSERVED_UPPER_TAIL_GAP_BUCKETS = 2
 _SAME_DAY_NO_BAND_REASON = "same_day_prediction_outside_range_no"
 _SAME_DAY_BREAKOUT_LOWER_NO_REASON = "official_new_high_invalidated_lower_exact_bucket"
 _SAME_DAY_PRE_BREAKOUT_NO_REASON = "official_pre_breakout_current_bucket"
+
+
+@dataclass(frozen=True)
+class _PreBreakoutWarmingAssessment:
+    warming_grade: str
+    strong_warming_evidence_names: tuple[str, ...] = ()
+    dedup_warming_source_count: int = 0
+    latest_source_temp: Decimal | None = None
+    latest_source_unit: str | None = None
+    wu_source_temp_f: Decimal | None = None
+    settlement_bucket_now: int | None = None
+    next_settlement_bucket: int | None = None
+    settlement_tick_distance: int | None = None
+    minutes_since_peak: int | None = None
+    minutes_since_latest: int | None = None
+    minutes_to_predicted_peak: int | None = None
+    block_reason: str | None = None
 
 
 def _increment_same_day_no_skip(
@@ -572,6 +596,39 @@ def _trend_evidence_names(signal: dict[str, object] | None) -> list[str]:
     return names
 
 
+def _trend_evidence_items(signal: dict[str, object] | None) -> list[dict[str, object]]:
+    if signal is None:
+        return []
+    evidence = signal.get("evidence")
+    if not isinstance(evidence, list):
+        return []
+    return [item for item in evidence if isinstance(item, dict)]
+
+
+def _strong_warming_evidence_names(signal: dict[str, object] | None) -> tuple[str, ...]:
+    names: list[str] = []
+    for item in _trend_evidence_items(signal):
+        if item.get("direction") != "warming":
+            continue
+        name = str(item.get("name") or "").strip()
+        if name in _PRE_BREAKOUT_LIVE_STRONG_WARMING_EVIDENCE and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def _dedup_warming_source_count(signal: dict[str, object] | None) -> int:
+    sources: set[str] = set()
+    for item in _trend_evidence_items(signal):
+        if item.get("direction") != "warming":
+            continue
+        name = str(item.get("name") or "").strip()
+        if name not in _PRE_BREAKOUT_LIVE_STRONG_WARMING_EVIDENCE:
+            continue
+        source = str(item.get("source_name") or "unknown").strip() or "unknown"
+        sources.add(source)
+    return len(sources)
+
+
 def _latest_observation_weather_context(forecast_snapshot: ForecastSnapshot) -> dict[str, object]:
     observation = forecast_snapshot.official_observation
     if observation is None:
@@ -732,13 +789,88 @@ def _observation_temperature_value_for_unit(
     return observation.latest_observed_temp_c
 
 
+def _convert_temperature_value(
+    value: Decimal,
+    *,
+    source_unit: str,
+    target_unit: str,
+) -> Decimal:
+    source = source_unit.upper()
+    target = target_unit.upper()
+    if source == target:
+        return value
+    if source == "F" and target == "C":
+        return _to_celsius(value)
+    if source == "C" and target == "F":
+        return _to_fahrenheit(value)
+    raise ValueError(f"unsupported temperature unit conversion: {source_unit} -> {target_unit}")
+
+
+def _latest_source_temperature(
+    observation,
+) -> tuple[Decimal | None, str | None]:
+    source_unit = str(getattr(observation, "reference_unit", "C") or "C").upper()
+    latest_ref = getattr(observation, "latest_observed_temp_ref", None)
+    if latest_ref is not None:
+        return Decimal(str(latest_ref)), source_unit
+    latest_c = getattr(observation, "latest_observed_temp_c", None)
+    if latest_c is not None:
+        return Decimal(str(latest_c)), "C"
+    return None, None
+
+
+def _settlement_bucket_from_source_temperature(
+    value: Decimal,
+    *,
+    source_unit: str,
+    market_unit: str,
+) -> int:
+    market_value = _convert_temperature_value(
+        value,
+        source_unit=source_unit,
+        target_unit=market_unit,
+    )
+    return round_temperature_bucket_for_unit(market_value, unit=market_unit)
+
+
+def _settlement_tick_distance(
+    *,
+    latest_source_temp: Decimal | None,
+    latest_source_unit: str | None,
+    market_unit: str,
+    next_settlement_bucket: int,
+) -> int | None:
+    if latest_source_temp is None or latest_source_unit is None:
+        return None
+    for ticks in range(_PRE_BREAKOUT_MAX_SETTLEMENT_TICK_SEARCH + 1):
+        bucket = _settlement_bucket_from_source_temperature(
+            latest_source_temp + Decimal(ticks),
+            source_unit=latest_source_unit,
+            market_unit=market_unit,
+        )
+        if bucket >= next_settlement_bucket:
+            return ticks
+    return None
+
+
+def _pre_breakout_recent_warming_streak(
+    forecast_snapshot: ForecastSnapshot,
+) -> bool:
+    observation = forecast_snapshot.official_observation
+    if observation is None or len(observation.hourly_points) < 3:
+        return False
+    recent_points = observation.hourly_points[-3:]
+    return (
+        recent_points[0].temp_c < recent_points[1].temp_c
+        and recent_points[1].temp_c < recent_points[2].temp_c
+    )
+
+
 def _pre_breakout_trigger_value_for_unit(
     breakout_threshold_bucket: int,
     *,
     unit: str,
 ) -> Decimal:
-    if unit.upper() == "F":
-        return Decimal(breakout_threshold_bucket) - Decimal("0.5")
     return Decimal(breakout_threshold_bucket) - Decimal("0.3")
 
 
@@ -769,25 +901,25 @@ def _temperature_gap_c(gap: Decimal, *, unit: str) -> Decimal:
     return gap
 
 
-def _pre_breakout_nowcast_breakout_probability(
+def _pre_breakout_nowcast_breakout_probabilities(
     *,
     forecast_snapshot: ForecastSnapshot,
     breakout_threshold_bucket: int,
     unit: str,
-) -> Decimal:
+) -> tuple[Decimal, Decimal]:
     # This probability is a local nowcast; live entry applies separate forecast-headroom vetoes.
     observation = forecast_snapshot.official_observation
     if observation is None or observation.status != "success":
-        return Decimal("0")
+        return Decimal("0"), Decimal("0")
     if not _same_day_latest_near_observed_high(forecast_snapshot):
-        return Decimal("0")
+        return Decimal("0"), Decimal("0")
 
     latest_value = _observation_temperature_value_for_unit(
         observation=observation,
         unit=unit,
     )
     if latest_value is None:
-        return Decimal("0")
+        return Decimal("0"), Decimal("0")
 
     trigger_value = _pre_breakout_trigger_value_for_unit(
         breakout_threshold_bucket,
@@ -804,12 +936,26 @@ def _pre_breakout_nowcast_breakout_probability(
     elif gap_c <= _PRE_BREAKOUT_NOWCAST_MAX_GAP_C:
         probability = Decimal("0.75")
     else:
-        return Decimal("0")
+        return Decimal("0"), Decimal("0")
 
     weather_context = _latest_observation_weather_context(forecast_snapshot)
     if _same_day_weather_supports_heating(weather_context):
         probability += _PRE_BREAKOUT_NOWCAST_SUPPORT_BONUS
-    return min(probability, _PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY)
+    return min(probability, _PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY), probability
+
+
+def _pre_breakout_nowcast_breakout_probability(
+    *,
+    forecast_snapshot: ForecastSnapshot,
+    breakout_threshold_bucket: int,
+    unit: str,
+) -> Decimal:
+    probability, _ = _pre_breakout_nowcast_breakout_probabilities(
+        forecast_snapshot=forecast_snapshot,
+        breakout_threshold_bucket=breakout_threshold_bucket,
+        unit=unit,
+    )
+    return probability
 
 
 def _pre_breakout_predicted_peak_local_at(
@@ -827,6 +973,139 @@ def _pre_breakout_predicted_peak_local_at(
         event.target_date,
         predicted_peak_local_time,
         tzinfo=ZoneInfo(event.timezone),
+    )
+
+
+def _pre_breakout_minutes_to_predicted_peak(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    now: datetime,
+) -> int | None:
+    predicted_peak_local_at = _pre_breakout_predicted_peak_local_at(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+    )
+    if predicted_peak_local_at is None:
+        return None
+    return int((predicted_peak_local_at - now.astimezone(ZoneInfo(event.timezone))).total_seconds() // 60)
+
+
+def _pre_breakout_warming_assessment(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    now: datetime,
+    market_unit: str,
+    next_settlement_bucket: int,
+) -> _PreBreakoutWarmingAssessment:
+    observation = forecast_snapshot.official_observation
+    trend_signal = _observation_trend_signal(forecast_snapshot)
+    trend_direction = "" if trend_signal is None else str(trend_signal.get("direction") or "")
+    cooling_evidence_count = 0 if trend_signal is None else int(trend_signal.get("cooling_evidence_count") or 0)
+    strong_names = _strong_warming_evidence_names(trend_signal)
+    warming_source_count = _dedup_warming_source_count(trend_signal)
+    latest_source_temp, latest_source_unit = (
+        (None, None) if observation is None else _latest_source_temperature(observation)
+    )
+    wu_source_temp_f = None
+    if latest_source_temp is not None and latest_source_unit is not None:
+        wu_source_temp_f = _convert_temperature_value(
+            latest_source_temp,
+            source_unit=latest_source_unit,
+            target_unit="F",
+        )
+
+    settlement_bucket_now = None
+    if latest_source_temp is not None and latest_source_unit is not None:
+        settlement_bucket_now = _settlement_bucket_from_source_temperature(
+            latest_source_temp,
+            source_unit=latest_source_unit,
+            market_unit=market_unit,
+        )
+    tick_distance = _settlement_tick_distance(
+        latest_source_temp=latest_source_temp,
+        latest_source_unit=latest_source_unit,
+        market_unit=market_unit,
+        next_settlement_bucket=next_settlement_bucket,
+    )
+    minutes_since_peak = None if observation is None else observation.minutes_since_peak
+    minutes_since_latest = None if observation is None else observation.minutes_since_latest
+    minutes_to_peak = _pre_breakout_minutes_to_predicted_peak(
+        event=event,
+        forecast_snapshot=forecast_snapshot,
+        now=now,
+    )
+
+    common = {
+        "strong_warming_evidence_names": strong_names,
+        "dedup_warming_source_count": warming_source_count,
+        "latest_source_temp": latest_source_temp,
+        "latest_source_unit": latest_source_unit,
+        "wu_source_temp_f": wu_source_temp_f,
+        "settlement_bucket_now": settlement_bucket_now,
+        "next_settlement_bucket": next_settlement_bucket,
+        "settlement_tick_distance": tick_distance,
+        "minutes_since_peak": minutes_since_peak,
+        "minutes_since_latest": minutes_since_latest,
+        "minutes_to_predicted_peak": minutes_to_peak,
+    }
+    if trend_direction != "warming":
+        return _PreBreakoutWarmingAssessment(
+            warming_grade=_PRE_BREAKOUT_WARMING_GRADE_WEAK,
+            block_reason="trend_not_warming",
+            **common,
+        )
+    if cooling_evidence_count > 0:
+        return _PreBreakoutWarmingAssessment(
+            warming_grade=_PRE_BREAKOUT_WARMING_GRADE_WEAK,
+            block_reason="cooling_evidence",
+            **common,
+        )
+    if not strong_names or warming_source_count <= 0:
+        return _PreBreakoutWarmingAssessment(
+            warming_grade=_PRE_BREAKOUT_WARMING_GRADE_WEAK,
+            block_reason="weak_warming",
+            **common,
+        )
+    if tick_distance is None or tick_distance > 1:
+        return _PreBreakoutWarmingAssessment(
+            warming_grade=_PRE_BREAKOUT_WARMING_GRADE_WEAK,
+            block_reason="not_near_settlement_tick",
+            **common,
+        )
+    if minutes_since_latest is not None and minutes_since_latest > _PRE_BREAKOUT_STALE_LATEST_MINUTES:
+        return _PreBreakoutWarmingAssessment(
+            warming_grade=_PRE_BREAKOUT_WARMING_GRADE_CANDIDATE,
+            block_reason="stale_latest_observation",
+            **common,
+        )
+    if (
+        minutes_since_peak is not None
+        and minutes_since_peak >= _PRE_BREAKOUT_STALLED_PEAK_MINUTES
+        and not bool(getattr(observation, "new_high_detected", False))
+    ):
+        return _PreBreakoutWarmingAssessment(
+            warming_grade=_PRE_BREAKOUT_WARMING_GRADE_CANDIDATE,
+            block_reason="stalled_peak",
+            **common,
+        )
+
+    strong_confirmation = (
+        warming_source_count >= 2
+        or "supplementary_latest_vs_official" in strong_names
+        or bool(getattr(observation, "new_high_detected", False))
+        or _pre_breakout_recent_warming_streak(forecast_snapshot)
+    )
+    if not strong_confirmation:
+        return _PreBreakoutWarmingAssessment(
+            warming_grade=_PRE_BREAKOUT_WARMING_GRADE_CANDIDATE,
+            block_reason="needs_strong_confirmation",
+            **common,
+        )
+    return _PreBreakoutWarmingAssessment(
+        warming_grade=_PRE_BREAKOUT_WARMING_GRADE_READY,
+        **common,
     )
 
 
@@ -880,29 +1159,12 @@ def _pre_breakout_live_warming_block_reason(
     forecast_snapshot: ForecastSnapshot,
     record: TemperaturePreBreakoutPaperRecord,
 ) -> str | None:
+    del forecast_snapshot
     if record.cooling_evidence_count > 0:
         return "cooling_evidence"
-
-    evidence_names = set(record.trend_evidence_names)
-    if evidence_names & _PRE_BREAKOUT_LIVE_STRONG_WARMING_EVIDENCE:
+    if record.warming_grade == _PRE_BREAKOUT_WARMING_GRADE_READY:
         return None
-
-    if record.breakout_threshold_bucket is not None:
-        observation = forecast_snapshot.official_observation
-        if observation is not None:
-            latest_value = _observation_temperature_value_for_unit(
-                observation=observation,
-                unit=record.reference_unit,
-            )
-            if latest_value is not None:
-                trigger_value = _pre_breakout_trigger_value_for_unit(
-                    record.breakout_threshold_bucket,
-                    unit=record.reference_unit,
-                )
-                gap_c = _temperature_gap_c(trigger_value - latest_value, unit=record.reference_unit)
-                if gap_c <= _PRE_BREAKOUT_LIVE_NEAR_TRIGGER_GAP_C:
-                    return None
-    return "weak_warming"
+    return record.warming_grade or _PRE_BREAKOUT_WARMING_GRADE_WEAK
 
 
 def _build_pre_breakout_paper_records(
@@ -977,26 +1239,59 @@ def _build_pre_breakout_paper_records(
         _increment_same_day_no_skip(counts, "pre_breakout_paper_skip_current_finite_bucket_missing")
         return [], counts
     breakout_threshold_bucket = target_upper + 1
-    breakout_probability = _pre_breakout_nowcast_breakout_probability(
+    warming_assessment = _pre_breakout_warming_assessment(
+        event=event,
         forecast_snapshot=forecast_snapshot,
-        breakout_threshold_bucket=breakout_threshold_bucket,
-        unit=market_unit,
+        now=now,
+        market_unit=market_unit,
+        next_settlement_bucket=breakout_threshold_bucket,
     )
-    taker_price, taker_fee, taker_ev, taker_executable_size, taker_qualified, taker_reason = (
-        _pre_breakout_taker_evaluation(
-            no_bucket=no_bucket,
-            breakout_probability=breakout_probability,
-            execution=execution,
-            fee_rate_bps=fee_rate_bps,
+    raw_breakout_probability, nowcast_probability_before_cap = (
+        _pre_breakout_nowcast_breakout_probabilities(
+            forecast_snapshot=forecast_snapshot,
+            breakout_threshold_bucket=breakout_threshold_bucket,
+            unit=market_unit,
         )
     )
-    maker_price, maker_fee, maker_ev, maker_qualified, maker_reason = (
-        _pre_breakout_maker_evaluation(
-            no_bucket=no_bucket,
-            breakout_probability=breakout_probability,
-            execution=execution,
+    if warming_assessment.warming_grade == _PRE_BREAKOUT_WARMING_GRADE_READY:
+        breakout_probability = raw_breakout_probability
+    elif warming_assessment.warming_grade == _PRE_BREAKOUT_WARMING_GRADE_CANDIDATE:
+        breakout_probability = min(
+            raw_breakout_probability,
+            _PRE_BREAKOUT_NOWCAST_CANDIDATE_MAX_PROBABILITY,
         )
-    )
+    else:
+        breakout_probability = Decimal("0")
+
+    entry_allowed = warming_assessment.warming_grade == _PRE_BREAKOUT_WARMING_GRADE_READY
+    if entry_allowed:
+        taker_price, taker_fee, taker_ev, taker_executable_size, taker_qualified, taker_reason = (
+            _pre_breakout_taker_evaluation(
+                no_bucket=no_bucket,
+                breakout_probability=breakout_probability,
+                execution=execution,
+                fee_rate_bps=fee_rate_bps,
+            )
+        )
+        maker_price, maker_fee, maker_ev, maker_qualified, maker_reason = (
+            _pre_breakout_maker_evaluation(
+                no_bucket=no_bucket,
+                breakout_probability=breakout_probability,
+                execution=execution,
+            )
+        )
+    else:
+        taker_price = no_bucket.best_ask
+        taker_fee = None
+        taker_ev = None
+        taker_executable_size = _top_of_book_size(no_bucket.ask_levels, no_bucket.best_ask)
+        taker_qualified = False
+        taker_reason = warming_assessment.block_reason or "breakout_not_ready"
+        maker_price = _pre_breakout_maker_entry_price(no_bucket=no_bucket, execution=execution)
+        maker_fee = None
+        maker_ev = None
+        maker_qualified = False
+        maker_reason = warming_assessment.block_reason or "breakout_not_ready"
     qualified = taker_qualified or maker_qualified
     if qualified:
         reason = "qualified"
@@ -1023,6 +1318,12 @@ def _build_pre_breakout_paper_records(
         observed_high_c=observation.observed_high_c,
         latest_observed_temp_c=observation.latest_observed_temp_c,
         latest_observed_at=observation.latest_observed_at,
+        latest_source_temp=warming_assessment.latest_source_temp,
+        latest_source_unit=warming_assessment.latest_source_unit,
+        wu_source_temp_f=warming_assessment.wu_source_temp_f,
+        settlement_bucket_now=warming_assessment.settlement_bucket_now,
+        next_settlement_bucket=warming_assessment.next_settlement_bucket,
+        settlement_tick_distance=warming_assessment.settlement_tick_distance,
         current_bucket_label=target_bucket.bucket_label,
         target_bucket_label=target_bucket.bucket_label,
         target_bucket_lower=target_lower,
@@ -1052,6 +1353,14 @@ def _build_pre_breakout_paper_records(
         warming_evidence_count=int(trend_signal.get("warming_evidence_count") or 0),
         cooling_evidence_count=int(trend_signal.get("cooling_evidence_count") or 0),
         trend_evidence_names=_trend_evidence_names(trend_signal),
+        warming_grade=warming_assessment.warming_grade,
+        strong_warming_evidence_names=list(warming_assessment.strong_warming_evidence_names),
+        dedup_warming_source_count=warming_assessment.dedup_warming_source_count,
+        minutes_since_peak=warming_assessment.minutes_since_peak,
+        minutes_since_latest=warming_assessment.minutes_since_latest,
+        minutes_to_predicted_peak=warming_assessment.minutes_to_predicted_peak,
+        entry_price_implied_prob=taker_price,
+        nowcast_probability_before_cap=nowcast_probability_before_cap,
         latest_raw_report=(
             None
             if weather_context.get("latest_raw_report") is None

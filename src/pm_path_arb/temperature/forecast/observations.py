@@ -1325,11 +1325,12 @@ def _add_latest_high_evidence(
     if delta_from_high_c == 0:
         evidence_fn(
             "latest_observation_at_observed_high",
-            "warming",
+            "supporting",
             source_name=source_name,
             latest_observed_at=latest_point.ts_utc.isoformat(),
             latest_temp_c=str(latest_point.temp_c),
             observed_high_c=str(observed_high_c),
+            interpretation="not_pulled_back",
         )
         return
     abs_delta_from_high_c = abs(delta_from_high_c)
@@ -1381,7 +1382,7 @@ def _add_cloud_trend_evidence(
     if point.cloud_cover_text:
         evidence_fn(
             "latest_cloud_signal",
-            "warming",
+            "supporting",
             source_name=point.weather_source or "unknown",
             latest_observed_at=point.ts_utc.isoformat(),
             cloud_cover_text=point.cloud_cover_text,

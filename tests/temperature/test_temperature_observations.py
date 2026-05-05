@@ -631,16 +631,16 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
     trend_signal = supplement["temperature_trend_signal"]
     assert trend_signal["basis"] == "audit_only"
     assert trend_signal["direction"] == "warming"
-    assert trend_signal["warming_evidence_count"] == 5
+    assert trend_signal["warming_evidence_count"] == 3
     assert trend_signal["cooling_evidence_count"] == 1
     assert [
         (item["name"], item["direction"], item["source_name"])
         for item in trend_signal["evidence"]
     ] == [
         ("latest_observation_change", "warming", "wunderground.com"),
-        ("latest_observation_at_observed_high", "warming", "wunderground.com"),
+        ("latest_observation_at_observed_high", "supporting", "wunderground.com"),
         ("latest_observation_change", "warming", "aviationweather.gov"),
-        ("latest_observation_at_observed_high", "warming", "aviationweather.gov"),
+        ("latest_observation_at_observed_high", "supporting", "aviationweather.gov"),
         ("supplementary_latest_vs_official", "warming", "aviationweather.gov"),
         ("latest_cloud_signal", "cooling", "aviationweather.gov"),
     ]

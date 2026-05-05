@@ -284,6 +284,8 @@ def _pre_breakout_observation(
         latest_observed_temp_ref=Decimal(observed_high_bucket),
         latest_observed_bucket_c=observed_high_bucket,
         latest_observed_at=fetched_at,
+        new_high_detected=True,
+        new_high_at=fetched_at,
         observation_finalized=finalized,
         metadata={
             "temperature_trend_signal": {
@@ -292,8 +294,16 @@ def _pre_breakout_observation(
                 "warming_evidence_count": 2,
                 "cooling_evidence_count": 0,
                 "evidence": [
-                    {"name": "latest_observation_change", "direction": "warming"},
-                    {"name": "latest_observation_at_observed_high", "direction": "warming"},
+                    {
+                        "name": "latest_observation_change",
+                        "direction": "warming",
+                        "source_name": "wunderground.com",
+                    },
+                    {
+                        "name": "latest_observation_at_observed_high",
+                        "direction": "supporting",
+                        "source_name": "wunderground.com",
+                    },
                 ],
             }
         },

@@ -1883,6 +1883,8 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
                 update={
                     "latest_observed_temp_c": Decimal("31"),
                     "latest_observed_bucket_c": 31,
+                    "new_high_detected": True,
+                    "new_high_at": now,
                     "metadata": {
                         "temperature_trend_signal": {
                             "basis": "audit_only",
@@ -1893,10 +1895,12 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
                                 {
                                     "name": "latest_observation_change",
                                     "direction": "warming",
+                                    "source_name": "wunderground.com",
                                 },
                                 {
                                     "name": "latest_observation_at_observed_high",
-                                    "direction": "warming",
+                                    "direction": "supporting",
+                                    "source_name": "wunderground.com",
                                 },
                             ],
                         }
@@ -1948,6 +1952,14 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     assert record.no_token_id == "no-token-31"
     assert record.breakout_threshold_bucket == 32
     assert record.breakout_probability == Decimal("0.75")
+    assert record.nowcast_probability_before_cap == Decimal("0.75")
+    assert record.warming_grade == "breakout_ready"
+    assert record.strong_warming_evidence_names == ["latest_observation_change"]
+    assert record.dedup_warming_source_count == 1
+    assert record.settlement_bucket_now == 31
+    assert record.next_settlement_bucket == 32
+    assert record.settlement_tick_distance == 1
+    assert record.entry_price_implied_prob == Decimal("0.70")
     assert record.reason == "qualified"
     assert record.taker_qualified is True
     assert record.taker_entry_price == Decimal("0.70")
@@ -2054,6 +2066,8 @@ def test_temperature_entry_cycle_pre_breakout_live_blocks_late_wu_headroom() -> 
                     "observed_high_bucket_c": 31,
                     "latest_observed_temp_c": Decimal("31.111"),
                     "latest_observed_bucket_c": 31,
+                    "new_high_detected": True,
+                    "new_high_at": now,
                     "metadata": {
                         "temperature_trend_signal": {
                             "basis": "audit_only",
@@ -2064,10 +2078,12 @@ def test_temperature_entry_cycle_pre_breakout_live_blocks_late_wu_headroom() -> 
                                 {
                                     "name": "latest_observation_change",
                                     "direction": "warming",
+                                    "source_name": "wunderground.com",
                                 },
                                 {
                                     "name": "latest_observation_at_observed_high",
-                                    "direction": "warming",
+                                    "direction": "supporting",
+                                    "source_name": "wunderground.com",
                                 },
                             ],
                         }
@@ -2223,14 +2239,18 @@ def test_temperature_entry_cycle_pre_breakout_live_requires_strong_warming() -> 
     )
 
     assert len(result.pre_breakout_paper_records) == 1
-    assert result.pre_breakout_paper_records[0].taker_qualified is True
+    record = result.pre_breakout_paper_records[0]
+    assert record.taker_qualified is False
+    assert record.taker_reason == "weak_warming"
+    assert record.warming_grade == "weak_warming"
+    assert record.breakout_probability == Decimal("0")
     pre_breakout_intents = [
         intent
         for intent in result.execution_intents
         if intent.reason == "buy_no_same_day_pre_breakout_entry"
     ]
     assert pre_breakout_intents == []
-    assert result.same_day_no_skip_counts["pre_breakout_live_skip_weak_warming"] == 1
+    assert result.pre_breakout_paper_counts["pre_breakout_paper_taker_weak_warming"] == 1
 
 
 def test_temperature_entry_cycle_pre_breakout_ignores_official_high_distribution() -> None:
@@ -2275,6 +2295,8 @@ def test_temperature_entry_cycle_pre_breakout_ignores_official_high_distribution
                     "observed_high_bucket_c": 31,
                     "latest_observed_temp_c": Decimal("30.778"),
                     "latest_observed_bucket_c": 31,
+                    "new_high_detected": True,
+                    "new_high_at": now,
                     "metadata": {
                         "temperature_trend_signal": {
                             "basis": "audit_only",
@@ -2285,10 +2307,12 @@ def test_temperature_entry_cycle_pre_breakout_ignores_official_high_distribution
                                 {
                                     "name": "latest_observation_change",
                                     "direction": "warming",
+                                    "source_name": "wunderground.com",
                                 },
                                 {
                                     "name": "latest_observation_at_observed_high",
-                                    "direction": "warming",
+                                    "direction": "supporting",
+                                    "source_name": "wunderground.com",
                                 },
                             ],
                         }
@@ -2553,7 +2577,11 @@ def test_temperature_entry_cycle_pre_breakout_paper_runs_from_local_midnight_unt
     assert len(result.pre_breakout_paper_records) == 1
     record = result.pre_breakout_paper_records[0]
     assert record.current_bucket_label == "31C"
-    assert record.breakout_probability == Decimal("0.75")
+    assert record.breakout_probability == Decimal("0")
+    assert record.nowcast_probability_before_cap == Decimal("0.75")
+    assert record.warming_grade == "weak_warming"
+    assert record.taker_qualified is False
+    assert record.taker_reason == "weak_warming"
     assert result.pre_breakout_paper_counts["pre_breakout_paper_record"] == 1
 
 
@@ -2762,11 +2790,16 @@ def test_temperature_entry_cycle_pre_breakout_uses_current_range_bucket_for_fahr
     assert record.current_bucket_label == "60-61F"
     assert record.target_bucket_label == "60-61F"
     assert record.breakout_threshold_bucket == 62
-    assert record.breakout_probability == Decimal("0.90")
+    assert record.breakout_probability == Decimal("0")
+    assert record.nowcast_probability_before_cap == Decimal("0.90")
+    assert record.warming_grade == "weak_warming"
+    assert record.settlement_bucket_now == 61
+    assert record.next_settlement_bucket == 62
+    assert record.settlement_tick_distance == 1
     assert record.no_token_id == "no-token-60-61"
     assert record.taker_qualified is False
-    assert record.taker_reason == "no_ask_depth_missing"
-    assert record.maker_qualified is True
+    assert record.taker_reason == "weak_warming"
+    assert record.maker_qualified is False
 
 
 def test_temperature_entry_cycle_same_day_buy_no_requires_official_observation() -> None:
