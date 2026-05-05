@@ -68,9 +68,10 @@ Price each temperature bucket from the internal forecast distribution and trade 
   - estimate breakout against that current bucket's next integer threshold
     (`upper + 1`), so a 27C exact bucket checks 28C-or-higher and a 60-61F
     range bucket checks 62F-or-higher. Open-ended wide buckets are skipped.
-  - settlement proximity is measured in source-observation ticks, not plain
-    continuous Celsius distance. Wunderground-style rounding uses `.7` as the
-    next-bucket cutoff for both Celsius and Fahrenheit market units.
+  - next-bucket proximity uses the legacy continuous trigger gap limit of 0.75C
+    equivalent. Wunderground-style rounding uses `.7` as the next-bucket cutoff
+    for both Celsius and Fahrenheit market units, while source-observation tick
+    distance is retained as audit context.
   - breakout probability is a local nowcast from official observations and METAR
     context, but entry qualification requires `breakout_ready` warming. Records
     with only "latest still at observed high" or "clouds do not suppress

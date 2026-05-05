@@ -114,14 +114,16 @@ Breakout qualification uses the probability of reaching the next integer
 threshold above that bucket, for example 28C-or-higher from a 27C bucket or
 62F-or-higher from a 60-61F bucket. Open-ended wide buckets are skipped. It uses
 a dedicated event-local midnight-to-predicted-peak window, separate from the
-ordinary `buy_no` forecast-peak window. Settlement proximity is measured in
-source-observation ticks using `.7` next-bucket rounding for both Celsius and
-Fahrenheit market units. Weak warming and candidate warming are diagnostic only;
-opened taker paper lifecycle records require `breakout_ready` warming, visible
-NO ask depth for the simulated size, and positive net entry EV. The taker and
-maker max-entry settings are paper qualification caps only; they do not create
-execution intents. The default paper caps are 0.80 for taker entries and 0.70
-for maker entries. Qualified taker paper entries are written to
+ordinary `buy_no` forecast-peak window. Next-bucket proximity uses the legacy
+continuous trigger gap limit of 0.75C equivalent, with `.7` next-bucket rounding
+for both Celsius and Fahrenheit market units; source-observation tick distance
+is recorded for audit but is not the hard entry gate. Weak warming and candidate
+warming are diagnostic only; opened taker paper lifecycle records require
+`breakout_ready` warming, visible NO ask depth for the simulated size, and
+positive net entry EV. The taker and maker max-entry settings are paper
+qualification caps only; they do not create execution intents. The default paper
+caps are 0.80 for taker entries and 0.70 for maker entries. Qualified taker paper
+entries are written to
 `execution/pre_breakout_paper_journal.jsonl` as `opened` lifecycle records.
 Maker entries remain quote diagnostics unless a real fill source is added; they
 are not written as opened lifecycle positions. A paper NO entry is settled as

@@ -901,6 +901,27 @@ def _temperature_gap_c(gap: Decimal, *, unit: str) -> Decimal:
     return gap
 
 
+def _pre_breakout_settlement_trigger_gap_c(
+    *,
+    latest_source_temp: Decimal | None,
+    latest_source_unit: str | None,
+    market_unit: str,
+    next_settlement_bucket: int,
+) -> Decimal | None:
+    if latest_source_temp is None or latest_source_unit is None:
+        return None
+    market_value = _convert_temperature_value(
+        latest_source_temp,
+        source_unit=latest_source_unit,
+        target_unit=market_unit,
+    )
+    trigger_value = _pre_breakout_trigger_value_for_unit(
+        next_settlement_bucket,
+        unit=market_unit,
+    )
+    return _temperature_gap_c(trigger_value - market_value, unit=market_unit)
+
+
 def _pre_breakout_nowcast_breakout_probabilities(
     *,
     forecast_snapshot: ForecastSnapshot,
@@ -1029,6 +1050,12 @@ def _pre_breakout_warming_assessment(
         market_unit=market_unit,
         next_settlement_bucket=next_settlement_bucket,
     )
+    trigger_gap_c = _pre_breakout_settlement_trigger_gap_c(
+        latest_source_temp=latest_source_temp,
+        latest_source_unit=latest_source_unit,
+        market_unit=market_unit,
+        next_settlement_bucket=next_settlement_bucket,
+    )
     minutes_since_peak = None if observation is None else observation.minutes_since_peak
     minutes_since_latest = None if observation is None else observation.minutes_since_latest
     minutes_to_peak = _pre_breakout_minutes_to_predicted_peak(
@@ -1068,10 +1095,10 @@ def _pre_breakout_warming_assessment(
             block_reason="weak_warming",
             **common,
         )
-    if tick_distance is None or tick_distance > 1:
+    if trigger_gap_c is None or trigger_gap_c > _PRE_BREAKOUT_NOWCAST_MAX_GAP_C:
         return _PreBreakoutWarmingAssessment(
             warming_grade=_PRE_BREAKOUT_WARMING_GRADE_WEAK,
-            block_reason="not_near_settlement_tick",
+            block_reason="not_near_settlement_trigger",
             **common,
         )
     if minutes_since_latest is not None and minutes_since_latest > _PRE_BREAKOUT_STALE_LATEST_MINUTES:

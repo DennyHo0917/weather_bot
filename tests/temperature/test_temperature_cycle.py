@@ -2376,9 +2376,9 @@ def test_temperature_entry_cycle_pre_breakout_ignores_official_high_distribution
     assert record.breakout_threshold_bucket == 32
     assert record.breakout_probability == Decimal("0")
     assert record.taker_qualified is False
-    assert record.taker_reason == "breakout_ev_non_positive"
+    assert record.taker_reason == "not_near_settlement_trigger"
     assert record.maker_qualified is False
-    assert record.maker_reason == "breakout_ev_non_positive"
+    assert record.maker_reason == "not_near_settlement_trigger"
 
 
 def test_temperature_entry_cycle_pre_breakout_skips_open_low_bucket_below_exact_current_high() -> None:
@@ -2800,6 +2800,154 @@ def test_temperature_entry_cycle_pre_breakout_uses_current_range_bucket_for_fahr
     assert record.taker_qualified is False
     assert record.taker_reason == "weak_warming"
     assert record.maker_qualified is False
+
+
+def test_temperature_entry_cycle_pre_breakout_uses_legacy_gap_distance_not_tick_distance() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 18, 30, tzinfo=UTC)
+    event = TemperatureMarketEvent(
+        market_event_id="event-nyc-pre-breakout-legacy-gap",
+        city_key="new-york",
+        display_name="New York",
+        timezone="America/New_York",
+        target_date=date(2026, 4, 2),
+        event_id="evt-nyc-pre-breakout-legacy-gap",
+        event_slug="evt-nyc-pre-breakout-legacy-gap",
+        metric=TemperatureMetric.DAILY_HIGH,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/New_York",
+            metric=TemperatureMetric.DAILY_HIGH,
+        ),
+        state=TemperatureMarketState.ELIGIBLE,
+        buckets=[
+            TemperatureBucketMarket(
+                bucket_market_id=f"bucket-{low}-{high}",
+                token_id=f"yes-token-{low}-{high}",
+                yes_token_id=f"yes-token-{low}-{high}",
+                no_token_id=f"no-token-{low}-{high}",
+                condition_id=f"condition-{low}-{high}",
+                raw_label=f"{low}-{high}F",
+                bucket_label=f"{low}-{high}F",
+                bucket_shape=TemperatureBucketShape.BOUNDED,
+                reference_unit="F",
+                lower_bound_ref=Decimal(low),
+                upper_bound_ref=Decimal(high),
+                lower_bound_c=Decimal("0"),
+                upper_bound_c=Decimal("40"),
+                best_bid=Decimal("0.10"),
+                best_ask=Decimal("0.20"),
+                no_best_bid=Decimal("0.50"),
+                no_best_ask=Decimal("0.70"),
+                no_ask_levels=(PriceLevel(price=Decimal("0.70"), quantity=Decimal("5")),),
+                tick_size=Decimal("0.01"),
+                min_order_size=Decimal("1"),
+            )
+            for low, high in ((58, 59), (60, 61), (62, 63), (64, 65))
+        ],
+    )
+    forecast_snapshot = ForecastSnapshot(
+        forecast_snapshot_id="forecast-nyc-pre-breakout-legacy-gap",
+        city_key="new-york",
+        target_date=date(2026, 4, 2),
+        providers=[
+            ProviderForecast(
+                provider_forecast_id="pf-nyc-pre-breakout-legacy-gap",
+                provider_id="open_meteo",
+                provider_kind=ProviderKind.PRIMARY,
+                provider_name="Open-Meteo",
+                status=ProviderStatus.SUCCESS,
+                lifecycle_state=ForecastLifecycleState.NORMALIZED,
+                provider_timestamp=now,
+                fetched_at=now,
+                high_c=Decimal("18"),
+            )
+        ],
+        official_observation=_tail_cooling_observation(
+            observation_id="obs-nyc-pre-breakout-legacy-gap",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            observed_high_c=Decimal("15.778"),
+            observed_high_ref=Decimal("60.4"),
+            observed_high_bucket_c=16,
+            latest_observed_temp_c=Decimal("15.778"),
+            latest_observed_temp_ref=Decimal("60.4"),
+            latest_observed_bucket_c=16,
+            reference_unit="F",
+            new_high_detected=True,
+            new_high_at=now,
+            trend_signal={
+                "basis": "audit_only",
+                "direction": "warming",
+                "warming_evidence_count": 1,
+                "cooling_evidence_count": 0,
+                "evidence": [
+                    {
+                        "name": "latest_observation_change",
+                        "direction": "warming",
+                        "source_name": "wunderground.com",
+                    }
+                ],
+            },
+        ),
+        official_forecast=OfficialForecastSnapshot(
+            forecast_id="official-forecast-nyc-pre-breakout-legacy-gap",
+            source_name="wunderground.com",
+            target_date=date(2026, 4, 2),
+            fetched_at=now,
+            predicted_high_c=Decimal("18"),
+            predicted_high_ref=Decimal("64"),
+            reference_unit="F",
+            metadata={"predicted_peak_local_time": "15:00"},
+        ),
+        built_at=now,
+        freshness_ok=True,
+        provider_disagreement_score=Decimal("0"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=TemperatureDistribution(
+            distribution_id="dist-nyc-pre-breakout-legacy-gap",
+            city_key="new-york",
+            target_date=date(2026, 4, 2),
+            probabilities_by_temp_c={18: Decimal("1")},
+            support_min_c=18,
+            support_max_c=18,
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        allowed_token_ids=(),
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(
+            buy_no=True,
+            pre_breakout_taker_buy_no_max_entry_price=Decimal("0.80"),
+        ),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert len(result.pre_breakout_paper_records) == 1
+    record = result.pre_breakout_paper_records[0]
+    assert record.current_bucket_label == "60-61F"
+    assert record.breakout_threshold_bucket == 62
+    assert record.settlement_tick_distance == 2
+    assert record.nowcast_probability_before_cap == Decimal("0.75")
+    assert record.warming_grade == "breakout_ready"
+    assert record.breakout_probability == Decimal("0.75")
+    assert record.taker_qualified is True
+    assert record.taker_entry_price == Decimal("0.70")
 
 
 def test_temperature_entry_cycle_same_day_buy_no_requires_official_observation() -> None:
