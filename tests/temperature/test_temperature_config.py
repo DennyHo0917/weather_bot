@@ -16,6 +16,8 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
         polymarket_temperature_max_days_ahead=0,
         polymarket_temperature_forecast_providers="open_meteo,noaa_gfs,icon",
         polymarket_temperature_forecast_min_quorum=3,
+        polymarket_temperature_forecast_provider_cache_ttl_minutes=45,
+        polymarket_temperature_forecast_open_meteo_429_cooldown_minutes=30,
         polymarket_temperature_same_day_observation_max_age_minutes=90,
         polymarket_temperature_same_day_observation_min_points_after_guard=2,
         polymarket_temperature_observed_bucket_stop_loss_start_local_time="11:00",
@@ -43,6 +45,8 @@ def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     assert config.universe.max_days_ahead == 0
     assert config.forecast.providers == ["open_meteo", "noaa_gfs", "icon"]
     assert config.forecast.min_quorum == 3
+    assert config.forecast.provider_cache_ttl_minutes == 45
+    assert config.forecast.open_meteo_429_cooldown_minutes == 30
     assert config.forecast.supplementary_observation_sources == ["aviationweather"]
     assert config.forecast.supplementary_observation_timeout_seconds == 3.0
     assert config.forecast.supplementary_observation_alert_delta_c == Decimal("2.0")

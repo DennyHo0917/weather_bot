@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import logging
 import threading
 import time
 from zoneinfo import ZoneInfo
+
+import httpx
 
 from pm_path_arb.common.errors import ExternalApiUnavailableError
 from pm_path_arb.temperature.config import TemperatureForecastConfig
@@ -25,6 +27,8 @@ from pm_path_arb.temperature.types import ForecastLifecycleState, ProviderKind, 
 _OFFICIAL_WARNING_THROTTLE_SECONDS = 300
 _OFFICIAL_TELEMETRY_SLOW_FETCH_MS = 1000.0
 _OFFICIAL_OBSERVATION_TELEMETRY_STALE_DATA_AGE_SECONDS = 1800.0
+_OPEN_METEO_PROVIDER_IDS = frozenset({"open_meteo", "noaa_gfs", "ecmwf", "icon"})
+_OPEN_METEO_RATE_LIMIT_KEY = "api.open-meteo.com"
 
 
 def _format_official_reason(reason: str | None) -> str:
@@ -179,6 +183,11 @@ class TemperatureForecastPipelineService:
         self._last_seen_same_day_observation_point_count: dict[
             tuple[str, str, str, str], int
         ] = {}
+        self._provider_cache_lock = threading.Lock()
+        self._provider_forecast_cache: dict[
+            tuple[str, ...], tuple[ProviderForecast, datetime]
+        ] = {}
+        self._provider_rate_limit_until: dict[str, datetime] = {}
 
     @staticmethod
     def _same_day_observation_state_key(
@@ -388,6 +397,163 @@ class TemperatureForecastPipelineService:
                     return False
             self._last_official_warning_at[warning_key] = built_at
         return True
+
+    @staticmethod
+    def _provider_cache_key(*, provider, request: ForecastRequest) -> tuple[str, ...]:
+        resolution_source = request.resolution_source
+        return (
+            provider.provider_id,
+            request.city_key.casefold(),
+            request.timezone,
+            request.target_date.isoformat(),
+            "" if request.latitude is None else str(request.latitude),
+            "" if request.longitude is None else str(request.longitude),
+            request.contract_alignment_mode,
+            "" if resolution_source is None else resolution_source.source_name.casefold(),
+            "" if resolution_source is None else str(resolution_source.station_id or ""),
+            "" if resolution_source is None else str(resolution_source.url or ""),
+        )
+
+    def _cached_provider_forecast(
+        self,
+        *,
+        provider,
+        request: ForecastRequest,
+        config: TemperatureForecastConfig,
+        fetched_at: datetime,
+    ) -> ProviderForecast | None:
+        if config.provider_cache_ttl_minutes <= 0:
+            return None
+        cache_key = self._provider_cache_key(provider=provider, request=request)
+        ttl = timedelta(minutes=config.provider_cache_ttl_minutes)
+        with self._provider_cache_lock:
+            cached_record = self._provider_forecast_cache.get(cache_key)
+            if cached_record is None:
+                return None
+            cached, cached_at = cached_record
+            age = fetched_at - cached_at
+            if age < timedelta(0) or age > ttl:
+                self._provider_forecast_cache.pop(cache_key, None)
+                return None
+        age_seconds = max(0, int(age.total_seconds()))
+        return cached.model_copy(
+            update={
+                "metadata": {
+                    **cached.metadata,
+                    "cache_status": "hit",
+                    "cache_age_seconds": age_seconds,
+                    "cache_stored_at": cached_at.isoformat(),
+                    "cache_original_fetched_at": cached.fetched_at.isoformat(),
+                }
+            }
+        )
+
+    def _remember_provider_forecast(
+        self,
+        *,
+        provider,
+        request: ForecastRequest,
+        config: TemperatureForecastConfig,
+        forecast: ProviderForecast,
+        fetched_at: datetime,
+    ) -> None:
+        if config.provider_cache_ttl_minutes <= 0:
+            return
+        if forecast.status is not ProviderStatus.SUCCESS or forecast.high_c is None:
+            return
+        cache_key = self._provider_cache_key(provider=provider, request=request)
+        with self._provider_cache_lock:
+            self._provider_forecast_cache[cache_key] = (forecast, fetched_at)
+
+    @staticmethod
+    def _rate_limit_key_for_provider(provider_id: str) -> str | None:
+        if provider_id in _OPEN_METEO_PROVIDER_IDS:
+            return _OPEN_METEO_RATE_LIMIT_KEY
+        return None
+
+    def _active_rate_limit_cooldown(
+        self,
+        *,
+        provider_id: str,
+        config: TemperatureForecastConfig,
+        fetched_at: datetime,
+    ) -> tuple[str, datetime] | None:
+        if config.open_meteo_429_cooldown_minutes <= 0:
+            return None
+        rate_limit_key = self._rate_limit_key_for_provider(provider_id)
+        if rate_limit_key is None:
+            return None
+        with self._provider_cache_lock:
+            cooldown_until = self._provider_rate_limit_until.get(rate_limit_key)
+            if cooldown_until is None:
+                return None
+            if fetched_at >= cooldown_until:
+                self._provider_rate_limit_until.pop(rate_limit_key, None)
+                return None
+        return rate_limit_key, cooldown_until
+
+    def _remember_rate_limit(
+        self,
+        *,
+        provider_id: str,
+        config: TemperatureForecastConfig,
+        fetched_at: datetime,
+    ) -> None:
+        if config.open_meteo_429_cooldown_minutes <= 0:
+            return
+        rate_limit_key = self._rate_limit_key_for_provider(provider_id)
+        if rate_limit_key is None:
+            return
+        cooldown_until = fetched_at + timedelta(minutes=config.open_meteo_429_cooldown_minutes)
+        with self._provider_cache_lock:
+            current = self._provider_rate_limit_until.get(rate_limit_key)
+            if current is None or cooldown_until > current:
+                self._provider_rate_limit_until[rate_limit_key] = cooldown_until
+
+    @staticmethod
+    def _is_rate_limit_error(*, provider_id: str, exc: Exception) -> bool:
+        if provider_id not in _OPEN_METEO_PROVIDER_IDS:
+            return False
+        current: BaseException | None = exc
+        while current is not None:
+            if (
+                isinstance(current, httpx.HTTPStatusError)
+                and current.response.status_code == 429
+            ):
+                return True
+            current = current.__cause__ or current.__context__
+        return "429 Too Many Requests" in str(exc)
+
+    def _rate_limited_provider_forecast(
+        self,
+        *,
+        provider,
+        request: ForecastRequest,
+        fetched_at: datetime,
+        cooldown_key: str,
+        cooldown_until: datetime,
+        audit_only: bool,
+    ) -> ProviderForecast:
+        failed = self._failed_provider_forecast(
+            provider=provider,
+            request=request,
+            fetched_at=fetched_at,
+            exc=ExternalApiUnavailableError(
+                f"{provider.provider_id} forecast request skipped for {request.city_key}: "
+                f"{cooldown_key} rate limit cooldown active until {cooldown_until.isoformat()}"
+            ),
+            audit_only=audit_only,
+        )
+        return failed.model_copy(
+            update={
+                "metadata": {
+                    **failed.metadata,
+                    "rate_limit_cooldown_active": True,
+                    "rate_limit_provider_group": cooldown_key,
+                    "rate_limit_cooldown_until": cooldown_until.isoformat(),
+                }
+            }
+        )
 
     def fetch_and_build(
         self,
@@ -626,9 +792,50 @@ class TemperatureForecastPipelineService:
     ) -> list[ProviderForecast]:
         forecasts: list[ProviderForecast] = []
         for provider in self._registry.require(config.providers):
+            cached_forecast = self._cached_provider_forecast(
+                provider=provider,
+                request=request,
+                config=config,
+                fetched_at=fetched_at,
+            )
+            if cached_forecast is not None:
+                forecasts.append(cached_forecast)
+                continue
+            active_cooldown = self._active_rate_limit_cooldown(
+                provider_id=provider.provider_id,
+                config=config,
+                fetched_at=fetched_at,
+            )
+            if active_cooldown is not None:
+                cooldown_key, cooldown_until = active_cooldown
+                forecasts.append(
+                    self._rate_limited_provider_forecast(
+                        provider=provider,
+                        request=request,
+                        fetched_at=fetched_at,
+                        cooldown_key=cooldown_key,
+                        cooldown_until=cooldown_until,
+                        audit_only=fail_open,
+                    )
+                )
+                continue
             try:
-                forecasts.append(provider.fetch(request))
+                forecast = provider.fetch(request)
+                forecasts.append(forecast)
+                self._remember_provider_forecast(
+                    provider=provider,
+                    request=request,
+                    config=config,
+                    forecast=forecast,
+                    fetched_at=fetched_at,
+                )
             except ExternalApiUnavailableError as exc:
+                if self._is_rate_limit_error(provider_id=provider.provider_id, exc=exc):
+                    self._remember_rate_limit(
+                        provider_id=provider.provider_id,
+                        config=config,
+                        fetched_at=fetched_at,
+                    )
                 forecasts.append(
                     self._failed_provider_forecast(
                         provider=provider,
@@ -639,6 +846,12 @@ class TemperatureForecastPipelineService:
                     )
                 )
             except Exception as exc:
+                if self._is_rate_limit_error(provider_id=provider.provider_id, exc=exc):
+                    self._remember_rate_limit(
+                        provider_id=provider.provider_id,
+                        config=config,
+                        fetched_at=fetched_at,
+                    )
                 if not fail_open:
                     raise
                 forecasts.append(

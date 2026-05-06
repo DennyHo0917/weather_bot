@@ -157,8 +157,10 @@ class EnvSettings(BaseSettings):
     polymarket_temperature_breakout_order_shares: Decimal | None = None
     polymarket_temperature_pullback_order_shares: Decimal | None = None
     polymarket_temperature_pre_breakout_order_shares: Decimal | None = Decimal("5")
-    polymarket_temperature_forecast_providers: str = "open_meteo,noaa_gfs,icon"
-    polymarket_temperature_forecast_min_quorum: int = 3
+    polymarket_temperature_forecast_providers: str = "open_meteo"
+    polymarket_temperature_forecast_min_quorum: int = 1
+    polymarket_temperature_forecast_provider_cache_ttl_minutes: int = 60
+    polymarket_temperature_forecast_open_meteo_429_cooldown_minutes: int = 60
     polymarket_temperature_forecast_soft_staleness_minutes: int = 90
     polymarket_temperature_forecast_max_staleness_minutes: int = 180
     polymarket_temperature_forecast_max_disagreement_c: Decimal = Decimal("2.5")

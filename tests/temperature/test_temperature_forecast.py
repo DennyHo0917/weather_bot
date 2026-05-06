@@ -303,6 +303,45 @@ def _client_for_open_meteo_path(expected_path: str, payload: dict) -> httpx.Clie
     )
 
 
+def _counting_open_meteo_client(
+    expected_path: str,
+    payloads: list[dict],
+) -> tuple[httpx.Client, list[httpx.Request]]:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        assert request.url.path == expected_path
+        payload = payloads[min(len(calls) - 1, len(payloads) - 1)]
+        return httpx.Response(200, json=payload, request=request)
+
+    return (
+        httpx.Client(
+            base_url="https://api.open-meteo.com",
+            transport=httpx.MockTransport(handler),
+        ),
+        calls,
+    )
+
+
+def _rate_limited_then_success_open_meteo_client() -> tuple[httpx.Client, list[httpx.Request]]:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, json={"reason": "limited"}, request=request)
+        return httpx.Response(200, json=_open_meteo_payload(max_temp="21.5"), request=request)
+
+    return (
+        httpx.Client(
+            base_url="https://api.open-meteo.com",
+            transport=httpx.MockTransport(handler),
+        ),
+        calls,
+    )
+
+
 def _client_for_tomorrow(payload: dict) -> httpx.Client:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v4/weather/forecast"
@@ -818,6 +857,97 @@ def test_forecast_pipeline_attaches_primary_provider_audit_without_requiring_ens
     assert providers_by_id["icon"].status is ProviderStatus.FAILED
     assert "icon unavailable" in str(providers_by_id["icon"].metadata["error"])
     assert providers_by_id["official_only"].metadata["counts_toward_quorum"] is False
+
+
+def test_forecast_pipeline_reuses_successful_provider_forecast_within_cache_ttl() -> None:
+    http_client, calls = _counting_open_meteo_client(
+        "/v1/forecast",
+        [
+            _open_meteo_payload(max_temp="20.2"),
+            _open_meteo_payload(max_temp="21.5"),
+        ],
+    )
+    registry = ForecastProviderRegistry([OpenMeteoForecastProvider(http_client=http_client)])
+    service = TemperatureForecastPipelineService(
+        registry=registry,
+        observation_service=_SuccessfulObservationService(),
+        official_forecast_service=_FixedOfficialForecastService(predicted_high_c="18"),
+    )
+    config = TemperatureForecastConfig(
+        providers=["open_meteo"],
+        min_quorum=1,
+        provider_cache_ttl_minutes=60,
+    )
+
+    service.fetch_and_build(
+        request=_request(),
+        config=config,
+        built_at=datetime(2026, 4, 1, 9, 0, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+        include_primary_provider_audit=True,
+    )
+    follow_up = service.fetch_and_build(
+        request=_request(),
+        config=config,
+        built_at=datetime(2026, 4, 1, 9, 30, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+        include_primary_provider_audit=True,
+    )
+
+    providers_by_id = {
+        provider.provider_id: provider for provider in follow_up.forecast_snapshot.providers
+    }
+    assert len(calls) == 1
+    assert providers_by_id["open_meteo"].high_c == Decimal("20.2")
+    assert providers_by_id["open_meteo"].metadata["cache_status"] == "hit"
+    assert providers_by_id["open_meteo"].metadata["cache_age_seconds"] == 1800
+
+
+def test_forecast_pipeline_opens_open_meteo_cooldown_after_429() -> None:
+    http_client, calls = _rate_limited_then_success_open_meteo_client()
+    registry = ForecastProviderRegistry([OpenMeteoForecastProvider(http_client=http_client)])
+    service = TemperatureForecastPipelineService(
+        registry=registry,
+        observation_service=_SuccessfulObservationService(),
+        official_forecast_service=_FixedOfficialForecastService(predicted_high_c="18"),
+    )
+    config = TemperatureForecastConfig(
+        providers=["open_meteo"],
+        min_quorum=1,
+        open_meteo_429_cooldown_minutes=60,
+    )
+
+    first = service.fetch_and_build(
+        request=_request(),
+        config=config,
+        built_at=datetime(2026, 4, 1, 9, 0, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+        include_primary_provider_audit=True,
+    )
+    follow_up = service.fetch_and_build(
+        request=_request(),
+        config=config,
+        built_at=datetime(2026, 4, 1, 9, 5, 0, tzinfo=UTC),
+        require_primary_ensemble=False,
+        include_primary_provider_audit=True,
+    )
+
+    first_provider = next(
+        provider
+        for provider in first.forecast_snapshot.providers
+        if provider.provider_id == "open_meteo"
+    )
+    follow_up_provider = next(
+        provider
+        for provider in follow_up.forecast_snapshot.providers
+        if provider.provider_id == "open_meteo"
+    )
+    assert len(calls) == 1
+    assert first_provider.status is ProviderStatus.FAILED
+    assert "429 Too Many Requests" in first_provider.metadata["error"]
+    assert follow_up_provider.status is ProviderStatus.FAILED
+    assert follow_up_provider.metadata["rate_limit_cooldown_active"] is True
+    assert follow_up_provider.metadata["rate_limit_provider_group"] == "api.open-meteo.com"
 
 
 def test_forecast_pipeline_logs_not_yet_available_official_observation_reason() -> None:

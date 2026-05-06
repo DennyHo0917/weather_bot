@@ -31,7 +31,17 @@ uses a separate event-local midnight-to-predicted-peak window.
   - active for `buy_yes` ensemble analysis and alpha features; a buy-no-only
     runtime with `POLYMARKET_TEMPERATURE_BUY_YES=false` builds official-only
     snapshots instead of requiring these primary providers.
+  - default is `open_meteo` only. `open_meteo`, `noaa_gfs`, `ecmwf`, and `icon`
+    all use `api.open-meteo.com`; enabling several of them consumes the same
+    upstream request budget.
 - `POLYMARKET_TEMPERATURE_FORECAST_MIN_QUORUM`
+- `POLYMARKET_TEMPERATURE_FORECAST_PROVIDER_CACHE_TTL_MINUTES`
+  - in-process TTL for successful provider forecasts keyed by provider,
+    city/date, coordinates, timezone, and resolution source. Default `60`.
+- `POLYMARKET_TEMPERATURE_FORECAST_OPEN_METEO_429_COOLDOWN_MINUTES`
+  - when an Open-Meteo-backed provider returns HTTP 429, skip fresh requests to
+    the shared Open-Meteo host for this many minutes and use any fresh cache
+    entry when available. Default `60`.
 - `POLYMARKET_TEMPERATURE_FORECAST_SOFT_STALENESS_MINUTES`
 - `POLYMARKET_TEMPERATURE_FORECAST_MAX_STALENESS_MINUTES`
 - `POLYMARKET_TEMPERATURE_FORECAST_MAX_DISAGREEMENT_C`

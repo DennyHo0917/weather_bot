@@ -50,7 +50,9 @@ class TemperatureUniverseConfig(TemperatureBaseConfig):
 
 class TemperatureForecastConfig(TemperatureBaseConfig):
     providers: list[str] = Field(default_factory=list)
-    min_quorum: int = 3
+    min_quorum: int = 1
+    provider_cache_ttl_minutes: int = 60
+    open_meteo_429_cooldown_minutes: int = 60
     soft_staleness_minutes: int = 90
     max_staleness_minutes: int = 180
     max_disagreement_c: Decimal = Decimal("2.5")
@@ -77,6 +79,10 @@ class TemperatureForecastConfig(TemperatureBaseConfig):
             raise ConfigurationError(
                 "forecast min_quorum cannot exceed enabled primary provider count"
             )
+        if self.provider_cache_ttl_minutes < 0:
+            raise ConfigurationError("provider_cache_ttl_minutes must be >= 0")
+        if self.open_meteo_429_cooldown_minutes < 0:
+            raise ConfigurationError("open_meteo_429_cooldown_minutes must be >= 0")
         if self.soft_staleness_minutes >= self.max_staleness_minutes:
             raise ConfigurationError("soft staleness must be lower than hard staleness")
         unsupported_supplementary_sources = [
@@ -252,6 +258,12 @@ def load_temperature_strategy_config(
         forecast=TemperatureForecastConfig(
             providers=settings.polymarket_temperature_forecast_provider_ids,
             min_quorum=settings.polymarket_temperature_forecast_min_quorum,
+            provider_cache_ttl_minutes=(
+                settings.polymarket_temperature_forecast_provider_cache_ttl_minutes
+            ),
+            open_meteo_429_cooldown_minutes=(
+                settings.polymarket_temperature_forecast_open_meteo_429_cooldown_minutes
+            ),
             soft_staleness_minutes=settings.polymarket_temperature_forecast_soft_staleness_minutes,
             max_staleness_minutes=settings.polymarket_temperature_forecast_max_staleness_minutes,
             max_disagreement_c=settings.polymarket_temperature_forecast_max_disagreement_c,

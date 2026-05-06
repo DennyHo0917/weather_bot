@@ -74,7 +74,11 @@ class SequencedOpenMeteoProvider:
 def _strategy_config() -> TemperatureStrategyConfig:
     return TemperatureStrategyConfig(
         universe=TemperatureUniverseConfig(target_cities=["london"], max_days_ahead=0),
-        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        forecast=TemperatureForecastConfig(
+            providers=["open_meteo"],
+            min_quorum=1,
+            provider_cache_ttl_minutes=0,
+        ),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(),
         risk=TemperatureRiskConfig(),
