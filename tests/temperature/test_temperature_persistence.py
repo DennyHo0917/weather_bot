@@ -15,6 +15,7 @@ from pm_path_arb.temperature.models import (
     ResolutionJournalRecord,
     TemperatureSameDayNoAnchorState,
     TemperatureOrder,
+    YesBandPaperJournalRecord,
 )
 from pm_path_arb.temperature.persistence import (
     FileDecisionLogStore,
@@ -26,6 +27,7 @@ from pm_path_arb.temperature.types import (
     ResolutionState,
     TemperatureEntrySource,
     TemperatureOrderState,
+    YesBandPaperState,
 )
 
 
@@ -178,6 +180,32 @@ def test_file_execution_journal_store_round_trips_records(tmp_path) -> None:
         opened_at=now,
         created_at=now,
     )
+    yes_band_paper = YesBandPaperJournalRecord(
+        journal_id="yes-band-paper:event-1:35:abc:opened",
+        paper_id="yes-band-paper:event-1:35:abc",
+        state=YesBandPaperState.OPENED,
+        market_event_id="event-1",
+        event_id="evt-1",
+        event_slug="event-1",
+        city_key="london",
+        target_date=now.date(),
+        forecast_snapshot_id="forecast-1",
+        protected_anchor_bucket=35,
+        band_lower=34,
+        band_upper=36,
+        bucket_token_ids=["yes-token-34", "yes-token-35", "yes-token-36"],
+        bucket_labels=["34C", "35C", "36C"],
+        yes_asks=[Decimal("0.05"), Decimal("0.05"), Decimal("0.05")],
+        yes_ask_sizes=[Decimal("20"), Decimal("20"), Decimal("20")],
+        entry_price=Decimal("0.15"),
+        basket_cost=Decimal("0.15"),
+        fee_cost=Decimal("0.01"),
+        in_band_probability=Decimal("0.60"),
+        ev_net_entry=Decimal("0.44"),
+        simulated_size=Decimal("20"),
+        opened_at=now,
+        created_at=now,
+    )
 
     store.append_order_record(order_record)
     store.append_fill_record(fill_record)
@@ -185,6 +213,7 @@ def test_file_execution_journal_store_round_trips_records(tmp_path) -> None:
     store.append_performance_snapshot(performance)
     store.append_resolution_record(resolution)
     store.append_pre_breakout_paper_record(pre_breakout_paper)
+    store.append_yes_band_paper_record(yes_band_paper)
 
     assert store.load_order_records() == [order_record]
     assert store.load_fill_records() == [fill_record]
@@ -194,6 +223,10 @@ def test_file_execution_journal_store_round_trips_records(tmp_path) -> None:
     assert store.load_pre_breakout_paper_records() == [pre_breakout_paper]
     assert store.load_latest_pre_breakout_paper_records() == {
         pre_breakout_paper.paper_id: pre_breakout_paper
+    }
+    assert store.load_yes_band_paper_records() == [yes_band_paper]
+    assert store.load_latest_yes_band_paper_records() == {
+        yes_band_paper.paper_id: yes_band_paper
     }
 
 

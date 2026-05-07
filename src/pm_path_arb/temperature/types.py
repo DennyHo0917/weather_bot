@@ -111,6 +111,11 @@ class PreBreakoutPaperState(str, Enum):
     SETTLED = "settled"
 
 
+class YesBandPaperState(str, Enum):
+    OPENED = "opened"
+    SETTLED = "settled"
+
+
 class PositionState(str, Enum):
     NONE = "none"
     OPENING = "opening"

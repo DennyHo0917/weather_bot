@@ -15,6 +15,7 @@ from pm_path_arb.temperature.types import (
     ResolutionState,
     TemperatureEntrySource,
     TemperatureOrderState,
+    YesBandPaperState,
 )
 
 
@@ -96,6 +97,47 @@ class PreBreakoutPaperJournalRecord(TemperatureBaseModel):
     minutes_since_latest: int | None = None
     minutes_to_predicted_peak: int | None = None
     simulated_size: Decimal = Decimal("1")
+    opened_at: datetime
+    settled_at: datetime | None = None
+    observation_id: str | None = None
+    observation_finalized: bool | None = None
+    final_observed_high_bucket: int | None = None
+    final_observed_high_c: Decimal | None = None
+    payout_per_share: Decimal | None = None
+    pnl_per_share: Decimal | None = None
+    pnl_total: Decimal | None = None
+    outcome: str | None = None
+    reason: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class YesBandPaperJournalRecord(TemperatureBaseModel):
+    journal_id: str
+    paper_id: str
+    state: YesBandPaperState
+    record_id: str | None = None
+    market_event_id: str
+    event_id: str | None = None
+    event_slug: str | None = None
+    city_key: str
+    target_date: date
+    forecast_snapshot_id: str | None = None
+    reference_unit: str = "C"
+    protected_anchor_bucket: int
+    band_lower: int
+    band_upper: int
+    bucket_token_ids: list[str] = Field(default_factory=list)
+    bucket_labels: list[str] = Field(default_factory=list)
+    invalidated_bucket_labels: list[str] = Field(default_factory=list)
+    yes_asks: list[Decimal | None] = Field(default_factory=list)
+    yes_ask_sizes: list[Decimal | None] = Field(default_factory=list)
+    entry_price: Decimal
+    basket_cost: Decimal
+    fee_cost: Decimal = Decimal("0")
+    in_band_probability: Decimal | None = None
+    ev_net_entry: Decimal | None = None
+    simulated_size: Decimal
     opened_at: datetime
     settled_at: datetime | None = None
     observation_id: str | None = None

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime
 from decimal import Decimal
 
@@ -33,6 +34,8 @@ from pm_path_arb.temperature.models import (
     TemperatureMarketEvent,
     TemperaturePreBreakoutPaperRecord,
     TemperatureRun,
+    TemperatureYesBandPaperRecord,
+    YesBandPaperJournalRecord,
 )
 from pm_path_arb.temperature.models.common import TemperatureBaseModel
 from pm_path_arb.temperature.models.markets import build_tradable_bucket_map
@@ -53,6 +56,7 @@ from pm_path_arb.temperature.types import (
     ExecutionIntentAction,
     PreBreakoutPaperState,
     TemperatureEntrySource,
+    YesBandPaperState,
 )
 
 _BREAKOUT_CONVERSION_CANCEL_REASON = "ordinary_position_converted_to_breakout"
@@ -279,6 +283,171 @@ def _settle_pre_breakout_paper_records(
                 }
             )
         )
+
+
+def _yes_band_paper_id(record: TemperatureYesBandPaperRecord) -> str:
+    token_hash = hashlib.sha256(
+        "|".join(record.bucket_token_ids).encode("utf-8")
+    ).hexdigest()[:16]
+    return ":".join(
+        [
+            "yes-band-paper",
+            record.market_event_id,
+            str(record.protected_anchor_bucket),
+            token_hash,
+        ]
+    )
+
+
+def _append_yes_band_paper_openings(
+    *,
+    records: list[TemperatureYesBandPaperRecord],
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    journal_store: FileExecutionJournalStore | None,
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if journal_store is None or not records:
+        return counts
+    observation = forecast_snapshot.official_observation
+    if observation is not None and observation.observation_finalized:
+        _increment_count(counts, "yes_band_paper_open_skip_finalized", len(records))
+        return counts
+    latest_records = journal_store.load_latest_yes_band_paper_records()
+    existing_paper_ids = set(latest_records)
+    for record in records:
+        if not record.qualified:
+            _increment_count(counts, "yes_band_paper_open_skip_unqualified")
+            continue
+        if (
+            record.basket_cost is None
+            or record.basket_executable_shares is None
+            or record.basket_executable_shares <= 0
+            or not record.bucket_token_ids
+        ):
+            _increment_count(counts, "yes_band_paper_open_skip_incomplete")
+            continue
+        paper_id = _yes_band_paper_id(record)
+        if paper_id in existing_paper_ids:
+            _increment_count(counts, "yes_band_paper_open_skip_duplicate")
+            continue
+        journal_store.append_yes_band_paper_record(
+            YesBandPaperJournalRecord(
+                journal_id=f"{paper_id}:opened:{record.created_at.isoformat()}",
+                paper_id=paper_id,
+                state=YesBandPaperState.OPENED,
+                record_id=record.record_id,
+                market_event_id=record.market_event_id,
+                event_id=event.event_id,
+                event_slug=event.event_slug,
+                city_key=record.city_key,
+                target_date=record.target_date,
+                forecast_snapshot_id=record.forecast_snapshot_id,
+                reference_unit=record.reference_unit,
+                protected_anchor_bucket=record.protected_anchor_bucket,
+                band_lower=record.band_lower,
+                band_upper=record.band_upper,
+                bucket_token_ids=list(record.bucket_token_ids),
+                bucket_labels=list(record.bucket_labels),
+                invalidated_bucket_labels=list(record.invalidated_bucket_labels),
+                yes_asks=list(record.yes_asks),
+                yes_ask_sizes=list(record.yes_ask_sizes),
+                entry_price=record.basket_cost,
+                basket_cost=record.basket_cost,
+                fee_cost=record.fee_cost,
+                in_band_probability=record.in_band_probability,
+                ev_net_entry=record.ev_net_entry,
+                simulated_size=record.basket_executable_shares,
+                opened_at=record.created_at,
+                reason=record.reason,
+                payload={
+                    "basket_required_balance_usd": record.basket_required_balance_usd,
+                    "available_balance_usd": record.available_balance_usd,
+                    "observed_high_c": record.observed_high_c,
+                    "latest_observed_temp_c": record.latest_observed_temp_c,
+                    "predicted_high_c": record.predicted_high_c,
+                },
+                created_at=record.created_at,
+            )
+        )
+        existing_paper_ids.add(paper_id)
+        _increment_count(counts, "yes_band_paper_opened")
+    return counts
+
+
+def _settle_yes_band_paper_records(
+    *,
+    event: TemperatureMarketEvent,
+    forecast_snapshot: ForecastSnapshot,
+    now: datetime,
+    journal_store: FileExecutionJournalStore | None,
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if journal_store is None:
+        return counts
+    observation = forecast_snapshot.official_observation
+    if observation is None or not observation.observation_finalized:
+        return counts
+    latest_records = journal_store.load_latest_yes_band_paper_records()
+    if not latest_records:
+        return counts
+    buckets_by_yes_token = {bucket.primary_yes_token_id: bucket for bucket in event.buckets}
+    for opened in latest_records.values():
+        if opened.state is not YesBandPaperState.OPENED:
+            continue
+        if opened.market_event_id != event.market_event_id:
+            continue
+        final_bucket = observed_high_bucket_for_unit(
+            observation,
+            unit=opened.reference_unit,
+        )
+        if final_bucket is None:
+            continue
+        basket_buckets = [
+            buckets_by_yes_token[token_id]
+            for token_id in opened.bucket_token_ids
+            if token_id in buckets_by_yes_token
+        ]
+        if len(basket_buckets) != len(opened.bucket_token_ids):
+            _increment_count(counts, "yes_band_paper_settle_skip_bucket_missing")
+            continue
+        basket_wins = any(
+            bucket.contains_integer_value(final_bucket, unit=opened.reference_unit)
+            for bucket in basket_buckets
+        )
+        payout_per_share = Decimal("1") if basket_wins else Decimal("0")
+        pnl_per_share = payout_per_share - opened.basket_cost - opened.fee_cost
+        pnl_total = pnl_per_share * opened.simulated_size
+        journal_store.append_yes_band_paper_record(
+            opened.model_copy(
+                update={
+                    "journal_id": (
+                        f"{opened.paper_id}:settled:"
+                        f"{observation.observation_id}:{now.isoformat()}"
+                    ),
+                    "state": YesBandPaperState.SETTLED,
+                    "settled_at": now,
+                    "observation_id": observation.observation_id,
+                    "observation_finalized": observation.observation_finalized,
+                    "final_observed_high_bucket": final_bucket,
+                    "final_observed_high_c": observation.observed_high_c,
+                    "payout_per_share": payout_per_share,
+                    "pnl_per_share": pnl_per_share,
+                    "pnl_total": pnl_total,
+                    "outcome": "won" if basket_wins else "lost",
+                    "reason": "official_observation_finalized",
+                    "payload": {
+                        **opened.payload,
+                        "opened_journal_id": opened.journal_id,
+                        "source_name": observation.source_name,
+                        "source_url": observation.source_url,
+                    },
+                    "created_at": now,
+                }
+            )
+        )
+        _increment_count(counts, "yes_band_paper_settled")
+    return counts
 
 
 def _pre_breakout_intent_blocked_by_settled_loss(
@@ -566,6 +735,20 @@ class TemperaturePaperScheduler:
                 now=now,
                 journal_store=self._execution_journal_store,
             )
+            yes_band_lifecycle_counts = _merge_count_maps(
+                _append_yes_band_paper_openings(
+                    records=cycle_result.yes_band_paper_records,
+                    event=cycle_input.event,
+                    forecast_snapshot=cycle_input.forecast_snapshot,
+                    journal_store=self._execution_journal_store,
+                ),
+                _settle_yes_band_paper_records(
+                    event=cycle_input.event,
+                    forecast_snapshot=cycle_input.forecast_snapshot,
+                    now=now,
+                    journal_store=self._execution_journal_store,
+                ),
+            )
             maintenance_result = (
                 TemperatureMaintenanceCycleResult()
                 if cycle_input.skip_inventory_maintenance
@@ -585,6 +768,7 @@ class TemperaturePaperScheduler:
             yes_band_paper_counts = _merge_count_maps(
                 yes_band_paper_counts,
                 cycle_result.yes_band_paper_counts,
+                yes_band_lifecycle_counts,
             )
             pre_breakout_paper_counts = _merge_count_maps(
                 pre_breakout_paper_counts,

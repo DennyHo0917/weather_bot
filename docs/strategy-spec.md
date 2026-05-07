@@ -100,15 +100,17 @@ Price each temperature bucket from the internal forecast distribution and trade 
   - triggered from the first official pullback that invalidates higher buckets.
 - `buy_yes`
   - still priced and ranked, but not currently executed by the batch scheduler.
-  - protected-band YES baskets are recorded as paper-only observations in live
-    runs from the ordinary same-day `buy_no` corrected protected-anchor set. A
-    basket qualifies only when the live YES ask sum across still-possible
-    protected buckets is at most 0.96, the net entry EV is positive after fees,
-    and each leg has enough top-ask depth for a common immediate taker size.
-    Buckets already invalidated by the observed high are excluded. The basket
-    size is the minimum top-ask size across the remaining legs; these records
-    require enough effective available balance to buy that full common size, and
-    do not create trade candidates or execution intents.
+  - protected-band YES baskets are simulated through a dedicated paper journal
+    from the ordinary same-day `buy_no` corrected protected-anchor set. A basket
+    qualifies only when the live YES ask sum across still-possible protected
+    buckets is at most 0.96, the net entry EV is positive after fees, and each
+    leg has enough top-ask depth for a common immediate taker size. Buckets
+    already invalidated by the observed high are excluded.
+  - qualified YES baskets open at most once per event / protected anchor /
+    remaining-leg set. The simulated basket size is the minimum top-ask size
+    across the legs, and the paper lifecycle waits for a finalized official
+    observation before recording payout and realized PnL. These records still do
+    not create trade candidates, execution intents, or live submissions.
 
 ## Forecast And Pricing
 

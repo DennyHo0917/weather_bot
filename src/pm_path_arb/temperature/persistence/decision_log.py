@@ -18,6 +18,7 @@ from pm_path_arb.temperature.models import (
     PositionThesis,
     ResolutionJournalRecord,
     TemperatureOrder,
+    YesBandPaperJournalRecord,
 )
 
 
@@ -95,6 +96,10 @@ class FileExecutionJournalStore:
             root / "pre_breakout_paper_journal.jsonl",
             PreBreakoutPaperJournalRecord,
         )
+        self._yes_band_paper_store = JsonlModelStore(
+            root / "yes_band_paper_journal.jsonl",
+            YesBandPaperJournalRecord,
+        )
 
     @property
     def order_journal_path(self) -> Path:
@@ -120,6 +125,10 @@ class FileExecutionJournalStore:
     def pre_breakout_paper_journal_path(self) -> Path:
         return self._pre_breakout_paper_store.path
 
+    @property
+    def yes_band_paper_journal_path(self) -> Path:
+        return self._yes_band_paper_store.path
+
     def append_order_record(self, record: OrderJournalRecord) -> None:
         self._order_store.append(record)
 
@@ -137,6 +146,9 @@ class FileExecutionJournalStore:
 
     def append_pre_breakout_paper_record(self, record: PreBreakoutPaperJournalRecord) -> None:
         self._pre_breakout_paper_store.append(record)
+
+    def append_yes_band_paper_record(self, record: YesBandPaperJournalRecord) -> None:
+        self._yes_band_paper_store.append(record)
 
     def load_order_records(self) -> list[OrderJournalRecord]:
         return self._order_store.load_all()
@@ -165,10 +177,22 @@ class FileExecutionJournalStore:
     def load_pre_breakout_paper_records(self) -> list[PreBreakoutPaperJournalRecord]:
         return self._pre_breakout_paper_store.load_all()
 
+    def load_yes_band_paper_records(self) -> list[YesBandPaperJournalRecord]:
+        return self._yes_band_paper_store.load_all()
+
     def load_latest_pre_breakout_paper_records(self) -> dict[str, PreBreakoutPaperJournalRecord]:
         latest: dict[str, PreBreakoutPaperJournalRecord] = {}
         for record in sorted(
             self._pre_breakout_paper_store.load_all(),
+            key=lambda item: (item.created_at, item.journal_id),
+        ):
+            latest[record.paper_id] = record
+        return latest
+
+    def load_latest_yes_band_paper_records(self) -> dict[str, YesBandPaperJournalRecord]:
+        latest: dict[str, YesBandPaperJournalRecord] = {}
+        for record in sorted(
+            self._yes_band_paper_store.load_all(),
             key=lambda item: (item.created_at, item.journal_id),
         ):
             latest[record.paper_id] = record

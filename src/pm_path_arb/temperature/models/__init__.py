@@ -10,6 +10,7 @@ from pm_path_arb.temperature.models.audit import (
     PositionSizeMismatch,
     ReconciledPositionState,
     ResolutionJournalRecord,
+    YesBandPaperJournalRecord,
 )
 from pm_path_arb.temperature.models.cities import TemperatureCityProfile
 from pm_path_arb.temperature.models.common import HourlyTemperaturePoint, ResolutionSource
@@ -71,4 +72,5 @@ __all__ = [
     "TemperatureRun",
     "TemperatureYesBandPaperRecord",
     "TradeCandidate",
+    "YesBandPaperJournalRecord",
 ]

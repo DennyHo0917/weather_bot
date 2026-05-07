@@ -32,7 +32,11 @@ from pm_path_arb.temperature.models import (
 )
 from pm_path_arb.temperature.models.common import HourlyTemperaturePoint
 from pm_path_arb.temperature.models.pricing import BucketFairValue, PricingExplanation
-from pm_path_arb.temperature.models.system import CycleSummaryRecord, PricingSnapshot, TemperatureRun
+from pm_path_arb.temperature.models.system import (
+    CycleSummaryRecord,
+    PricingSnapshot,
+    TemperatureRun,
+)
 from pm_path_arb.temperature.orchestration import (
     TemperatureInventoryMaintenanceService,
     TemperatureMaintenanceCycleResult,
@@ -62,6 +66,7 @@ from pm_path_arb.temperature.types import (
     TemperatureOrderState,
     TemperatureRunState,
     TemperatureRuntimeMode,
+    YesBandPaperState,
 )
 
 
@@ -508,6 +513,170 @@ def test_temperature_paper_scheduler_journals_pre_breakout_lifecycle(tmp_path) -
     assert {record.pnl_per_share for record in settled_records} == {
         Decimal("0.50"),
     }
+
+
+def test_temperature_paper_scheduler_journals_yes_band_paper_lifecycle(tmp_path) -> None:
+    runtime = TemperaturePaperRuntime()
+    journal_store = FileExecutionJournalStore(tmp_path / "journals")
+    scheduler = TemperaturePaperScheduler(
+        runtime=runtime,
+        execution_journal_store=journal_store,
+    )
+    target_date = date(2026, 4, 1)
+    open_at = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
+    settle_at = datetime(2026, 4, 1, 16, 0, tzinfo=UTC)
+    run, _ = runtime.start(
+        active_city_keys=["london"],
+        now=open_at,
+        run_id="run-yes-band-paper",
+    )
+    event = _exact_no_event(
+        "event-yes-band-paper",
+        city_key="london",
+        timezone="Europe/London",
+        target_date=target_date,
+        buckets=[34, 35, 36, 37],
+    )
+    event = event.model_copy(
+        update={
+            "buckets": [
+                bucket.model_copy(
+                    update={
+                        "ask_levels": (
+                            PriceLevel(price=Decimal("0.05"), quantity=Decimal("20")),
+                        ),
+                    }
+                )
+                if bucket.bucket_label in {"34C", "35C", "36C"}
+                else bucket
+                for bucket in event.buckets
+            ]
+        }
+    )
+
+    def forecast_snapshot(
+        snapshot_id: str,
+        *,
+        at: datetime,
+        observed_high_bucket: int,
+        finalized: bool,
+    ) -> ForecastSnapshot:
+        return _forecast_snapshot(
+            snapshot_id,
+            "london",
+            "35",
+            official_observation=_pre_breakout_observation(
+                observation_id=f"obs-{snapshot_id}",
+                target_date=target_date,
+                fetched_at=at,
+                observed_high_bucket=observed_high_bucket,
+                finalized=finalized,
+            ),
+            official_forecast=OfficialForecastSnapshot(
+                forecast_id=f"official-{snapshot_id}",
+                source_name="wunderground.com",
+                target_date=target_date,
+                fetched_at=at,
+                predicted_high_c=Decimal("35"),
+                predicted_high_ref=Decimal("35"),
+                reference_unit="C",
+                metadata={"predicted_peak_local_time": "15:00"},
+            ),
+        )
+
+    def cycle_input(snapshot_id: str, *, at: datetime, observed_high_bucket: int, finalized: bool):
+        return TemperaturePaperCycleInput(
+            event=event,
+            distribution=TemperatureDistribution(
+                distribution_id=f"dist-{snapshot_id}",
+                city_key="london",
+                target_date=target_date,
+                probabilities_by_temp_c={
+                    34: Decimal("0.30"),
+                    35: Decimal("0.30"),
+                    36: Decimal("0.30"),
+                    37: Decimal("0.10"),
+                },
+                support_min_c=34,
+                support_max_c=37,
+                generated_at=at,
+            ),
+            forecast_snapshot=forecast_snapshot(
+                snapshot_id,
+                at=at,
+                observed_high_bucket=observed_high_bucket,
+                finalized=finalized,
+            ),
+            allow_buy_yes=False,
+            skip_inventory_maintenance=True,
+        )
+
+    def run_yes_batch(cycle_input_: TemperaturePaperCycleInput, *, at: datetime):
+        return scheduler.run_batch(
+            run=run,
+            cycle_inputs=[cycle_input_],
+            exposure=TemperatureExposureSnapshot(),
+            kill_switch=TemperatureKillSwitchState(),
+            pricing=TemperaturePricingConfig(),
+            execution=TemperatureExecutionConfig(buy_no=True),
+            risk=TemperatureRiskConfig(
+                order_shares=Decimal("10"),
+                max_order_notional_usd=Decimal("100"),
+                max_bucket_notional_usd=Decimal("500"),
+                max_event_notional_usd=Decimal("500"),
+                max_city_day_notional_usd=Decimal("500"),
+                max_global_notional_usd=Decimal("500"),
+            ),
+            forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+            now=at,
+        )
+
+    open_input = cycle_input(
+        "yes-band-open",
+        at=open_at,
+        observed_high_bucket=34,
+        finalized=False,
+    )
+    open_result = run_yes_batch(open_input, at=open_at)
+    duplicate_result = run_yes_batch(open_input, at=open_at)
+
+    opened_records = journal_store.load_yes_band_paper_records()
+    assert [record.state for record in opened_records] == [YesBandPaperState.OPENED]
+    opened_record = opened_records[0]
+    assert opened_record.bucket_labels == ["34C", "35C", "36C"]
+    assert opened_record.bucket_token_ids == [
+        "yes-token-34-event-yes-band-paper",
+        "yes-token-35-event-yes-band-paper",
+        "yes-token-36-event-yes-band-paper",
+    ]
+    assert opened_record.entry_price == Decimal("0.15")
+    assert opened_record.simulated_size == Decimal("20")
+    assert open_result.yes_band_paper_counts["yes_band_paper_opened"] == 1
+    assert duplicate_result.yes_band_paper_counts["yes_band_paper_open_skip_duplicate"] == 1
+
+    settle_result = run_yes_batch(
+        cycle_input(
+            "yes-band-settled",
+            at=settle_at,
+            observed_high_bucket=35,
+            finalized=True,
+        ),
+        at=settle_at,
+    )
+
+    records = journal_store.load_yes_band_paper_records()
+    assert [record.state for record in records] == [
+        YesBandPaperState.OPENED,
+        YesBandPaperState.SETTLED,
+    ]
+    settled_records = [record for record in records if record.state is YesBandPaperState.SETTLED]
+    assert {record.outcome for record in settled_records} == {"won"}
+    assert {record.reason for record in settled_records} == {"official_observation_finalized"}
+    assert {record.final_observed_high_bucket for record in settled_records} == {35}
+    assert {record.pnl_per_share for record in settled_records} == {Decimal("0.85")}
+    assert {record.pnl_total for record in settled_records} == {Decimal("17.00")}
+    assert settle_result.yes_band_paper_counts["yes_band_paper_settled"] == 1
+    assert journal_store.load_order_records() == []
 
 
 def test_temperature_paper_scheduler_blocks_pre_breakout_live_after_settled_loss(tmp_path) -> None:

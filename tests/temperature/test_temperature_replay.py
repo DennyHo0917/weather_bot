@@ -186,11 +186,13 @@ def test_temperature_replay_dataset_and_runner_reproduce_decisions(tmp_path) -> 
     assert (dataset_dir / "alpha_estimates.jsonl").exists()
     assert (dataset_dir / "alpha_scores.jsonl").exists()
     assert (dataset_dir / "alpha_audits.jsonl").exists()
+    assert (dataset_dir / "yes_band_paper_journal.jsonl").exists()
     assert len(bundle.corrected_distributions) == 1
     assert len(bundle.feature_vectors) == 1
     assert len(bundle.alpha_estimates) == 1
     assert len(bundle.alpha_scores) == 1
     assert len(bundle.alpha_audits) == 1
+    assert bundle.yes_band_paper_records == []
     assert report.matched is True
     assert len(report.cycle_reports) == 1
     assert report.cycle_reports[0].expected_planned_candidate_ids == ["event-1:token-1"]
