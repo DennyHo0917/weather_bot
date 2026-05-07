@@ -66,6 +66,8 @@ from pm_path_arb.temperature.types import (
 _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 1
 _YES_BAND_PAPER_MAX_BASKET_COST = Decimal("0.96")
+_YES_BAND_PAPER_SIMULATED_SIZE = Decimal("20")
+_YES_BAND_PAPER_ORDERBOOK_DEPTH_LEVELS = 3
 _PRE_BREAKOUT_PAPER_SIMULATED_SIZE = Decimal("1")
 _PRE_BREAKOUT_ORDERBOOK_DEPTH_LEVELS = 3
 _PRE_BREAKOUT_NOWCAST_IMMEDIATE_GAP_C = Decimal("0.25")
@@ -377,16 +379,22 @@ def _same_day_observation_buy_no_data_block_reason(
     return None
 
 
-def _best_ask_level(bucket: TemperatureBucketMarket) -> PriceLevel | None:
-    ask_levels = [level for level in bucket.ask_levels if level.price > 0]
-    if not ask_levels:
-        return None
-    best_price = min(level.price for level in ask_levels)
-    best_quantity = sum(
-        (level.quantity for level in ask_levels if level.price == best_price),
-        Decimal("0"),
-    )
-    return PriceLevel(price=best_price, quantity=best_quantity)
+def _aggregated_ask_levels(
+    levels: tuple[PriceLevel, ...],
+    *,
+    max_levels: int,
+) -> list[PriceLevel]:
+    quantities_by_price: dict[Decimal, Decimal] = {}
+    for level in levels:
+        if level.price <= 0 or level.quantity <= 0:
+            continue
+        quantities_by_price[level.price] = (
+            quantities_by_price.get(level.price, Decimal("0")) + level.quantity
+        )
+    return [
+        PriceLevel(price=price, quantity=quantity)
+        for price, quantity in sorted(quantities_by_price.items())[:max_levels]
+    ]
 
 
 def _build_same_day_yes_band_paper_records(
@@ -462,24 +470,40 @@ def _build_same_day_yes_band_paper_records(
             continue
         seen_bucket_sets.add(bucket_set_key)
 
-        best_ask_levels = [_best_ask_level(bucket) for bucket in band_buckets]
+        yes_ask_fills = [
+            _ask_ladder_vwap_for_size(
+                bucket.ask_levels,
+                size=_YES_BAND_PAPER_SIMULATED_SIZE,
+                max_levels=_YES_BAND_PAPER_ORDERBOOK_DEPTH_LEVELS,
+            )
+            for bucket in band_buckets
+        ]
         yes_asks = [
-            level.price if level is not None else bucket.best_ask
-            for level, bucket in zip(best_ask_levels, band_buckets, strict=True)
+            vwap if vwap is not None else bucket.best_ask
+            for (vwap, _executable_size), bucket in zip(yes_ask_fills, band_buckets, strict=True)
         ]
         yes_ask_sizes = [
-            None if level is None else level.quantity
-            for level in best_ask_levels
+            executable_size
+            for _vwap, executable_size in yes_ask_fills
         ]
-        missing_ask = any(level is None for level in best_ask_levels)
-        basket_executable_shares = (
+        missing_ask = any(executable_size is None for executable_size in yes_ask_sizes)
+        depth_insufficient = any(
+            vwap is None and executable_size is not None
+            for vwap, executable_size in yes_ask_fills
+        )
+        common_available_shares = (
             None
             if missing_ask
             else min((size for size in yes_ask_sizes if size is not None), default=Decimal("0"))
         )
+        basket_executable_shares = (
+            None
+            if common_available_shares is None
+            else min(common_available_shares, _YES_BAND_PAPER_SIMULATED_SIZE)
+        )
         basket_cost = (
             None
-            if missing_ask
+            if missing_ask or depth_insufficient
             else sum((ask for ask in yes_asks if ask is not None), Decimal("0"))
         )
         fee_cost = (
@@ -512,15 +536,15 @@ def _build_same_day_yes_band_paper_records(
         qualified = (
             basket_cost is not None
             and basket_executable_shares is not None
-            and basket_executable_shares > 0
+            and basket_executable_shares >= _YES_BAND_PAPER_SIMULATED_SIZE
             and basket_cost <= _YES_BAND_PAPER_MAX_BASKET_COST
             and ev_positive
             and balance_sufficient
         )
         if missing_ask:
             reason = "yes_ask_depth_missing"
-        elif basket_executable_shares is None or basket_executable_shares <= 0:
-            reason = "yes_ask_size_non_positive"
+        elif depth_insufficient or basket_executable_shares < _YES_BAND_PAPER_SIMULATED_SIZE:
+            reason = "yes_ask_depth_insufficient"
         elif not balance_sufficient:
             reason = "insufficient_available_balance"
         elif basket_cost is not None and basket_cost > _YES_BAND_PAPER_MAX_BASKET_COST:
@@ -750,24 +774,19 @@ def _ask_ladder_vwap_for_size(
 ) -> tuple[Decimal | None, Decimal | None]:
     if size <= 0:
         return None, None
-    quantities_by_price: dict[Decimal, Decimal] = {}
-    for level in levels:
-        if level.price <= 0 or level.quantity <= 0:
-            continue
-        quantities_by_price[level.price] = quantities_by_price.get(level.price, Decimal("0")) + level.quantity
-    ask_levels = sorted(quantities_by_price.items())[:max_levels]
+    ask_levels = _aggregated_ask_levels(levels, max_levels=max_levels)
     if not ask_levels:
         return None, None
-    executable_size = sum((quantity for _price, quantity in ask_levels), Decimal("0"))
+    executable_size = sum((level.quantity for level in ask_levels), Decimal("0"))
     if executable_size < size:
         return None, executable_size
     remaining = size
     notional = Decimal("0")
-    for price, available_size in ask_levels:
+    for level in ask_levels:
         if remaining <= 0:
             break
-        fill_size = min(remaining, available_size)
-        notional += price * fill_size
+        fill_size = min(remaining, level.quantity)
+        notional += level.price * fill_size
         remaining -= fill_size
     return notional / size, executable_size
 

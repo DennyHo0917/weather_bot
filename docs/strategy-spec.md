@@ -109,13 +109,14 @@ Price each temperature bucket from the internal forecast distribution and trade 
     from the ordinary same-day `buy_no` corrected protected-anchor set. A basket
     qualifies only when the live YES ask sum across still-possible protected
     buckets is at most 0.96, the net entry EV is positive after fees, and each
-    leg has enough top-ask depth for a common immediate taker size. Buckets
-    already invalidated by the observed high are excluded.
+    leg has at least 20 shares available across the best three YES ask levels.
+    Basket cost and EV use the simulated 20-share taker VWAP for each leg.
+    Buckets already invalidated by the observed high are excluded.
   - qualified YES baskets open at most once per event / protected anchor /
-    remaining-leg set. The simulated basket size is the minimum top-ask size
-    across the legs, and the paper lifecycle waits for a finalized official
-    observation before recording payout and realized PnL. These records still do
-    not create trade candidates, execution intents, or live submissions.
+    remaining-leg set. The simulated basket size is fixed at 20 shares, and the
+    paper lifecycle waits for a finalized official observation before recording
+    payout and realized PnL. These records still do not create trade candidates,
+    execution intents, or live submissions.
 
 ## Forecast And Pricing
 

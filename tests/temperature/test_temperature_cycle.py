@@ -1433,10 +1433,17 @@ def test_temperature_entry_cycle_records_same_day_yes_band_paper_basket_without_
                 bucket.model_copy(
                     update={
                         "ask_levels": (
-                            PriceLevel(
-                                price=Decimal("0.05"),
-                                quantity=ask_sizes_by_label[bucket.bucket_label],
-                            ),
+                            (
+                                PriceLevel(price=Decimal("0.05"), quantity=Decimal("10")),
+                                PriceLevel(price=Decimal("0.06"), quantity=Decimal("10")),
+                            )
+                            if bucket.bucket_label == "34C"
+                            else (
+                                PriceLevel(
+                                    price=Decimal("0.05"),
+                                    quantity=ask_sizes_by_label[bucket.bucket_label],
+                                ),
+                            )
                         )
                     }
                 )
@@ -1486,15 +1493,15 @@ def test_temperature_entry_cycle_records_same_day_yes_band_paper_basket_without_
     assert record.reason == "basket_positive_ev"
     assert record.bucket_labels == ["34C", "35C", "36C"]
     assert record.bucket_token_ids == ["yes-token-34", "yes-token-35", "yes-token-36"]
-    assert record.yes_asks == [Decimal("0.05"), Decimal("0.05"), Decimal("0.05")]
+    assert record.yes_asks == [Decimal("0.055"), Decimal("0.05"), Decimal("0.05")]
     assert record.yes_ask_sizes == [Decimal("20"), Decimal("40"), Decimal("50")]
     assert record.basket_executable_shares == Decimal("20")
-    assert record.basket_required_balance_usd == Decimal("3.00")
+    assert record.basket_required_balance_usd == Decimal("3.100")
     assert record.available_balance_usd is None
-    assert record.basket_cost == Decimal("0.15")
-    assert record.fee_cost == Decimal("0.007125")
+    assert record.basket_cost == Decimal("0.155")
+    assert record.fee_cost == Decimal("0.00734875")
     assert record.in_band_probability == Decimal("0.50")
-    assert record.ev_net_entry == Decimal("0.342875")
+    assert record.ev_net_entry == Decimal("0.33765125")
     assert result.yes_band_paper_counts["yes_band_paper_qualified"] == 1
 
 
@@ -1522,7 +1529,7 @@ def test_temperature_entry_cycle_yes_band_paper_requires_available_balance_for_w
         ),
         allow_buy_yes=False,
         allowed_token_ids=(),
-        exposure=TemperatureExposureSnapshot(available_balance_usd=Decimal("7.49")),
+        exposure=TemperatureExposureSnapshot(available_balance_usd=Decimal("2.99")),
         kill_switch=TemperatureKillSwitchState(),
         pricing=TemperaturePricingConfig(),
         execution=TemperatureExecutionConfig(buy_no=True),
@@ -1544,9 +1551,9 @@ def test_temperature_entry_cycle_yes_band_paper_requires_available_balance_for_w
     assert record.qualified is False
     assert record.reason == "insufficient_available_balance"
     assert record.basket_cost == Decimal("0.15")
-    assert record.basket_executable_shares == Decimal("50")
-    assert record.basket_required_balance_usd == Decimal("7.50")
-    assert record.available_balance_usd == Decimal("7.49")
+    assert record.basket_executable_shares == Decimal("20")
+    assert record.basket_required_balance_usd == Decimal("3.00")
+    assert record.available_balance_usd == Decimal("2.99")
     assert result.yes_band_paper_counts["yes_band_paper_insufficient_available_balance"] == 1
     assert "yes_band_paper_qualified" not in result.yes_band_paper_counts
 
@@ -1607,6 +1614,76 @@ def test_temperature_entry_cycle_yes_band_paper_requires_top_ask_depth() -> None
     assert record.reason == "yes_ask_depth_missing"
     assert record.yes_ask_sizes == [None, Decimal("50"), Decimal("50")]
     assert record.basket_executable_shares is None
+    assert "yes_band_paper_qualified" not in result.yes_band_paper_counts
+
+
+def test_temperature_entry_cycle_yes_band_paper_requires_three_level_depth_for_simulated_size() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+    event = event.model_copy(
+        update={
+            "buckets": [
+                bucket.model_copy(
+                    update={
+                        "ask_levels": (
+                            PriceLevel(price=Decimal("0.05"), quantity=Decimal("8")),
+                            PriceLevel(price=Decimal("0.06"), quantity=Decimal("6")),
+                            PriceLevel(price=Decimal("0.07"), quantity=Decimal("5")),
+                            PriceLevel(price=Decimal("0.08"), quantity=Decimal("50")),
+                        )
+                    }
+                )
+                if bucket.bucket_label == "34C"
+                else bucket
+                for bucket in event.buckets
+            ]
+        }
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=_same_day_buy_no_forecast_snapshot(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            built_at=now,
+        ),
+        allow_buy_yes=False,
+        allowed_token_ids=(),
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=TemperatureExecutionConfig(buy_no=True),
+        risk=TemperatureRiskConfig(
+            order_shares=Decimal("10"),
+            max_order_notional_usd=Decimal("100"),
+            max_bucket_notional_usd=Decimal("500"),
+            max_event_notional_usd=Decimal("500"),
+            max_city_day_notional_usd=Decimal("500"),
+            max_global_notional_usd=Decimal("500"),
+        ),
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+    )
+
+    assert len(result.yes_band_paper_records) == 1
+    record = result.yes_band_paper_records[0]
+    assert record.qualified is False
+    assert record.reason == "yes_ask_depth_insufficient"
+    assert record.yes_ask_sizes == [Decimal("19"), Decimal("50"), Decimal("50")]
+    assert record.basket_executable_shares == Decimal("19")
+    assert record.basket_cost is None
+    assert result.yes_band_paper_counts["yes_band_paper_yes_ask_depth_insufficient"] == 1
     assert "yes_band_paper_qualified" not in result.yes_band_paper_counts
 
 
@@ -1673,7 +1750,7 @@ def test_temperature_entry_cycle_yes_band_paper_rejects_non_positive_ev_at_fee_b
     assert record.qualified is False
     assert record.reason == "basket_ev_non_positive"
     assert record.basket_cost == Decimal("0.96")
-    assert record.basket_executable_shares == Decimal("50")
+    assert record.basket_executable_shares == Decimal("20")
     assert result.yes_band_paper_counts["yes_band_paper_basket_ev_non_positive"] == 1
     assert "yes_band_paper_qualified" not in result.yes_band_paper_counts
 
@@ -1833,7 +1910,7 @@ def test_temperature_entry_cycle_yes_band_paper_excludes_invalidated_leg() -> No
     assert record.bucket_token_ids == ["yes-token-35", "yes-token-36"]
     assert record.yes_asks == [Decimal("0.05"), Decimal("0.05")]
     assert record.yes_ask_sizes == [Decimal("40"), Decimal("50")]
-    assert record.basket_executable_shares == Decimal("40")
+    assert record.basket_executable_shares == Decimal("20")
     assert record.basket_cost == Decimal("0.10")
     assert record.fee_cost == Decimal("0.004750")
     assert record.in_band_probability == Decimal("0.30")

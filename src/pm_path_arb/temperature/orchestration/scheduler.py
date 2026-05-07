@@ -292,6 +292,7 @@ def _yes_band_paper_id(record: TemperatureYesBandPaperRecord) -> str:
     return ":".join(
         [
             "yes-band-paper",
+            "size20-top3",
             record.market_event_id,
             str(record.protected_anchor_bucket),
             token_hash,

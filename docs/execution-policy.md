@@ -31,12 +31,12 @@ the same fee-adjusted EV before risk approval.
   dedicated paper journal as simulated basket openings, de-duplicated by event,
   protected anchor, and remaining YES leg set. Already-invalidated legs are
   excluded. A basket is only marked qualified when every remaining YES leg has
-  top-ask depth, the same taker size can be filled immediately across all legs,
-  and the remaining top-ask sum is at most 0.96; the simulated basket size is the
-  minimum top-ask size across those legs. Live runs also require the effective
-  available balance, after the configured cash buffer, to cover the full basket
-  notional for that executable size. Paper settlement waits for a finalized
-  official observation and records payout plus realized PnL in the same journal.
+  at least 20 shares available across the best three YES ask levels, and the
+  remaining three-level taker VWAP sum is at most 0.96. The simulated basket
+  size is fixed at 20 shares. Live runs also require the effective available
+  balance, after the configured cash buffer, to cover the full basket notional
+  for that simulated size. Paper settlement waits for a finalized official
+  observation and records payout plus realized PnL in the same journal.
 - Pre-breakout observations record taker and maker `buy_no` entry prices for
   the current observed-high bucket from event-local midnight until the official
   forecast predicted peak local time. Breakout probability is a local
