@@ -2021,6 +2021,177 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     assert live_intent.maker_only is False
 
 
+def test_temperature_entry_cycle_pre_breakout_live_blocks_suppressive_weather() -> None:
+    service = TemperatureEntryCycleService()
+    now = datetime(2026, 4, 2, 3, 30, tzinfo=UTC)
+    event = _same_day_buy_no_event(
+        city_key="london",
+        display_name="London",
+        timezone="Europe/London",
+        target_date=date(2026, 4, 2),
+    )
+    event = event.model_copy(
+        update={
+            "buckets": [
+                bucket.model_copy(
+                    update={
+                        "no_best_bid": Decimal("0.68"),
+                        "no_best_ask": Decimal("0.70"),
+                        "no_bid_levels": (
+                            PriceLevel(price=Decimal("0.68"), quantity=Decimal("7")),
+                        ),
+                        "no_ask_levels": (
+                            PriceLevel(price=Decimal("0.70"), quantity=Decimal("5")),
+                        ),
+                    }
+                )
+                if bucket.bucket_label == "31C"
+                else bucket
+                for bucket in event.buckets
+            ]
+        }
+    )
+    forecast_snapshot = _same_day_buy_no_forecast_snapshot(
+        city_key="london",
+        target_date=date(2026, 4, 2),
+        built_at=now,
+    )
+    assert forecast_snapshot.official_observation is not None
+    assert forecast_snapshot.official_forecast is not None
+    forecast_snapshot = forecast_snapshot.model_copy(
+        update={
+            "official_observation": forecast_snapshot.official_observation.model_copy(
+                update={
+                    "latest_observed_temp_c": Decimal("31"),
+                    "latest_observed_bucket_c": 31,
+                    "new_high_detected": True,
+                    "new_high_at": now,
+                    "metadata": {
+                        "temperature_trend_signal": {
+                            "basis": "audit_only",
+                            "direction": "warming",
+                            "warming_evidence_count": 2,
+                            "cooling_evidence_count": 0,
+                            "evidence": [
+                                {
+                                    "name": "latest_observation_change",
+                                    "direction": "warming",
+                                    "source_name": "wunderground.com",
+                                },
+                                {
+                                    "name": "latest_observation_at_observed_high",
+                                    "direction": "supporting",
+                                    "source_name": "wunderground.com",
+                                },
+                            ],
+                        },
+                        "supplementary_observations": [
+                            {
+                                "source_name": "aviationweather.gov",
+                                "status": "success",
+                                "latest_raw_report": (
+                                    "METAR EGLL 020330Z 22004KT 9999 SCT013 31/24 Q1011"
+                                ),
+                                "latest_cloud_cover_text": "SCT013",
+                                "latest_cloud_base_ft": 1300,
+                                "latest_metar": {
+                                    "wind_speed_kt": "4",
+                                    "pressure_hpa": "1011",
+                                },
+                            }
+                        ],
+                    },
+                }
+            ),
+            "official_forecast": forecast_snapshot.official_forecast.model_copy(
+                update={"metadata": {"predicted_peak_local_time": "06:00"}}
+            ),
+        }
+    )
+    execution = TemperatureExecutionConfig(
+        buy_no=True,
+        pre_breakout_taker_buy_no_max_entry_price=Decimal("0.80"),
+        pre_breakout_maker_buy_no_max_entry_price=Decimal("0.70"),
+    )
+    risk = TemperatureRiskConfig(
+        order_shares=Decimal("10"),
+        pre_breakout_order_shares=Decimal("5"),
+        max_order_notional_usd=Decimal("100"),
+        max_bucket_notional_usd=Decimal("500"),
+        max_event_notional_usd=Decimal("500"),
+        max_city_day_notional_usd=Decimal("500"),
+        max_global_notional_usd=Decimal("500"),
+    )
+
+    result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=execution,
+        risk=risk,
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        fee_rate_bps=Decimal("500"),
+    )
+
+    assert len(result.pre_breakout_paper_records) == 1
+    record = result.pre_breakout_paper_records[0]
+    assert record.taker_qualified is True
+    assert record.warming_grade == "breakout_ready"
+    assert record.weather_supports_heating is False
+    assert record.weather_suppresses_heating is True
+    assert record.latest_cloud_cover_text == "SCT013"
+    assert record.latest_cloud_base_ft == 1300
+    pre_breakout_intents = [
+        intent
+        for intent in result.execution_intents
+        if intent.reason == "buy_no_same_day_pre_breakout_entry"
+    ]
+    assert pre_breakout_intents == []
+    assert result.same_day_no_skip_counts["pre_breakout_live_skip_weather_suppresses_heating"] == 1
+
+    live_only_result = service.evaluate_event(
+        event=event,
+        distribution=_same_day_buy_no_distribution(
+            city_key="london",
+            target_date=date(2026, 4, 2),
+            generated_at=now,
+        ),
+        forecast_snapshot=forecast_snapshot,
+        allow_buy_yes=False,
+        exposure=TemperatureExposureSnapshot(),
+        kill_switch=TemperatureKillSwitchState(),
+        pricing=TemperaturePricingConfig(),
+        execution=execution.model_copy(update={"pre_breakout_paper_enabled": False}),
+        risk=risk,
+        forecast=TemperatureForecastConfig(providers=["open_meteo"], min_quorum=1),
+        now=now,
+        fee_rate_bps=Decimal("500"),
+    )
+
+    live_only_pre_breakout_intents = [
+        intent
+        for intent in live_only_result.execution_intents
+        if intent.reason == "buy_no_same_day_pre_breakout_entry"
+    ]
+    assert live_only_result.pre_breakout_paper_records == []
+    assert live_only_pre_breakout_intents == []
+    assert (
+        live_only_result.same_day_no_skip_counts[
+            "pre_breakout_live_skip_weather_suppresses_heating"
+        ]
+        == 1
+    )
+
+
 def test_temperature_entry_cycle_pre_breakout_live_blocks_late_wu_headroom() -> None:
     service = TemperatureEntryCycleService()
     now = datetime(2026, 4, 2, 4, 30, tzinfo=UTC)

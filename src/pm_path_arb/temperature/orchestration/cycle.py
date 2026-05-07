@@ -1186,7 +1186,9 @@ def _pre_breakout_live_warming_block_reason(
     forecast_snapshot: ForecastSnapshot,
     record: TemperaturePreBreakoutPaperRecord,
 ) -> str | None:
-    del forecast_snapshot
+    weather_context = _latest_observation_weather_context(forecast_snapshot)
+    if record.weather_suppresses_heating or _same_day_weather_suppresses_heating(weather_context):
+        return "weather_suppresses_heating"
     if record.cooling_evidence_count > 0:
         return "cooling_evidence"
     if record.warming_grade == _PRE_BREAKOUT_WARMING_GRADE_READY:
@@ -1328,6 +1330,8 @@ def _build_pre_breakout_paper_records(
         reason = f"maker_{maker_reason}"
 
     weather_context = _latest_observation_weather_context(forecast_snapshot)
+    weather_supports_heating = _same_day_weather_supports_heating(weather_context)
+    weather_suppresses_heating = _same_day_weather_suppresses_heating(weather_context)
     record = TemperaturePreBreakoutPaperRecord(
         record_id=(
             f"pre-breakout-paper:{event.market_event_id}:"
@@ -1388,6 +1392,8 @@ def _build_pre_breakout_paper_records(
         minutes_to_predicted_peak=warming_assessment.minutes_to_predicted_peak,
         entry_price_implied_prob=taker_price,
         nowcast_probability_before_cap=nowcast_probability_before_cap,
+        weather_supports_heating=weather_supports_heating,
+        weather_suppresses_heating=weather_suppresses_heating,
         latest_raw_report=(
             None
             if weather_context.get("latest_raw_report") is None
@@ -1398,6 +1404,7 @@ def _build_pre_breakout_paper_records(
             if weather_context.get("latest_cloud_cover_text") is None
             else str(weather_context.get("latest_cloud_cover_text"))
         ),
+        latest_cloud_base_ft=_context_cloud_base_ft(weather_context),
         latest_wind_speed_kt=weather_context.get("latest_wind_speed_kt"),
         latest_pressure_hpa=weather_context.get("latest_pressure_hpa"),
     )

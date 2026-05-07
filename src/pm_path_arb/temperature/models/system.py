@@ -121,8 +121,11 @@ class TemperaturePreBreakoutPaperRecord(TemperatureBaseModel):
     minutes_to_predicted_peak: int | None = None
     entry_price_implied_prob: Decimal | None = None
     nowcast_probability_before_cap: Decimal | None = None
+    weather_supports_heating: bool = False
+    weather_suppresses_heating: bool = False
     latest_raw_report: str | None = None
     latest_cloud_cover_text: str | None = None
+    latest_cloud_base_ft: int | None = None
     latest_wind_speed_kt: Decimal | None = None
     latest_pressure_hpa: Decimal | None = None
 
