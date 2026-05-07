@@ -7,7 +7,7 @@ import math
 import re
 import threading
 from collections.abc import Callable
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -34,6 +34,7 @@ _WUNDERGROUND_OBSERVATION_NOT_YET_AVAILABLE_REASON = "wunderground_observation_n
 _WUNDERGROUND_SAME_DAY_OBSERVATION_MODE_DEFAULT = "historical_json"
 _TREND_SIGNAL_DELTA_THRESHOLD_C = Decimal("0.2")
 _SUPPRESSIVE_LOW_CLOUD_BASE_FT = 6000
+_OBSERVATION_AUDIT_RETENTION_DAYS = 7
 _WUNDERGROUND_PULLBACK_LOCAL_TIME_BY_CITY_KEY = {
     # Derived from local Wunderground runtime snapshots on 2026-04-08.
     # Observed pullback medians are preferred. Cities without observed pullback
@@ -245,6 +246,57 @@ def _official_observed_bucket_stop_loss_start_local_time(
     return min(default_start_local_time, derived_start)
 
 
+def _observation_audit_record_date(created_at: datetime) -> date:
+    if created_at.tzinfo is None:
+        return created_at.date()
+    return created_at.astimezone(UTC).date()
+
+
+def _observation_audit_daily_path(base_path: Path, *, audit_date: date) -> Path:
+    return base_path.with_name(f"{base_path.stem}.{audit_date.isoformat()}{base_path.suffix}")
+
+
+def _observation_audit_shard_pattern(base_path: Path) -> re.Pattern[str]:
+    return re.compile(
+        rf"^{re.escape(base_path.stem)}\.(\d{{4}}-\d{{2}}-\d{{2}}){re.escape(base_path.suffix)}$"
+    )
+
+
+def _prune_observation_audit_files(base_path: Path, *, current_date: date) -> None:
+    cutoff_date = current_date - timedelta(days=_OBSERVATION_AUDIT_RETENTION_DAYS - 1)
+    if not base_path.parent.exists():
+        return
+
+    pattern = _observation_audit_shard_pattern(base_path)
+    for candidate in base_path.parent.iterdir():
+        if not candidate.is_file():
+            continue
+        match = pattern.fullmatch(candidate.name)
+        if match is None:
+            continue
+        try:
+            shard_date = date.fromisoformat(match.group(1))
+        except ValueError:
+            continue
+        if shard_date < cutoff_date:
+            try:
+                candidate.unlink()
+            except OSError:
+                continue
+
+    if not base_path.is_file():
+        return
+    try:
+        legacy_modified_date = datetime.fromtimestamp(base_path.stat().st_mtime, tz=UTC).date()
+    except OSError:
+        return
+    if legacy_modified_date < cutoff_date:
+        try:
+            base_path.unlink()
+        except OSError:
+            return
+
+
 class TemperatureOfficialObservationService:
     def __init__(
         self,
@@ -270,6 +322,7 @@ class TemperatureOfficialObservationService:
             None if observation_audit_jsonl is None else Path(observation_audit_jsonl)
         )
         self._observation_audit_lock = threading.RLock()
+        self._observation_audit_retention_checked_for: date | None = None
         self._wunderground_same_day_cache = self._load_wunderground_same_day_cache()
         self._wunderground_same_day_site_refresh_at: dict[
             tuple[str, str, date, str], datetime
@@ -397,8 +450,19 @@ class TemperatureOfficialObservationService:
         }
         line = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         with self._observation_audit_lock:
-            self._observation_audit_jsonl.parent.mkdir(parents=True, exist_ok=True)
-            with self._observation_audit_jsonl.open("a", encoding="utf-8") as handle:
+            audit_date = _observation_audit_record_date(built_at)
+            audit_path = _observation_audit_daily_path(
+                self._observation_audit_jsonl,
+                audit_date=audit_date,
+            )
+            audit_path.parent.mkdir(parents=True, exist_ok=True)
+            if self._observation_audit_retention_checked_for != audit_date:
+                _prune_observation_audit_files(
+                    self._observation_audit_jsonl,
+                    current_date=audit_date,
+                )
+                self._observation_audit_retention_checked_for = audit_date
+            with audit_path.open("a", encoding="utf-8") as handle:
                 handle.write(f"{line}\n")
 
     def _fetch_wunderground(

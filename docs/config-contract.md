@@ -201,6 +201,11 @@ Today they are mostly compatibility / observability fields. The active entry pat
   - optional JSONL path for official observation audit records. When set, each
     official observation fetch appends the Wunderground snapshot and any
     supplementary AviationWeather METAR metadata used by the runtime.
+  - the configured path is treated as a base filename. Runtime writes daily
+    shards as `<stem>.<YYYY-MM-DD><suffix>` and keeps only the current UTC day
+    plus the previous six UTC days. Older daily shards are deleted during audit
+    writes; a legacy unsharded file at the configured path is deleted once its
+    file mtime falls outside the same seven-day window.
 - `POLYMARKET_TEMPERATURE_SNAPSHOT_DIR`
 - `POLYMARKET_TEMPERATURE_REPLAY_DATASET_DIR`
 - `POLYMARKET_TEMPERATURE_KILL_SWITCH_FILE`

@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
@@ -682,7 +683,10 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
         {"token": "OVC220", "cover": "OVC", "base_ft": 22000},
     ]
     assert supplement["hourly_points"][-1]["metadata"]["metar"] == supplement["latest_metar"]
-    audit_records = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
+    daily_audit_path = tmp_path / "official_observations.2026-04-28.jsonl"
+    audit_records = [
+        json.loads(line) for line in daily_audit_path.read_text(encoding="utf-8").splitlines()
+    ]
     assert len(audit_records) == 1
     audit_record = audit_records[0]
     assert audit_record["record_type"] == "temperature_official_observation"
@@ -695,6 +699,58 @@ def test_official_observation_service_records_supplementary_aviationweather_meta
         "alerts"
     ]
     assert audit_record["snapshot"]["metadata"]["temperature_trend_signal"] == trend_signal
+
+
+def test_official_observation_service_keeps_only_seven_days_of_audit_files(tmp_path) -> None:
+    audit_path = tmp_path / "official_observations.jsonl"
+    expired_path = tmp_path / "official_observations.2026-04-30.jsonl"
+    oldest_kept_path = tmp_path / "official_observations.2026-05-01.jsonl"
+    unrelated_path = tmp_path / "official_observations.backup.jsonl"
+    legacy_path = audit_path
+
+    expired_path.write_text('{"created_at":"2026-04-30T00:00:00+00:00"}\n', encoding="utf-8")
+    oldest_kept_path.write_text('{"created_at":"2026-05-01T00:00:00+00:00"}\n', encoding="utf-8")
+    unrelated_path.write_text("keep me\n", encoding="utf-8")
+    legacy_path.write_text("legacy\n", encoding="utf-8")
+    legacy_mtime = datetime(2026, 4, 29, 12, tzinfo=UTC).timestamp()
+    os.utime(legacy_path, (legacy_mtime, legacy_mtime))
+
+    service = TemperatureOfficialObservationService(observation_audit_jsonl=audit_path)
+    request = ForecastRequest(
+        city_key="dallas",
+        display_name="Dallas",
+        timezone="America/Chicago",
+        target_date=date(2026, 5, 7),
+        latitude=32.8471,
+        longitude=-96.8518,
+        resolution_source=ResolutionSource(
+            source_name="wunderground.com",
+            timezone="America/Chicago",
+            metric=TemperatureMetric.DAILY_HIGH,
+            station_id="KDAL",
+            url="https://www.wunderground.com/history/daily/us/tx/dallas/KDAL",
+        ),
+    )
+    snapshot = OfficialObservationSnapshot(
+        observation_id="KDAL:2026-05-07",
+        source_name="wunderground.com",
+        target_date=date(2026, 5, 7),
+        fetched_at=datetime(2026, 5, 7, 12, tzinfo=UTC),
+        observed_high_c=Decimal("22"),
+    )
+
+    service._append_observation_audit(
+        request=request,
+        built_at=datetime(2026, 5, 7, 12, tzinfo=UTC),
+        snapshot=snapshot,
+    )
+
+    current_path = tmp_path / "official_observations.2026-05-07.jsonl"
+    assert current_path.exists()
+    assert not expired_path.exists()
+    assert not legacy_path.exists()
+    assert oldest_kept_path.exists()
+    assert unrelated_path.exists()
 
 
 def test_official_observation_service_records_supplementary_aviationweather_timeout() -> None:
