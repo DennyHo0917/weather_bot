@@ -11,6 +11,7 @@ from pm_path_arb.temperature.types import TemperatureRuntimeMode
 
 def test_load_temperature_strategy_config_uses_phase_one_defaults() -> None:
     settings = EnvSettings(
+        _env_file=None,
         polymarket_temperature_target_cities="Shanghai, London, Shanghai",
         polymarket_temperature_global_top_k_buckets=20,
         polymarket_temperature_max_days_ahead=0,

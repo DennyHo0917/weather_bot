@@ -67,6 +67,7 @@ _BUY_NO_EXIT_PRICE = Decimal("0.99")
 _BUY_NO_PROTECTED_BUCKETS_PER_SIDE = 1
 _YES_BAND_PAPER_MAX_BASKET_COST = Decimal("0.96")
 _PRE_BREAKOUT_PAPER_SIMULATED_SIZE = Decimal("1")
+_PRE_BREAKOUT_ORDERBOOK_DEPTH_LEVELS = 3
 _PRE_BREAKOUT_NOWCAST_IMMEDIATE_GAP_C = Decimal("0.25")
 _PRE_BREAKOUT_NOWCAST_NEAR_GAP_C = Decimal("0.50")
 _PRE_BREAKOUT_NOWCAST_MAX_GAP_C = Decimal("0.75")
@@ -696,11 +697,26 @@ def _pre_breakout_taker_evaluation(
     execution: TemperatureExecutionConfig,
     fee_rate_bps: Decimal,
 ) -> tuple[Decimal | None, Decimal | None, Decimal | None, Decimal | None, bool, str]:
-    entry_price = no_bucket.best_ask
-    if entry_price is None:
+    if no_bucket.best_ask is None:
         return None, None, None, None, False, "no_ask_missing"
-    if entry_price <= 0:
-        return entry_price, None, None, None, False, "no_ask_non_positive"
+    if no_bucket.best_ask <= 0:
+        return no_bucket.best_ask, None, None, None, False, "no_ask_non_positive"
+    entry_price, executable_size = _ask_ladder_vwap_for_size(
+        no_bucket.ask_levels,
+        size=_PRE_BREAKOUT_PAPER_SIMULATED_SIZE,
+        max_levels=_PRE_BREAKOUT_ORDERBOOK_DEPTH_LEVELS,
+    )
+    if executable_size is None:
+        return no_bucket.best_ask, None, None, None, False, "no_ask_depth_missing"
+    if entry_price is None:
+        return (
+            no_bucket.best_ask,
+            None,
+            None,
+            executable_size,
+            False,
+            "no_ask_depth_insufficient",
+        )
     fee_cost = estimate_fee_cost(entry_price, fee_rate_bps=fee_rate_bps)
     fair_value_amount = _pre_breakout_fair_value_amount(
         breakout_probability,
@@ -709,18 +725,6 @@ def _pre_breakout_taker_evaluation(
     ev_net_entry = fair_value_amount - entry_price - fee_cost
     if entry_price > execution.pre_breakout_taker_buy_no_max_entry_price:
         return entry_price, fee_cost, ev_net_entry, None, False, "no_ask_above_max"
-    executable_size = _top_of_book_size(no_bucket.ask_levels, entry_price)
-    if executable_size is None:
-        return entry_price, fee_cost, ev_net_entry, None, False, "no_ask_depth_missing"
-    if executable_size < _PRE_BREAKOUT_PAPER_SIMULATED_SIZE:
-        return (
-            entry_price,
-            fee_cost,
-            ev_net_entry,
-            executable_size,
-            False,
-            "no_ask_depth_insufficient",
-        )
     if ev_net_entry <= 0:
         return entry_price, fee_cost, ev_net_entry, executable_size, False, "breakout_ev_non_positive"
     return entry_price, fee_cost, ev_net_entry, executable_size, True, "qualified"
@@ -736,6 +740,36 @@ def _top_of_book_size(levels: tuple[PriceLevel, ...], price: Decimal | None) -> 
     if total <= 0:
         return None
     return total
+
+
+def _ask_ladder_vwap_for_size(
+    levels: tuple[PriceLevel, ...],
+    *,
+    size: Decimal,
+    max_levels: int,
+) -> tuple[Decimal | None, Decimal | None]:
+    if size <= 0:
+        return None, None
+    quantities_by_price: dict[Decimal, Decimal] = {}
+    for level in levels:
+        if level.price <= 0 or level.quantity <= 0:
+            continue
+        quantities_by_price[level.price] = quantities_by_price.get(level.price, Decimal("0")) + level.quantity
+    ask_levels = sorted(quantities_by_price.items())[:max_levels]
+    if not ask_levels:
+        return None, None
+    executable_size = sum((quantity for _price, quantity in ask_levels), Decimal("0"))
+    if executable_size < size:
+        return None, executable_size
+    remaining = size
+    notional = Decimal("0")
+    for price, available_size in ask_levels:
+        if remaining <= 0:
+            break
+        fill_size = min(remaining, available_size)
+        notional += price * fill_size
+        remaining -= fill_size
+    return notional / size, executable_size
 
 
 def _pre_breakout_maker_entry_price(
@@ -1430,7 +1464,11 @@ def _build_pre_breakout_paper_records(
         taker_price = no_bucket.best_ask
         taker_fee = None
         taker_ev = None
-        taker_executable_size = _top_of_book_size(no_bucket.ask_levels, no_bucket.best_ask)
+        _taker_vwap, taker_executable_size = _ask_ladder_vwap_for_size(
+            no_bucket.ask_levels,
+            size=_PRE_BREAKOUT_PAPER_SIMULATED_SIZE,
+            max_levels=_PRE_BREAKOUT_ORDERBOOK_DEPTH_LEVELS,
+        )
         taker_qualified = False
         taker_reason = warming_assessment.block_reason or "breakout_not_ready"
         maker_price = _pre_breakout_maker_entry_price(no_bucket=no_bucket, execution=execution)
@@ -1547,6 +1585,7 @@ def _build_pre_breakout_no_candidates(
     created_at: datetime,
     execution: TemperatureExecutionConfig,
     order_shares: Decimal | None,
+    fee_rate_bps: Decimal,
     skip_counts: dict[str, int] | None = None,
 ) -> tuple[list[BucketFairValue], list[CandidateEnvelope], list[ScoredTemperatureOpportunity]]:
     if order_shares is None or order_shares <= 0:
@@ -1563,8 +1602,6 @@ def _build_pre_breakout_no_candidates(
     scores: list[ScoredTemperatureOpportunity] = []
     for record in records:
         if not record.taker_qualified or record.taker_entry_price is None:
-            continue
-        if record.taker_executable_size is None or record.taker_executable_size < order_shares:
             continue
         if _pre_breakout_live_late_forecast_headroom_blocked(
             event=event,
@@ -1591,11 +1628,31 @@ def _build_pre_breakout_no_candidates(
         if bucket_match is None:
             continue
         bucket_index, no_bucket = bucket_match
-        entry_price = record.taker_entry_price
+        entry_price, executable_size = _ask_ladder_vwap_for_size(
+            no_bucket.ask_levels,
+            size=order_shares,
+            max_levels=_PRE_BREAKOUT_ORDERBOOK_DEPTH_LEVELS,
+        )
+        if executable_size is None:
+            _increment_same_day_no_skip(
+                skip_counts,
+                "pre_breakout_live_skip_no_ask_depth_missing",
+            )
+            continue
+        if entry_price is None:
+            _increment_same_day_no_skip(
+                skip_counts,
+                "pre_breakout_live_skip_no_ask_depth_insufficient",
+            )
+            continue
         if entry_price <= 0 or entry_price > execution.pre_breakout_taker_buy_no_max_entry_price:
+            _increment_same_day_no_skip(
+                skip_counts,
+                "pre_breakout_live_skip_no_ask_vwap_above_max",
+            )
             continue
         breakout_probability = record.breakout_probability or Decimal("0")
-        fee_cost = record.taker_fee_cost or Decimal("0")
+        fee_cost = estimate_fee_cost(entry_price, fee_rate_bps=fee_rate_bps)
         fair_value_amount = _pre_breakout_fair_value_amount(
             breakout_probability,
             entry_price=entry_price,
@@ -1604,7 +1661,7 @@ def _build_pre_breakout_no_candidates(
             breakout_probability,
             fair_value_amount / _BUY_NO_EXIT_PRICE,
         )
-        ev_net_entry = record.taker_ev_net_entry or (fair_value_amount - entry_price - fee_cost)
+        ev_net_entry = fair_value_amount - entry_price - fee_cost
         if ev_net_entry <= 0:
             continue
         target_exit = _BUY_NO_EXIT_PRICE - (
@@ -3468,6 +3525,7 @@ class TemperatureEntryCycleService:
                 created_at=now,
                 execution=execution,
                 order_shares=risk.pre_breakout_order_shares,
+                fee_rate_bps=fee_rate_bps,
                 skip_counts=same_day_no_skip_counts,
             )
             if allow_buy_no and not breakout_only and pre_breakout_live_enabled

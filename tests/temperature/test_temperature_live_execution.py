@@ -54,10 +54,17 @@ class _FakeTradingClient:
 
 
 class _FakePublicClient:
-    def __init__(self, *, ask_price: str = "0.24", ask_size: str = "10") -> None:
+    def __init__(
+        self,
+        *,
+        ask_price: str = "0.24",
+        ask_size: str = "10",
+        ask_levels: list[dict[str, str]] | None = None,
+    ) -> None:
         self.fail_orderbook = None
         self.ask_price = ask_price
         self.ask_size = ask_size
+        self.ask_levels = ask_levels
 
     def get_orderbook(self, token_id: str):
         assert token_id == "yes-token-1"
@@ -66,7 +73,7 @@ class _FakePublicClient:
         return {
             "asset_id": token_id,
             "bids": [{"price": "0.20", "size": "10"}],
-            "asks": [{"price": self.ask_price, "size": self.ask_size}],
+            "asks": self.ask_levels or [{"price": self.ask_price, "size": self.ask_size}],
         }
 
 
@@ -441,6 +448,76 @@ def test_temperature_live_execution_executor_pre_breakout_rejects_without_depth_
     assert result.intent_results[0].order.status is TemperatureOrderState.REJECTED
     assert result.intent_results[0].order_transitions[-1].transitions[0].reason == (
         "pre_breakout_no_ask_depth_insufficient"
+    )
+    assert trading.created_orders == []
+
+
+def test_temperature_live_execution_executor_pre_breakout_uses_three_level_vwap_depth() -> None:
+    trading = _FakeTradingClient()
+    executor = TemperatureLiveExecutionExecutor(
+        trading_client=trading,
+        public_client=_FakePublicClient(
+            ask_levels=[
+                {"price": "0.60", "size": "5"},
+                {"price": "0.70", "size": "5"},
+            ],
+        ),
+    )
+
+    result = executor.execute_batch(
+        intents=[
+            _intent(
+                ExecutionIntentAction.CREATE,
+                reason="buy_no_same_day_pre_breakout_entry",
+                price="0.65",
+                size="8",
+            )
+        ],
+        buckets_by_token={"yes-token-1": _bucket(best_ask="0.60")},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.RESTING
+    assert trading.submitted_order_types == ["FAK"]
+    submitted_order_args = trading.created_orders[0][0]
+    assert submitted_order_args["price"] == "0.70"
+    assert submitted_order_args["size"] == "8"
+
+
+def test_temperature_live_execution_executor_pre_breakout_rejects_when_three_level_vwap_exceeds_cap() -> None:
+    trading = _FakeTradingClient()
+    executor = TemperatureLiveExecutionExecutor(
+        trading_client=trading,
+        public_client=_FakePublicClient(
+            ask_levels=[
+                {"price": "0.60", "size": "5"},
+                {"price": "0.80", "size": "5"},
+            ],
+        ),
+    )
+
+    result = executor.execute_batch(
+        intents=[
+            _intent(
+                ExecutionIntentAction.CREATE,
+                reason="buy_no_same_day_pre_breakout_entry",
+                price="0.65",
+                size="8",
+            )
+        ],
+        buckets_by_token={"yes-token-1": _bucket(best_ask="0.60")},
+        fair_values_by_token={"yes-token-1": _fair_value()},
+        distribution_id="dist-1",
+        now=datetime(2026, 4, 1, 0, 0, tzinfo=UTC),
+    )
+
+    assert result.intent_results[0].order is not None
+    assert result.intent_results[0].order.status is TemperatureOrderState.REJECTED
+    assert result.intent_results[0].order_transitions[-1].transitions[0].reason == (
+        "pre_breakout_no_ask_vwap_above_entry_price"
     )
     assert trading.created_orders == []
 

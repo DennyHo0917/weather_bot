@@ -1861,6 +1861,7 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
                         ),
                         "no_ask_levels": (
                             PriceLevel(price=Decimal("0.24"), quantity=Decimal("5")),
+                            PriceLevel(price=Decimal("0.26"), quantity=Decimal("5")),
                         ),
                     }
                 )
@@ -1971,7 +1972,7 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     assert record.taker_entry_price == Decimal("0.24")
     assert record.no_best_bid_size == Decimal("7")
     assert record.no_best_ask_size == Decimal("5")
-    assert record.taker_executable_size == Decimal("5")
+    assert record.taker_executable_size == Decimal("10")
     assert record.taker_fee_cost == Decimal("0.009120")
     assert record.taker_ev_net_entry == Decimal("0.140880")
     assert record.taker_reason == "qualified"
@@ -2001,7 +2002,7 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
         ),
         risk=TemperatureRiskConfig(
             order_shares=Decimal("10"),
-            pre_breakout_order_shares=Decimal("5"),
+            pre_breakout_order_shares=Decimal("8"),
             max_order_notional_usd=Decimal("100"),
             max_bucket_notional_usd=Decimal("500"),
             max_event_notional_usd=Decimal("500"),
@@ -2022,8 +2023,8 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     live_intent = pre_breakout_intents[0]
     assert live_intent.reason == "buy_no_same_day_pre_breakout_entry"
     assert live_intent.token_id == "no-token-31"
-    assert live_intent.price == Decimal("0.24")
-    assert live_intent.size == Decimal("5.000000")
+    assert live_intent.price == Decimal("0.2475")
+    assert live_intent.size == Decimal("8.000000")
     assert live_intent.maker_only is False
     pre_breakout_fair_values = [
         fair_value
@@ -2031,8 +2032,8 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
         if fair_value.pricing_id.endswith(":pre_breakout")
     ]
     assert len(pre_breakout_fair_values) == 1
-    assert pre_breakout_fair_values[0].fair_value == Decimal("0.39")
-    assert pre_breakout_fair_values[0].ev_net_entry == Decimal("0.140880")
+    assert pre_breakout_fair_values[0].fair_value == Decimal("0.3975")
+    assert pre_breakout_fair_values[0].ev_net_entry == Decimal("0.1406878125")
 
 
 def test_temperature_entry_cycle_pre_breakout_live_blocks_suppressive_weather() -> None:

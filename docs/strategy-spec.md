@@ -88,14 +88,19 @@ Price each temperature bucket from the internal forecast distribution and trade 
   - record separate taker and maker qualification fields so the two alpha ideas
     can be evaluated independently; default paper entry caps are 0.80 for taker
     and 0.70 for maker.
-  - qualified taker entries require visible NO ask depth for the simulated size
-    and are tracked in an append-only paper journal from `opened` through
-    `settled` records with simulated PnL. Maker quotes remain diagnostics unless
-    a real fill source is added. A breakout above the target bucket settles NO
-    as won immediately; non-breakout positions wait for finalized observations.
+  - qualified taker entries require visible NO ask depth across the best three
+    ask levels for the simulated size, with simulated taker VWAP at or below the
+    entry cap, and are tracked in an append-only paper journal from `opened`
+    through `settled` records with simulated PnL. Maker quotes remain diagnostics
+    unless a real fill source is added. A breakout above the target bucket
+    settles NO as won immediately; non-breakout positions wait for finalized
+    observations.
   - when `POLYMARKET_TEMPERATURE_PRE_BREAKOUT_ORDER_SHARES` is configured, the
     qualified taker side can enter live as `entry_source=pre_breakout`; live
-    submission uses FAK and rechecks NO ask depth for the configured size.
+    submission uses FAK and rechecks the best three NO ask levels for the
+    configured size. If the three-level simulated taker VWAP is at or below the
+    entry cap, the FAK limit price is set to the last ask level required to fill
+    the configured size.
 - Pullback `buy_no`
   - triggered from the first official pullback that invalidates higher buckets.
 - `buy_yes`

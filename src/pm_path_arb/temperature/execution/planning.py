@@ -261,7 +261,7 @@ class TemperatureExecutionPlanner:
                     (
                         _breakout_buy_no_entry_quote(bucket=bucket)
                         if is_breakout_buy_no
-                        else bucket.best_ask
+                        else fair_value.entry_price_target
                     ),
                     False,
                 )
