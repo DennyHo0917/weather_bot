@@ -74,7 +74,12 @@ class TemperaturePreBreakoutPaperRecord(TemperatureBaseModel):
     reference_unit: str = "C"
     observed_high_bucket: int
     breakout_threshold_bucket: int | None = None
+    raw_breakout_probability: Decimal | None = None
     breakout_probability: Decimal | None = None
+    breakout_probability_cap: Decimal | None = None
+    breakout_probability_cap_reason: str | None = None
+    provider_breakout_support_count: int = 0
+    provider_breakout_support_family_count: int = 0
     observed_high_c: Decimal | None = None
     latest_observed_temp_c: Decimal | None = None
     latest_observed_at: datetime | None = None
@@ -121,6 +126,7 @@ class TemperaturePreBreakoutPaperRecord(TemperatureBaseModel):
     minutes_to_predicted_peak: int | None = None
     entry_price_implied_prob: Decimal | None = None
     nowcast_probability_before_cap: Decimal | None = None
+    fair_value_edge_cap: Decimal | None = None
     weather_supports_heating: bool = False
     weather_suppresses_heating: bool = False
     latest_raw_report: str | None = None

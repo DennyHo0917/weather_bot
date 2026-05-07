@@ -1854,13 +1854,13 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
             "buckets": [
                 bucket.model_copy(
                     update={
-                        "no_best_bid": Decimal("0.68"),
-                        "no_best_ask": Decimal("0.70"),
+                        "no_best_bid": Decimal("0.22"),
+                        "no_best_ask": Decimal("0.24"),
                         "no_bid_levels": (
-                            PriceLevel(price=Decimal("0.68"), quantity=Decimal("7")),
+                            PriceLevel(price=Decimal("0.22"), quantity=Decimal("7")),
                         ),
                         "no_ask_levels": (
-                            PriceLevel(price=Decimal("0.70"), quantity=Decimal("5")),
+                            PriceLevel(price=Decimal("0.24"), quantity=Decimal("5")),
                         ),
                     }
                 )
@@ -1951,7 +1951,13 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     assert record.target_bucket_label == "31C"
     assert record.no_token_id == "no-token-31"
     assert record.breakout_threshold_bucket == 32
-    assert record.breakout_probability == Decimal("0.75")
+    assert record.raw_breakout_probability == Decimal("0.75")
+    assert record.breakout_probability == Decimal("0.65")
+    assert record.breakout_probability_cap == Decimal("0.65")
+    assert record.breakout_probability_cap_reason == "provider_support_cap"
+    assert record.provider_breakout_support_count == 1
+    assert record.provider_breakout_support_family_count == 1
+    assert record.fair_value_edge_cap == Decimal("0.15")
     assert record.nowcast_probability_before_cap == Decimal("0.75")
     assert record.warming_grade == "breakout_ready"
     assert record.strong_warming_evidence_names == ["latest_observation_change"]
@@ -1959,20 +1965,20 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     assert record.settlement_bucket_now == 31
     assert record.next_settlement_bucket == 32
     assert record.settlement_tick_distance == 1
-    assert record.entry_price_implied_prob == Decimal("0.70")
+    assert record.entry_price_implied_prob == Decimal("0.24")
     assert record.reason == "qualified"
     assert record.taker_qualified is True
-    assert record.taker_entry_price == Decimal("0.70")
+    assert record.taker_entry_price == Decimal("0.24")
     assert record.no_best_bid_size == Decimal("7")
     assert record.no_best_ask_size == Decimal("5")
     assert record.taker_executable_size == Decimal("5")
-    assert record.taker_fee_cost == Decimal("0.010500")
-    assert record.taker_ev_net_entry == Decimal("0.032000")
+    assert record.taker_fee_cost == Decimal("0.009120")
+    assert record.taker_ev_net_entry == Decimal("0.140880")
     assert record.taker_reason == "qualified"
     assert record.maker_qualified is True
-    assert record.maker_entry_price == Decimal("0.69")
+    assert record.maker_entry_price == Decimal("0.23")
     assert record.maker_fee_cost == Decimal("0")
-    assert record.maker_ev_net_entry == Decimal("0.0525")
+    assert record.maker_ev_net_entry == Decimal("0.15")
     assert result.pre_breakout_paper_counts["pre_breakout_paper_record"] == 1
     assert result.pre_breakout_paper_counts["pre_breakout_paper_qualified"] == 1
 
@@ -2016,9 +2022,17 @@ def test_temperature_entry_cycle_records_pre_breakout_paper_for_current_high_buc
     live_intent = pre_breakout_intents[0]
     assert live_intent.reason == "buy_no_same_day_pre_breakout_entry"
     assert live_intent.token_id == "no-token-31"
-    assert live_intent.price == Decimal("0.70")
+    assert live_intent.price == Decimal("0.24")
     assert live_intent.size == Decimal("5.000000")
     assert live_intent.maker_only is False
+    pre_breakout_fair_values = [
+        fair_value
+        for fair_value in live_result.fair_values
+        if fair_value.pricing_id.endswith(":pre_breakout")
+    ]
+    assert len(pre_breakout_fair_values) == 1
+    assert pre_breakout_fair_values[0].fair_value == Decimal("0.39")
+    assert pre_breakout_fair_values[0].ev_net_entry == Decimal("0.140880")
 
 
 def test_temperature_entry_cycle_pre_breakout_live_blocks_suppressive_weather() -> None:
@@ -2035,13 +2049,13 @@ def test_temperature_entry_cycle_pre_breakout_live_blocks_suppressive_weather() 
             "buckets": [
                 bucket.model_copy(
                     update={
-                        "no_best_bid": Decimal("0.68"),
-                        "no_best_ask": Decimal("0.70"),
+                        "no_best_bid": Decimal("0.48"),
+                        "no_best_ask": Decimal("0.50"),
                         "no_bid_levels": (
-                            PriceLevel(price=Decimal("0.68"), quantity=Decimal("7")),
+                            PriceLevel(price=Decimal("0.48"), quantity=Decimal("7")),
                         ),
                         "no_ask_levels": (
-                            PriceLevel(price=Decimal("0.70"), quantity=Decimal("5")),
+                            PriceLevel(price=Decimal("0.50"), quantity=Decimal("5")),
                         ),
                     }
                 )
@@ -3008,9 +3022,9 @@ def test_temperature_entry_cycle_pre_breakout_uses_legacy_gap_distance_not_tick_
                 upper_bound_c=Decimal("40"),
                 best_bid=Decimal("0.10"),
                 best_ask=Decimal("0.20"),
-                no_best_bid=Decimal("0.50"),
-                no_best_ask=Decimal("0.70"),
-                no_ask_levels=(PriceLevel(price=Decimal("0.70"), quantity=Decimal("5")),),
+                no_best_bid=Decimal("0.48"),
+                no_best_ask=Decimal("0.50"),
+                no_ask_levels=(PriceLevel(price=Decimal("0.50"), quantity=Decimal("5")),),
                 tick_size=Decimal("0.01"),
                 min_order_size=Decimal("1"),
             )
@@ -3116,9 +3130,11 @@ def test_temperature_entry_cycle_pre_breakout_uses_legacy_gap_distance_not_tick_
     assert record.settlement_tick_distance == 2
     assert record.nowcast_probability_before_cap == Decimal("0.75")
     assert record.warming_grade == "breakout_ready"
-    assert record.breakout_probability == Decimal("0.75")
+    assert record.raw_breakout_probability == Decimal("0.75")
+    assert record.breakout_probability == Decimal("0.65")
+    assert record.breakout_probability_cap_reason == "provider_support_cap"
     assert record.taker_qualified is True
-    assert record.taker_entry_price == Decimal("0.70")
+    assert record.taker_entry_price == Decimal("0.50")
 
 
 def test_temperature_entry_cycle_same_day_buy_no_requires_official_observation() -> None:

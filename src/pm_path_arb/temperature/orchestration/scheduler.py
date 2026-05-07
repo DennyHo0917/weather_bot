@@ -195,6 +195,14 @@ def _append_pre_breakout_paper_openings(
                         "minutes_since_peak": record.minutes_since_peak,
                         "minutes_since_latest": record.minutes_since_latest,
                         "minutes_to_predicted_peak": record.minutes_to_predicted_peak,
+                        "raw_breakout_probability": record.raw_breakout_probability,
+                        "breakout_probability_cap": record.breakout_probability_cap,
+                        "breakout_probability_cap_reason": record.breakout_probability_cap_reason,
+                        "provider_breakout_support_count": record.provider_breakout_support_count,
+                        "provider_breakout_support_family_count": (
+                            record.provider_breakout_support_family_count
+                        ),
+                        "fair_value_edge_cap": record.fair_value_edge_cap,
                         "entry_price_implied_prob": record.entry_price_implied_prob,
                         "nowcast_probability_before_cap": record.nowcast_probability_before_cap,
                     },

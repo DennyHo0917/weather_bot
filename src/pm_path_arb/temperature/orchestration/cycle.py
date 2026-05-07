@@ -73,6 +73,11 @@ _PRE_BREAKOUT_NOWCAST_MAX_GAP_C = Decimal("0.75")
 _PRE_BREAKOUT_NOWCAST_SUPPORT_BONUS = Decimal("0.05")
 _PRE_BREAKOUT_NOWCAST_CANDIDATE_MAX_PROBABILITY = Decimal("0.65")
 _PRE_BREAKOUT_NOWCAST_MAX_PROBABILITY = Decimal("0.85")
+_PRE_BREAKOUT_SINGLE_SOURCE_PROBABILITY_CAP = Decimal("0.45")
+_PRE_BREAKOUT_MULTI_SOURCE_NO_PROVIDER_PROBABILITY_CAP = Decimal("0.50")
+_PRE_BREAKOUT_PROVIDER_SUPPORT_PROBABILITY_CAP = Decimal("0.65")
+_PRE_BREAKOUT_PROVIDER_MULTI_SOURCE_PROBABILITY_CAP = Decimal("0.70")
+_PRE_BREAKOUT_FAIR_VALUE_MAX_EDGE = Decimal("0.15")
 _PRE_BREAKOUT_LATE_FORECAST_HEADROOM_WINDOW = timedelta(minutes=45)
 _PRE_BREAKOUT_LATE_FORECAST_HEADROOM_MIN_GAP_C = Decimal("0.25")
 _PRE_BREAKOUT_LIVE_STRONG_WARMING_EVIDENCE = frozenset(
@@ -113,6 +118,15 @@ class _PreBreakoutWarmingAssessment:
     minutes_since_latest: int | None = None
     minutes_to_predicted_peak: int | None = None
     block_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class _PreBreakoutProbabilityCalibration:
+    probability: Decimal
+    cap: Decimal
+    cap_reason: str
+    provider_support_count: int = 0
+    provider_support_family_count: int = 0
 
 
 def _increment_same_day_no_skip(
@@ -661,6 +675,20 @@ def _latest_observation_weather_context(forecast_snapshot: ForecastSnapshot) -> 
     return context
 
 
+def _pre_breakout_fair_value_amount(
+    breakout_probability: Decimal,
+    *,
+    entry_price: Decimal | None,
+) -> Decimal:
+    fair_value_amount = breakout_probability * _BUY_NO_EXIT_PRICE
+    if entry_price is not None and entry_price > 0:
+        fair_value_amount = min(
+            fair_value_amount,
+            entry_price + _PRE_BREAKOUT_FAIR_VALUE_MAX_EDGE,
+        )
+    return min(fair_value_amount, _BUY_NO_EXIT_PRICE)
+
+
 def _pre_breakout_taker_evaluation(
     *,
     no_bucket: TemperatureBucketMarket,
@@ -674,7 +702,11 @@ def _pre_breakout_taker_evaluation(
     if entry_price <= 0:
         return entry_price, None, None, None, False, "no_ask_non_positive"
     fee_cost = estimate_fee_cost(entry_price, fee_rate_bps=fee_rate_bps)
-    ev_net_entry = (breakout_probability * _BUY_NO_EXIT_PRICE) - entry_price - fee_cost
+    fair_value_amount = _pre_breakout_fair_value_amount(
+        breakout_probability,
+        entry_price=entry_price,
+    )
+    ev_net_entry = fair_value_amount - entry_price - fee_cost
     if entry_price > execution.pre_breakout_taker_buy_no_max_entry_price:
         return entry_price, fee_cost, ev_net_entry, None, False, "no_ask_above_max"
     executable_size = _top_of_book_size(no_bucket.ask_levels, entry_price)
@@ -739,7 +771,11 @@ def _pre_breakout_maker_evaluation(
     if entry_price is None:
         return None, None, None, False, "maker_quote_unavailable"
     fee_cost = Decimal("0")
-    ev_net_entry = (breakout_probability * _BUY_NO_EXIT_PRICE) - entry_price - fee_cost
+    fair_value_amount = _pre_breakout_fair_value_amount(
+        breakout_probability,
+        entry_price=entry_price,
+    )
+    ev_net_entry = fair_value_amount - entry_price - fee_cost
     if ev_net_entry <= 0:
         return entry_price, fee_cost, ev_net_entry, False, "breakout_ev_non_positive"
     return entry_price, fee_cost, ev_net_entry, True, "qualified"
@@ -977,6 +1013,76 @@ def _pre_breakout_nowcast_breakout_probability(
         unit=unit,
     )
     return probability
+
+
+def _pre_breakout_provider_breakout_support_counts(
+    forecast_snapshot: ForecastSnapshot,
+    *,
+    breakout_threshold_bucket: int,
+    unit: str,
+) -> tuple[int, int]:
+    supporting_families: set[str] = set()
+    support_count = 0
+    for provider in forecast_snapshot.providers:
+        if provider.provider_id == "official_only":
+            continue
+        if provider.metadata.get("counts_toward_quorum") is False:
+            continue
+        if provider.provider_kind is not ProviderKind.PRIMARY:
+            continue
+        if provider.status not in {ProviderStatus.SUCCESS, ProviderStatus.STALE}:
+            continue
+        high_c = _provider_high_c(provider)
+        if high_c is None:
+            continue
+        if _bucket_from_c(high_c, unit=unit) < breakout_threshold_bucket:
+            continue
+        support_count += 1
+        supporting_families.add(_provider_family(provider))
+    return support_count, len(supporting_families)
+
+
+def _pre_breakout_calibrated_breakout_probability(
+    *,
+    raw_breakout_probability: Decimal,
+    warming_assessment: _PreBreakoutWarmingAssessment,
+    forecast_snapshot: ForecastSnapshot,
+    breakout_threshold_bucket: int,
+    unit: str,
+    weather_context: dict[str, object],
+) -> _PreBreakoutProbabilityCalibration:
+    provider_support_count, provider_support_family_count = (
+        _pre_breakout_provider_breakout_support_counts(
+            forecast_snapshot,
+            breakout_threshold_bucket=breakout_threshold_bucket,
+            unit=unit,
+        )
+    )
+    strong_names = set(warming_assessment.strong_warming_evidence_names)
+    multi_source_support = (
+        warming_assessment.dedup_warming_source_count >= 2
+        or "supplementary_latest_vs_official" in strong_names
+        or _same_day_weather_supports_heating(weather_context)
+    )
+    if provider_support_count > 0 and multi_source_support:
+        cap = _PRE_BREAKOUT_PROVIDER_MULTI_SOURCE_PROBABILITY_CAP
+        cap_reason = "provider_multi_source_cap"
+    elif provider_support_count > 0:
+        cap = _PRE_BREAKOUT_PROVIDER_SUPPORT_PROBABILITY_CAP
+        cap_reason = "provider_support_cap"
+    elif multi_source_support:
+        cap = _PRE_BREAKOUT_MULTI_SOURCE_NO_PROVIDER_PROBABILITY_CAP
+        cap_reason = "multi_source_no_provider_cap"
+    else:
+        cap = _PRE_BREAKOUT_SINGLE_SOURCE_PROBABILITY_CAP
+        cap_reason = "single_source_cap"
+    return _PreBreakoutProbabilityCalibration(
+        probability=min(raw_breakout_probability, cap),
+        cap=cap,
+        cap_reason=cap_reason,
+        provider_support_count=provider_support_count,
+        provider_support_family_count=provider_support_family_count,
+    )
 
 
 def _pre_breakout_predicted_peak_local_at(
@@ -1282,11 +1388,22 @@ def _build_pre_breakout_paper_records(
             unit=market_unit,
         )
     )
+    weather_context = _latest_observation_weather_context(forecast_snapshot)
+    weather_supports_heating = _same_day_weather_supports_heating(weather_context)
+    weather_suppresses_heating = _same_day_weather_suppresses_heating(weather_context)
+    probability_calibration = _pre_breakout_calibrated_breakout_probability(
+        raw_breakout_probability=raw_breakout_probability,
+        warming_assessment=warming_assessment,
+        forecast_snapshot=forecast_snapshot,
+        breakout_threshold_bucket=breakout_threshold_bucket,
+        unit=market_unit,
+        weather_context=weather_context,
+    )
     if warming_assessment.warming_grade == _PRE_BREAKOUT_WARMING_GRADE_READY:
-        breakout_probability = raw_breakout_probability
+        breakout_probability = probability_calibration.probability
     elif warming_assessment.warming_grade == _PRE_BREAKOUT_WARMING_GRADE_CANDIDATE:
         breakout_probability = min(
-            raw_breakout_probability,
+            probability_calibration.probability,
             _PRE_BREAKOUT_NOWCAST_CANDIDATE_MAX_PROBABILITY,
         )
     else:
@@ -1329,9 +1446,6 @@ def _build_pre_breakout_paper_records(
     else:
         reason = f"maker_{maker_reason}"
 
-    weather_context = _latest_observation_weather_context(forecast_snapshot)
-    weather_supports_heating = _same_day_weather_supports_heating(weather_context)
-    weather_suppresses_heating = _same_day_weather_suppresses_heating(weather_context)
     record = TemperaturePreBreakoutPaperRecord(
         record_id=(
             f"pre-breakout-paper:{event.market_event_id}:"
@@ -1345,7 +1459,14 @@ def _build_pre_breakout_paper_records(
         reference_unit=market_unit,
         observed_high_bucket=observed_high_bucket,
         breakout_threshold_bucket=breakout_threshold_bucket,
+        raw_breakout_probability=raw_breakout_probability,
         breakout_probability=breakout_probability,
+        breakout_probability_cap=probability_calibration.cap,
+        breakout_probability_cap_reason=probability_calibration.cap_reason,
+        provider_breakout_support_count=probability_calibration.provider_support_count,
+        provider_breakout_support_family_count=(
+            probability_calibration.provider_support_family_count
+        ),
         observed_high_c=observation.observed_high_c,
         latest_observed_temp_c=observation.latest_observed_temp_c,
         latest_observed_at=observation.latest_observed_at,
@@ -1392,6 +1513,7 @@ def _build_pre_breakout_paper_records(
         minutes_to_predicted_peak=warming_assessment.minutes_to_predicted_peak,
         entry_price_implied_prob=taker_price,
         nowcast_probability_before_cap=nowcast_probability_before_cap,
+        fair_value_edge_cap=_PRE_BREAKOUT_FAIR_VALUE_MAX_EDGE,
         weather_supports_heating=weather_supports_heating,
         weather_suppresses_heating=weather_suppresses_heating,
         latest_raw_report=(
@@ -1474,7 +1596,14 @@ def _build_pre_breakout_no_candidates(
             continue
         breakout_probability = record.breakout_probability or Decimal("0")
         fee_cost = record.taker_fee_cost or Decimal("0")
-        fair_value_amount = breakout_probability * _BUY_NO_EXIT_PRICE
+        fair_value_amount = _pre_breakout_fair_value_amount(
+            breakout_probability,
+            entry_price=entry_price,
+        )
+        fair_value_probability = min(
+            breakout_probability,
+            fair_value_amount / _BUY_NO_EXIT_PRICE,
+        )
         ev_net_entry = record.taker_ev_net_entry or (fair_value_amount - entry_price - fee_cost)
         if ev_net_entry <= 0:
             continue
@@ -1485,7 +1614,7 @@ def _build_pre_breakout_no_candidates(
         fair_value = BucketFairValue(
             pricing_id=pricing_id,
             token_id=no_bucket.token_id,
-            bucket_probability=breakout_probability,
+            bucket_probability=fair_value_probability,
             fair_value=fair_value_amount,
             entry_price_target=entry_price,
             exit_price_target=max(Decimal("0"), target_exit),
@@ -1539,9 +1668,9 @@ def _build_pre_breakout_no_candidates(
                 token_id=no_bucket.token_id,
                 estimate_id=f"{forecast_snapshot_id}:pre-breakout",
                 pricing_id=pricing_id,
-                bucket_probability=breakout_probability,
+                bucket_probability=fair_value_probability,
                 entry_ev_net=ev_net_entry,
-                confidence_score=breakout_probability,
+                confidence_score=fair_value_probability,
                 execution_score=Decimal("1"),
                 final_score=ev_net_entry,
                 rank_within_event=0,
