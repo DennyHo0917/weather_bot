@@ -41,9 +41,6 @@ def _report_output(report) -> str:
 
 
 def main() -> int:
-    if not os.environ.get("TMUX"):
-        print("run_temperature_live_daemon.py must be started inside tmux", file=sys.stderr)
-        return 2
     try:
         context = bootstrap(Path(__file__).resolve().parents[1] / "configs")
         daemon = build_env_temperature_live_daemon(context)
